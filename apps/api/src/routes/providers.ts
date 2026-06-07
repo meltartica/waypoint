@@ -1,0 +1,223 @@
+import { Hono } from "hono";
+import { authMiddleware } from "../middleware/auth.js";
+import { prisma } from "../services/prisma.js";
+
+export const providerRoutes = new Hono();
+
+providerRoutes.use("*", authMiddleware);
+
+// List available providers
+providerRoutes.get("/", async (c) => {
+  const providers = [
+    { name: "openai", label: "OpenAI", type: "api_key", modelsUrl: "https://api.openai.com/v1/models" },
+    { name: "anthropic", label: "Anthropic", type: "api_key", modelsUrl: "https://api.anthropic.com/v1/models" },
+    { name: "google", label: "Google Gemini", type: "api_key", modelsUrl: "https://generativelanguage.googleapis.com/v1/models" },
+    { name: "groq", label: "Groq", type: "api_key", modelsUrl: "https://api.groq.com/openai/v1/models" },
+    { name: "deepseek", label: "DeepSeek", type: "api_key", modelsUrl: "https://api.deepseek.com/v1/models" },
+    { name: "mistral", label: "Mistral AI", type: "api_key", modelsUrl: "https://api.mistral.ai/v1/models" },
+    { name: "ollama", label: "Ollama (local)", type: "endpoint", modelsUrl: "http://localhost:11434/api/tags" },
+    { name: "github_copilot", label: "GitHub Copilot", type: "oauth" },
+    { name: "github_codex", label: "GitHub Codex", type: "oauth" },
+    { name: "xiaomi_mimo", label: "Xiaomi MiMo", type: "api_key", modelsUrl: "https://api.xiaomimimo.com/v1/models" },
+    { name: "opencode_zen", label: "OpenCode Zen", type: "api_key" },
+  ];
+
+  return c.json({ success: true, data: providers });
+});
+
+// Fetch models from provider API (returns saved models if available)
+providerRoutes.get("/:provider/models", async (c) => {
+  const userId = c.get("userId") as string;
+  const provider = c.req.param("provider");
+
+  const account = await prisma.account.findFirst({
+    where: { userId, provider, active: true },
+  });
+
+  if (!account) {
+    return c.json(
+      { success: false, error: { code: "NO_ACCOUNT", message: "No active account for this provider" } },
+      404,
+    );
+  }
+
+  // Return saved models if available
+  if (account.models) {
+    return c.json({ success: true, data: account.models, saved: true });
+  }
+
+  return c.json({ success: true, data: [], saved: false });
+});
+
+// Sync models (fetches from API and saves to DB)
+providerRoutes.post("/:provider/models/sync", async (c) => {
+  const userId = c.get("userId") as string;
+  const provider = c.req.param("provider");
+
+  const account = await prisma.account.findFirst({
+    where: { userId, provider, active: true },
+  });
+
+  if (!account) {
+    return c.json(
+      { success: false, error: { code: "NO_ACCOUNT", message: "No active account for this provider" } },
+      404,
+    );
+  }
+
+  try {
+    const models = await fetchModelsFromProvider(provider, account.apiKey ?? undefined, account.endpoint ?? undefined);
+
+    // Save models to DB
+    await prisma.account.update({
+      where: { id: account.id },
+      data: { models },
+    });
+
+    return c.json({ success: true, data: models });
+  } catch (err: any) {
+    return c.json(
+      { success: false, error: { code: "SYNC_FAILED", message: err.message } },
+      500,
+    );
+  }
+});
+
+// Test a specific model
+providerRoutes.post("/:provider/models/test", async (c) => {
+  const userId = c.get("userId") as string;
+  const provider = c.req.param("provider");
+  const body = await c.req.json();
+  const model = body.model;
+
+  if (!model) {
+    return c.json(
+      { success: false, error: { code: "VALIDATION_ERROR", message: "Model is required" } },
+      400,
+    );
+  }
+
+  const account = await prisma.account.findFirst({
+    where: { userId, provider, active: true },
+  });
+
+  if (!account) {
+    return c.json(
+      { success: false, error: { code: "NO_ACCOUNT", message: "No active account for this provider" } },
+      404,
+    );
+  }
+
+  try {
+    // Make a minimal request to test the model
+    const result = await testModel(provider, model, account.apiKey ?? undefined, account.endpoint ?? undefined);
+    return c.json({ success: true, data: result });
+  } catch (err: any) {
+    return c.json({ success: false, error: { code: "TEST_FAILED", message: err.message } });
+  }
+});
+
+const defaultEndpoints: Record<string, string> = {
+  openai: "https://api.openai.com/v1",
+  deepseek: "https://api.deepseek.com/v1",
+  groq: "https://api.groq.com/openai/v1",
+  mistral: "https://api.mistral.ai/v1",
+  xiaomi_mimo: "https://api.xiaomimimo.com/v1",
+  opencode_zen: "https://api.opencode.zen/v1",
+  ollama: "http://localhost:11434",
+};
+
+async function fetchModelsFromProvider(provider: string, apiKey?: string, endpoint?: string): Promise<string[]> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const base = endpoint || defaultEndpoints[provider];
+  let url = "";
+
+  switch (provider) {
+    case "openai":
+    case "deepseek":
+    case "groq":
+    case "mistral":
+    case "xiaomi_mimo":
+    case "opencode_zen": {
+      if (!base) throw new Error(`No endpoint configured for ${provider}`);
+      url = `${base}/models`;
+      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+      break;
+    }
+    case "anthropic": {
+      url = "https://api.anthropic.com/v1/models";
+      if (apiKey) headers["x-api-key"] = apiKey;
+      headers["anthropic-version"] = "2023-06-01";
+      break;
+    }
+    case "google": {
+      url = `https://generativelanguage.googleapis.com/v1/models?key=${apiKey ?? ""}`;
+      break;
+    }
+    case "ollama": {
+      if (!base) throw new Error("No endpoint configured for Ollama");
+      url = `${base}/api/tags`;
+      break;
+    }
+    default:
+      throw new Error(`Model fetching not supported for ${provider}`);
+  }
+
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(`API returned ${res.status}: ${res.statusText}`);
+
+  const data = await res.json() as any;
+  if (provider === "ollama") return (data.models ?? []).map((m: any) => m.name);
+  if (provider === "google") return (data.models ?? []).map((m: any) => m.name?.replace("models/", "")).filter(Boolean);
+  return (data.data ?? []).map((m: any) => m.id).filter(Boolean);
+}
+
+async function testModel(provider: string, model: string, apiKey?: string, endpoint?: string): Promise<{ latencyMs: number }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const base = endpoint || defaultEndpoints[provider];
+  let url = "";
+  let body: any = {};
+
+  switch (provider) {
+    case "openai":
+    case "deepseek":
+    case "groq":
+    case "mistral":
+    case "xiaomi_mimo":
+    case "opencode_zen": {
+      if (!base) throw new Error(`No endpoint configured for ${provider}`);
+      url = `${base}/chat/completions`;
+      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+      body = { model, messages: [{ role: "user", content: "Hi" }], max_tokens: 1 };
+      break;
+    }
+    case "anthropic": {
+      url = "https://api.anthropic.com/v1/messages";
+      if (apiKey) headers["x-api-key"] = apiKey;
+      headers["anthropic-version"] = "2023-06-01";
+      body = { model, messages: [{ role: "user", content: "Hi" }], max_tokens: 1 };
+      break;
+    }
+    case "google": {
+      url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      body = { contents: [{ parts: [{ text: "Hi" }] }] };
+      break;
+    }
+    case "ollama": {
+      if (!base) throw new Error("No endpoint configured for Ollama");
+      url = `${base}/api/generate`;
+      body = { model, prompt: "Hi", stream: false };
+      break;
+    }
+    default:
+      throw new Error(`Model testing not supported for ${provider}`);
+  }
+
+  const start = Date.now();
+  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`API returned ${res.status}: ${text.slice(0, 200)}`);
+  }
+  return { latencyMs: Date.now() - start };
+}

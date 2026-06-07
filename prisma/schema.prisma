@@ -1,0 +1,120 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  accounts  Account[]
+  requests  Request[]
+  tokenLogs TokenLog[]
+
+  @@map("users")
+}
+
+model Account {
+  id       String @id @default(cuid())
+  userId   String @map("user_id")
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Provider identifier
+  provider String // "openai", "anthropic", "groq", "deepseek_web", etc.
+
+  // For API Key providers
+  apiKey     String? @db.Text @map("api_key")
+  apiKeyHash String? @map("api_key_hash")
+
+  // For OAuth providers
+  oauthCode      String?  @map("oauth_code")
+  accessToken    String?  @db.Text @map("access_token")
+  refreshToken   String?  @db.Text @map("refresh_token")
+  tokenExpiresAt Int?     @map("token_expires_at") // Unix timestamp
+
+  // For web-based providers (DeepSeek Web)
+  email             String?   @map("email")
+  passwordEncrypted String?   @db.Text @map("password_encrypted")
+  sessionCookie     String?   @db.Text @map("session_cookie")
+  sessionToken      String?   @db.Text @map("session_token")
+  sessionExpiresAt  DateTime? @map("session_expires_at")
+
+  // Metadata
+  nickname        String?   @map("nickname")
+  priority        Int       @default(0) @map("priority") // 1 = highest priority
+  models          Json?     @map("models") // Saved model list
+  active          Boolean   @default(true)
+  lastUsedAt      DateTime? @map("last_used_at")
+  lastRefreshedAt DateTime? @map("last_refreshed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@unique([userId, provider])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Request {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  provider     String
+  model        String
+
+  inputTokens  Int      @map("input_tokens")
+  outputTokens Int      @map("output_tokens")
+  savedTokens  Int      @map("saved_tokens") // Via compression
+
+  cost         Float // USD
+  latencyMs    Int      @map("latency_ms") // Response time
+
+  status       String // "success", "failed", "rate_limited"
+  error        String?
+
+  timestamp    DateTime @default(now())
+
+  @@index([userId, timestamp])
+  @@map("requests")
+}
+
+model TokenLog {
+  id            String   @id @default(cuid())
+  userId        String   @map("user_id")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  provider      String
+  model         String
+
+  inputTokens   Int      @map("input_tokens")
+  outputTokens  Int      @map("output_tokens")
+  savedTokens   Int      @map("saved_tokens")
+  savingPercent Float    @map("saving_percent")
+
+  cost          Float
+
+  timestamp     DateTime @default(now())
+
+  @@index([userId, timestamp])
+  @@map("token_logs")
+}
+
+model ProviderConfig {
+  id            String   @id @default(cuid())
+  userId        String   @map("user_id")
+
+  provider      String
+  endpoint      String?  @db.Text
+  customHeaders Json?    @map("custom_headers")
+
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("provider_configs")
+}

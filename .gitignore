@@ -1,0 +1,25 @@
+# Dependencies
+node_modules
+
+# Build output
+dist
+generated
+
+# Environment
+.env
+.env.local
+.env.production
+
+# IDE
+.DS_Store
+*.tsbuildinfo
+
+# Prisma
+prisma/migrations
+
+# Docker
+postgres_data
+
+# Void (legacy)
+.void
+.wrangler
