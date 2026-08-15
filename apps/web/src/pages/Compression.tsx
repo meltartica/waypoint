@@ -66,11 +66,6 @@ export default function Compression() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold">Compression</h2>
-        <p className="text-sm text-muted-foreground">Rule-based message compression to cut token usage.</p>
-      </div>
-
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

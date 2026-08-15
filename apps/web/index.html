@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Waypoint — LLM Gateway</title>
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <style>
+      /* First-paint background before CSS loads (prevents white/dark flash) */
+      html { background-color: #ffffff; }
+      html.dark { background-color: #09090b; }
+    </style>
   </head>
   <body>
     <div id="root"></div>

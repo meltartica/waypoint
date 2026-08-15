@@ -9,6 +9,14 @@ import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
 import { AddAccountDialog } from "@/components/add-account-dialog"
 import { EditAccountDialog } from "@/components/edit-account-dialog"
 import api from "@/lib/api"
@@ -53,12 +61,9 @@ export default function ProviderDetail() {
               className="h-8 w-8 object-contain dark:grayscale dark:brightness-0 dark:invert"
             />
           )}
-          <div>
-            <h2 className="text-2xl font-bold">{label}</h2>
-            <p className="text-sm text-muted-foreground">
-              {providerAccounts.length} account{providerAccounts.length !== 1 ? "s" : ""}
-            </p>
-          </div>
+          <p className="text-sm text-muted-foreground">
+            {providerAccounts.length} account{providerAccounts.length !== 1 ? "s" : ""}
+          </p>
         </div>
         <div className="ml-auto">
           <AddAccountDialog provider={apiName} />
@@ -75,10 +80,21 @@ export default function ProviderDetail() {
             ))
           ) : providerAccounts.length === 0 ? (
             <Card>
-              <CardContent className="text-center py-8">
-                <Key className="h-10 w-10 mx-auto mb-3 text-muted-foreground" />
-                <p className="text-muted-foreground text-sm mb-3">No accounts configured.</p>
-                <AddAccountDialog provider={apiName} />
+              <CardContent>
+                <Empty className="border-0">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Key />
+                    </EmptyMedia>
+                    <EmptyTitle>No accounts configured</EmptyTitle>
+                    <EmptyDescription>
+                      Add a {label} account to start routing requests.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  <EmptyContent>
+                    <AddAccountDialog provider={apiName} />
+                  </EmptyContent>
+                </Empty>
               </CardContent>
             </Card>
           ) : (

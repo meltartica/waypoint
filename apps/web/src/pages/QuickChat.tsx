@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react"
 import { useAccounts } from "@/hooks/useApi"
-import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
@@ -16,13 +15,22 @@ import {
   MessageScrollerButton,
 } from "@/components/ui/message-scroller"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  useComboboxAnchor,
+} from "@/components/ui/combobox"
 import { Send, User, Zap } from "lucide-react"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupText,
+  InputGroupTextarea,
+} from "@/components/ui/input-group"
 import { providerLabels, providerLogos, toUrlName } from "./Providers"
 import api from "@/lib/api"
 import { toast } from "sonner"
@@ -96,6 +104,7 @@ export default function QuickChat() {
   const [model, setModel] = useState("")
   const [models, setModels] = useState<string[]>([])
   const [isStreaming, setIsStreaming] = useState(false)
+  const providerAnchor = useComboboxAnchor()
 
   const activeAccounts = (accounts ?? []).filter((a: any) => a.active)
 
@@ -167,7 +176,7 @@ export default function QuickChat() {
 
   if (isLoading) {
     return (
-      <div className="flex flex-col h-[calc(100vh-8rem)]">
+    <div className="flex flex-col h-[calc(100vh-8rem)]">
         <Skeleton className="h-10 w-full mb-4" />
         <Skeleton className="flex-1 w-full" />
       </div>
@@ -175,59 +184,18 @@ export default function QuickChat() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-8rem)]">
-      {/* Header */}
-      <div className="flex flex-col gap-3 mb-4 sm:flex-row sm:items-center sm:gap-4">
-        <h2 className="text-2xl font-bold">Quick Chat</h2>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-4 sm:ml-auto">
-          <Select value={provider} onValueChange={(v) => { setProvider(v); setModel(""); }}>
-            <SelectTrigger className="w-full sm:w-48">
-              <SelectValue placeholder="Provider" />
-            </SelectTrigger>
-            <SelectContent>
-              {activeAccounts.map((account: any) => {
-                const urlName = toUrlName(account.provider)
-                const logo = providerLogos[urlName]
-                return (
-                  <SelectItem key={account.provider} value={account.provider}>
-                    <span className="flex items-center gap-2">
-                      {logo && <img src={logo} alt="" className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert" />}
-                      {providerLabels[urlName] ?? account.provider}
-                    </span>
-                  </SelectItem>
-                )
-              })}
-            </SelectContent>
-          </Select>
-          <Select value={model} onValueChange={setModel} disabled={!provider || models.length === 0}>
-            <SelectTrigger className="w-full sm:w-56">
-              <SelectValue placeholder={models.length === 0 ? "No models" : "Model"} />
-            </SelectTrigger>
-            <SelectContent>
-              {models.map((m) => (
-                <SelectItem key={m} value={m}>
-                  {m}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+    <div className="relative flex flex-col flex-1 min-h-0">
+      {messages.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground pb-36">
+          <Zap className="h-16 w-16 mb-4 opacity-20" />
+          <p className="text-lg font-medium">Quick Chat</p>
+          <p className="text-sm">Select a provider and model, then start chatting.</p>
         </div>
-      </div>
-
-      {/* Messages */}
-      <Card className="flex-1 overflow-hidden">
-        <CardContent className="p-0 h-full flex flex-col">
-          {messages.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground p-4">
-              <Zap className="h-16 w-16 mb-4 opacity-20" />
-              <p className="text-lg font-medium">Quick Chat</p>
-              <p className="text-sm">Select a provider and model, then start chatting.</p>
-            </div>
-          ) : (
+      ) : (
             <MessageScrollerProvider autoScroll scrollPreviousItemPeek={48}>
-              <MessageScroller className="flex-1">
+              <MessageScroller className="flex-1 pb-32">
                 <MessageScrollerViewport>
-                  <MessageScrollerContent className="gap-0 p-4">
+                  <MessageScrollerContent className="gap-0">
                     {messages.map((msg) => {
                       const urlName = msg.provider ? toUrlName(msg.provider) : ""
                       const logo = urlName ? providerLogos[urlName] : null
@@ -249,7 +217,7 @@ export default function QuickChat() {
                                 )}
                               </div>
                             )}
-                            <div className="flex w-full flex-col gap-1 max-w-[80%]">
+                            <div className="flex w-full flex-col gap-1">
                               <div className={`flex items-center gap-1.5 text-xs font-medium text-muted-foreground ${msg.role === "user" ? "self-end" : ""}`}>
                                 <span>{msg.role === "user" ? "You" : (label || "AI")}</span>
                                 {msg.provider && <Badge variant="secondary">{msg.model}</Badge>}
@@ -257,7 +225,6 @@ export default function QuickChat() {
                               <Bubble
                                 variant={msg.role === "user" ? "default" : "muted"}
                                 align={msg.role === "user" ? "end" : "start"}
-                                className="max-w-[40rem]"
                               >
                                 <MessageBubbleContent msg={msg} />
                               </Bubble>
@@ -317,9 +284,13 @@ export default function QuickChat() {
           )}
 
           {/* Input */}
-          <form onSubmit={handleSubmit} className="border-t p-4">
-            <div className="flex gap-2">
-              <textarea
+          <form
+            onSubmit={handleSubmit}
+            className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background via-background/95 to-transparent pt-8"
+          >
+            <InputGroup className="has-disabled:opacity-100 has-disabled:bg-transparent dark:has-disabled:bg-input/30">
+              <InputGroupTextarea
+                id="chat-input"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -328,18 +299,88 @@ export default function QuickChat() {
                     e.currentTarget.form?.requestSubmit()
                   }
                 }}
-                placeholder="Type a message..."
+                placeholder={!provider || !model ? "Select provider and model" : "Type a message..."}
                 disabled={isStreaming || !provider || !model}
-                rows={1}
-                className="flex-1 min-h-9 max-h-48 resize-none rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-sm transition-[color,box-shadow] placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm [field-sizing:content]"
               />
-              <Button type="submit" disabled={isStreaming || !input.trim() || !provider || !model}>
-                <Send className="h-4 w-4" />
-              </Button>
-            </div>
+              <InputGroupAddon align="block-end" className="justify-end">
+                <InputGroupText>{input.length}/4000</InputGroupText>
+                <div ref={providerAnchor}>
+                  <Combobox
+                    items={activeAccounts.map((account: any) => account.provider)}
+                    value={provider}
+                    onValueChange={(v) => { setProvider(v ?? ""); setModel(""); }}
+                    itemToStringLabel={(id) => providerLabels[toUrlName(String(id))] ?? String(id)}
+                    autoHighlight
+                  >
+                    <ComboboxInput placeholder="Provider" className="w-40">
+                      {provider && (() => {
+                        const urlName = toUrlName(provider)
+                        const logo = providerLogos[urlName]
+                        if (!logo) return null
+                        return (
+                          <InputGroupAddon>
+                            <img
+                              src={logo}
+                              alt=""
+                              className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert"
+                            />
+                          </InputGroupAddon>
+                        )
+                      })()}
+                    </ComboboxInput>
+                    <ComboboxContent className="w-40" anchor={providerAnchor.current}>
+                      <ComboboxEmpty>No providers found.</ComboboxEmpty>
+                      <ComboboxList>
+                        {(item: any) => {
+                          const urlName = toUrlName(item)
+                          return (
+                            <ComboboxItem key={item} value={item}>
+                              {providerLogos[urlName] && (
+                                <img
+                                  src={providerLogos[urlName]}
+                                  alt=""
+                                  className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert"
+                                />
+                              )}
+                              {providerLabels[urlName] ?? item}
+                            </ComboboxItem>
+                          )
+                        }}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+                </div>
+                <Combobox
+                  items={models}
+                  value={model}
+                  onValueChange={(v) => setModel(v ?? "")}
+                  disabled={!provider || models.length === 0}
+                  autoHighlight
+                >
+                  <ComboboxInput placeholder={models.length === 0 ? "No models" : "Model"} className="w-40" />
+                  <ComboboxContent className="w-40">
+                    <ComboboxEmpty>No models found.</ComboboxEmpty>
+                    <ComboboxList>
+                      {(item: any) => (
+                        <ComboboxItem key={item} value={item}>
+                          {item}
+                        </ComboboxItem>
+                      )}
+                    </ComboboxList>
+                  </ComboboxContent>
+                </Combobox>
+                <InputGroupButton
+                  type="submit"
+                  variant="default"
+                  size="sm"
+                  disabled={isStreaming || !input.trim() || !provider || !model}
+                >
+                  <Send className="h-4 w-4" />
+                  Send
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
           </form>
-        </CardContent>
-      </Card>
-    </div>
+      </div>
   )
 }

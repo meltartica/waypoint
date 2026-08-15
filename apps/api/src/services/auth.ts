@@ -7,7 +7,7 @@ const JWT_EXPIRES_IN = "24h";
 const REFRESH_EXPIRES_IN = "7d";
 
 export class AuthService {
-  async register(email: string, password: string) {
+  async register(email: string, password: string, name?: string) {
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new Error("Email already registered");
@@ -15,7 +15,7 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(password, 12);
     const user = await prisma.user.create({
-      data: { email, passwordHash },
+      data: { email, passwordHash, name: name ?? null },
     });
 
     return this.generateTokens(user.id);

@@ -15,6 +15,7 @@ export default function Setup() {
   const register = useRegister()
   const { data: setup } = useSetupStatus()
 
+  const [name, setName] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
 
@@ -27,7 +28,7 @@ export default function Setup() {
     e.preventDefault()
 
     register.mutate(
-      { email, password },
+      { name: name || undefined, email, password },
       {
         onSuccess: (data) => {
           if (data.success) {
@@ -57,6 +58,16 @@ export default function Setup() {
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Name</label>
+              <Input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your name"
+                required
+              />
+            </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Email</label>
               <Input

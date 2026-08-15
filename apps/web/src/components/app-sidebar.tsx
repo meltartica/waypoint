@@ -2,23 +2,11 @@
 
 import * as React from "react"
 import { Link } from "react-router-dom"
-import {
-  LayoutDashboard,
-  Server,
-  Settings2,
-  LifeBuoy,
-  Send,
-  Zap,
-  MessageSquare,
-  BarChart3,
-  Shrink,
-  Key,
-} from "lucide-react"
 
 import { NavMain } from "@/components/nav-main"
-import { NavProjects } from "@/components/nav-projects"
 import { NavSecondary } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
+import { useMe } from "@/hooks/useApi"
 import {
   Sidebar,
   SidebarContent,
@@ -27,96 +15,93 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
 } from "@/components/ui/sidebar"
+import {
+  LayoutDashboardIcon,
+  ServerIcon,
+  SlidersHorizontalIcon,
+  KeyIcon,
+  CircleHelpIcon,
+  ZapIcon,
+  MessagesSquareIcon,
+  ChartBarIcon,
+} from "lucide-react"
 
 const data = {
-  user: {
-    name: "Waypoint User",
-    email: "user@waypoint.dev",
-    avatar: "",
-  },
   navMain: [
     {
       title: "Dashboard",
       url: "/",
-      icon: LayoutDashboard,
+      icon: <LayoutDashboardIcon />,
     },
     {
       title: "Providers",
       url: "/providers",
-      icon: Server,
+      icon: <ServerIcon />,
     },
     {
       title: "Compression",
       url: "/compression",
-      icon: Shrink,
+      icon: <SlidersHorizontalIcon />,
     },
     {
-      title: "Settings",
-      url: "/settings",
-      icon: Settings2,
-      items: [
-        { title: "General", url: "/settings" },
-        { title: "API Keys", url: "/settings/keys" },
-      ],
+      title: "Quick Chat",
+      url: "/chat",
+      icon: <MessagesSquareIcon />,
+    },
+    {
+      title: "Token Usage",
+      url: "/tokens",
+      icon: <ChartBarIcon />,
     },
   ],
   navSecondary: [
     {
       title: "Support",
       url: "#",
-      icon: LifeBuoy,
+      icon: <CircleHelpIcon />,
     },
     {
-      title: "Feedback",
-      url: "#",
-      icon: Send,
-    },
-  ],
-  projects: [
-    {
-      name: "Quick Chat",
-      url: "/chat",
-      icon: MessageSquare,
-    },
-    {
-      name: "Token Usage",
-      url: "/tokens",
-      icon: BarChart3,
+      title: "API Keys",
+      url: "/settings/keys",
+      icon: <KeyIcon />,
     },
   ],
 }
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
+  const { data: me } = useMe()
+  const user = {
+    name: me?.name ?? "Waypoint User",
+    email: me?.email ?? "user@waypoint.dev",
+    avatar: "",
+  }
+
   return (
-    <Sidebar variant="inset" {...props}>
+    <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <Link to="/">
-                <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-                  <Zap className="size-4" />
-                </div>
-                <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-semibold">Waypoint</span>
-                  <span className="truncate text-xs">LLM Gateway</span>
-                </div>
-              </Link>
+            <SidebarMenuButton
+              size="lg"
+              className="data-[slot=sidebar-menu-button]:p-1.5!"
+              render={<Link to="/" />}
+            >
+              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                <ZapIcon className="size-4" />
+              </div>
+              <span className="text-base font-semibold">Waypoint</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={data.navMain} />
-        <NavProjects projects={data.projects} />
         <NavSecondary items={data.navSecondary} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>
-        <NavUser user={data.user} />
+        <NavUser user={user} />
       </SidebarFooter>
-      <SidebarRail />
     </Sidebar>
   )
 }

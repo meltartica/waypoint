@@ -1,9 +1,17 @@
 import { useMemo, useState } from "react"
 import { useTokenUsage } from "@/hooks/useApi"
-import { Activity, Zap, TrendingDown, DollarSign, BarChart3 } from "lucide-react"
+import { Activity, Zap, TrendingDown, DollarSign, Inbox } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { TokenChart } from "@/components/token-chart"
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
 import {
   Table,
   TableBody,
@@ -59,29 +67,19 @@ export default function TokenUsage() {
       .sort((a, b) => (a.day < b.day ? -1 : 1))
   }, [data])
 
-  const maxDailyTokens = Math.max(1, ...daily.map((d) => d.input + d.output))
-
   return (
     <div>
-      <div className="flex flex-col gap-3 mb-6 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-2xl font-bold">Token Usage</h2>
-          <p className="text-sm text-muted-foreground">
-            Usage across all providers over the selected period.
-          </p>
-        </div>
-        <div className="flex gap-1 rounded-lg border p-1 w-fit">
-          {RANGES.map((r) => (
-            <Button
-              key={r.days}
-              variant={days === r.days ? "default" : "ghost"}
-              size="sm"
-              onClick={() => setDays(r.days)}
-            >
-              {r.label}
-            </Button>
-          ))}
-        </div>
+      <div className="flex gap-1 rounded-lg border p-1 w-fit mb-6">
+        {RANGES.map((r) => (
+          <Button
+            key={r.days}
+            variant={days === r.days ? "default" : "ghost"}
+            size="sm"
+            onClick={() => setDays(r.days)}
+          >
+            {r.label}
+          </Button>
+        ))}
       </div>
 
       {/* Stats */}
@@ -114,33 +112,34 @@ export default function TokenUsage() {
 
       {/* Daily breakdown */}
       <h3 className="text-lg font-semibold mb-4">Daily Usage</h3>
-      <Card className="mb-8">
-        <CardContent className="p-4">
-          {isLoading ? (
-            <Skeleton className="h-40 w-full" />
-          ) : daily.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground text-sm">
-              No usage recorded in this period.
-            </div>
-          ) : (
-            <div className="flex items-end gap-1 h-40 overflow-x-auto">
-              {daily.map((d) => (
-                <div
-                  key={d.day}
-                  className="flex flex-col items-center gap-1 min-w-8 flex-1"
-                  title={`${d.day}: ${formatNumber(d.input + d.output)} tokens`}
-                >
-                  <div
-                    className="w-full rounded-t bg-primary/80"
-                    style={{ height: `${Math.max(2, ((d.input + d.output) / maxDailyTokens) * 120)}px` }}
-                  />
-                  <span className="text-[10px] text-muted-foreground whitespace-nowrap">{d.day}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <div className="grid gap-4 mb-8 lg:grid-cols-2">
+        <TokenChart
+          title="Tokens Used"
+          description="Input and output tokens per day"
+          empty={daily.length === 0}
+          loading={isLoading}
+          data={daily.map((d) => ({ day: d.day, input: d.input, output: d.output }))}
+          config={{
+            input: { label: "Input", color: "var(--primary)" },
+            output: { label: "Output", color: "var(--chart-2)" },
+          }}
+          series={[
+            { key: "input", fillId: "fillInput" },
+            { key: "output", fillId: "fillOutput" },
+          ]}
+        />
+        <TokenChart
+          title="Tokens Saved"
+          description="Tokens saved by compression per day"
+          empty={daily.length === 0}
+          loading={isLoading}
+          data={daily.map((d) => ({ day: d.day, saved: d.saved }))}
+          config={{
+            saved: { label: "Saved", color: "var(--primary)" },
+          }}
+          series={[{ key: "saved", fillId: "fillSaved" }]}
+        />
+      </div>
 
       {/* Logs */}
       <h3 className="text-lg font-semibold mb-4">Request Logs</h3>
@@ -179,8 +178,18 @@ export default function TokenUsage() {
                 </TableRow>
               ) : (data?.logs ?? []).length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
-                    No usage yet
+                  <TableCell colSpan={7}>
+                    <Empty className="border-0">
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon">
+                          <Inbox />
+                        </EmptyMedia>
+                        <EmptyTitle>No usage yet</EmptyTitle>
+                        <EmptyDescription>
+                          Request logs will appear here once traffic flows through the gateway.
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
                   </TableCell>
                 </TableRow>
               ) : (

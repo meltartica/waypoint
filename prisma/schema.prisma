@@ -8,6 +8,7 @@ datasource db {
 
 model User {
   id           String   @id @default(cuid())
+  name         String?
   email        String   @unique
   passwordHash String   @map("password_hash")
   createdAt    DateTime @default(now()) @map("created_at")
@@ -128,6 +129,16 @@ model UserSettings {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("user_settings")
+}
+
+model HealthCheck {
+  id        String   @id @default(cuid())
+  apiStatus String   @map("api_status")
+  dbStatus  String   @map("db_status")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("health_checks")
 }
 
 model GatewayKey {

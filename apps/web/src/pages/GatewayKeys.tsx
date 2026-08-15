@@ -8,6 +8,14 @@ import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Field, FieldGroup, FieldLabel, FieldDescription, FieldSeparator } from "@/components/ui/field"
 import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -252,12 +260,8 @@ export default function GatewayKeys() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-2xl font-bold">API Keys</h2>
-          <p className="text-sm text-muted-foreground">Manage gateway API keys for client authentication.</p>
-        </div>
-        <Button onClick={openCreate} className="w-full sm:w-auto">
+      <div className="flex justify-end">
+        <Button onClick={openCreate}>
           <Plus className="h-4 w-4 mr-2" />
           Create API Key
         </Button>
@@ -275,14 +279,23 @@ export default function GatewayKeys() {
           {isLoading ? (
             <div className="text-sm text-muted-foreground py-8 text-center">Loading...</div>
           ) : !keys || keys.length === 0 ? (
-            <div className="text-center py-12">
-              <Key className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-              <p className="text-sm text-muted-foreground mb-4">No API keys yet. Create one to get started.</p>
-              <Button variant="outline" onClick={openCreate}>
-                <Plus className="h-4 w-4 mr-2" />
-                Create your first key
-              </Button>
-            </div>
+            <Empty className="border-0">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Key />
+                </EmptyMedia>
+                <EmptyTitle>No API keys yet</EmptyTitle>
+                <EmptyDescription>
+                  Create a key to let clients authenticate with the gateway.
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button variant="outline" size="sm" onClick={openCreate}>
+                  <Plus className="h-4 w-4" />
+                  Create your first key
+                </Button>
+              </EmptyContent>
+            </Empty>
           ) : (
             <Table>
               <TableHeader>

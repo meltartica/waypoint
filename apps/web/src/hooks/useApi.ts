@@ -16,9 +16,17 @@ export function useSetupStatus() {
   });
 }
 
+export function useMe() {
+  return useQuery({
+    queryKey: ["auth", "me"],
+    queryFn: () =>
+      api.get("/auth/me").then((r) => r.data.data as { id: string; name: string | null; email: string }),
+  });
+}
+
 export function useRegister() {
   return useMutation({
-    mutationFn: (data: { email: string; password: string }) =>
+    mutationFn: (data: { name?: string; email: string; password: string }) =>
       api.post("/auth/register", data).then((r) => r.data),
   });
 }

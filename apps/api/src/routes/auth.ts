@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { authService } from "../services/auth.js";
+import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
 
 export const authRoutes = new Hono();
 
 const registerSchema = z.object({
+  name: z.string().trim().min(1).max(64).optional(),
   email: z.string().email(),
   password: z.string().min(8).max(128),
 });
@@ -44,7 +46,7 @@ authRoutes.post("/register", async (c) => {
   }
 
   try {
-    const tokens = await authService.register(parsed.data.email, parsed.data.password);
+    const tokens = await authService.register(parsed.data.email, parsed.data.password, parsed.data.name);
     return c.json({ success: true, data: tokens });
   } catch (err: any) {
     return c.json(
@@ -74,4 +76,22 @@ authRoutes.post("/login", async (c) => {
       401,
     );
   }
+});
+
+// GET /auth/me — current user profile
+authRoutes.get("/me", authMiddleware, async (c) => {
+  const userId = c.get("userId") as string;
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, name: true, email: true },
+  });
+
+  if (!user) {
+    return c.json(
+      { success: false, error: { code: "NOT_FOUND", message: "User not found" } },
+      404,
+    );
+  }
+
+  return c.json({ success: true, data: user });
 });

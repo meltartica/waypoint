@@ -10,8 +10,12 @@ import { tokenRoutes } from "./routes/tokens.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { compressRoutes } from "./routes/compress.js";
 import { gatewayKeyRoutes } from "./routes/gateway-keys.js";
+import { prisma } from "./services/prisma.js";
+import pkg from "../package.json";
 
 const app = new Hono();
+
+const startTime = Date.now();
 
 // ─── Global Middleware ─────────────────────────────────────────────
 app.use("*", honoLogger());
@@ -25,9 +29,63 @@ app.use(
 );
 
 // ─── Health Check ──────────────────────────────────────────────────
-app.get("/health", (c) =>
-  c.json({ status: "ok", timestamp: new Date().toISOString() }),
-);
+// GET /health — JSON service status with 90-day uptime history
+app.get("/health", async (c) => {
+  let db = "ok";
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+  } catch {
+    db = "down";
+  }
+
+  // Record this check
+  try {
+    await prisma.healthCheck.create({
+      data: { apiStatus: "ok", dbStatus: db },
+    });
+  } catch {
+    // DB write failing means db is down; still respond
+    db = "down";
+  }
+
+  // Aggregate last 90 days into one status per day (per service)
+  const cutoff = new Date(Date.now() - 90 * 86400000);
+  const checks = await prisma.healthCheck.findMany({
+    where: { createdAt: { gte: cutoff } },
+    orderBy: { createdAt: "asc" },
+    select: { createdAt: true, apiStatus: true, dbStatus: true },
+  });
+
+  const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+  const apiByDay = new Map<string, string>();
+  const dbByDay = new Map<string, string>();
+  for (const check of checks) {
+    apiByDay.set(dayKey(check.createdAt), check.apiStatus);
+    dbByDay.set(dayKey(check.createdAt), check.dbStatus);
+  }
+
+  const days: string[] = [];
+  for (let i = 89; i >= 0; i--) {
+    days.push(dayKey(new Date(Date.now() - i * 86400000)));
+  }
+
+  const pick = (m: Map<string, string>) =>
+    days.map((d) => m.get(d) ?? "unknown");
+
+  const status = db === "ok" ? "ok" : "degraded";
+  const uptimeSeconds = Math.floor((Date.now() - startTime) / 1000);
+
+  return c.json({
+    status,
+    version: pkg.version,
+    uptime: uptimeSeconds,
+    timestamp: new Date().toISOString(),
+    services: {
+      api: { status: "ok", history: pick(apiByDay) },
+      database: { status: db, history: pick(dbByDay) },
+    },
+  });
+});
 
 // ─── Mount Routes ──────────────────────────────────────────────────
 app.route("/auth", authRoutes);

@@ -71,10 +71,6 @@ export default function Providers() {
 
   return (
     <div ref={gridRef}>
-      <div className="flex items-center justify-between mb-6">
-        <h2 className="text-2xl font-bold">Providers</h2>
-      </div>
-
       {isError ? (
         <Card>
           <CardContent className="text-center py-12 text-muted-foreground">
