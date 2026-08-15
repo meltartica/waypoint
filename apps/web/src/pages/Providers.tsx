@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react"
 import { useAccounts, useProviders } from "@/hooks/useApi"
 import { Link } from "react-router-dom"
 import { ChevronRight } from "lucide-react"
@@ -12,11 +13,11 @@ export const providerLogos: Record<string, string> = {
   deepseek: "/src/assets/logo/deepseek.svg",
   "deepseek-web": "/src/assets/logo/deepseek.svg",
   mistral: "/src/assets/logo/mistral.svg",
-  ollama: "/src/assets/logo/ollama.svg",
   "github-copilot": "/src/assets/logo/githubcopilot.svg",
   "github-codex": "/src/assets/logo/codex.svg",
   "xiaomi-mimo": "/src/assets/logo/xiaomi.svg",
   "opencode-zen": "/src/assets/logo/opencode.svg",
+  "opencode-go": "/src/assets/logo/opencode.svg",
 }
 
 export const providerLabels: Record<string, string> = {
@@ -27,11 +28,11 @@ export const providerLabels: Record<string, string> = {
   deepseek: "DeepSeek API",
   "deepseek-web": "DeepSeek Web",
   mistral: "Mistral AI",
-  ollama: "Ollama",
   "github-copilot": "GitHub Copilot",
   "github-codex": "GitHub Codex",
   "xiaomi-mimo": "Xiaomi MiMo",
   "opencode-zen": "OpenCode Zen",
+  "opencode-go": "OpenCode Go",
 }
 
 /** Convert provider name from API (underscores) to URL (hyphens) */
@@ -53,8 +54,23 @@ export default function Providers() {
     return { ...p, account, urlName: toUrlName(p.name) }
   })
 
+  // Measure the actual content width (sidebar included) and pick 1-5 columns
+  // so cards stay ~280px+. ResizeObserver reacts to window and sidebar changes.
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [cols, setCols] = useState(1)
+  useEffect(() => {
+    const el = gridRef.current
+    if (!el) return
+    const update = () => setCols(Math.max(1, Math.min(5, Math.floor(el.clientWidth / 280))))
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const gridCols = ["grid-cols-1", "grid-cols-2", "grid-cols-3", "grid-cols-4", "grid-cols-5"][cols - 1]
+
   return (
-    <div>
+    <div ref={gridRef}>
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-2xl font-bold">Providers</h2>
       </div>
@@ -66,7 +82,7 @@ export default function Providers() {
           </CardContent>
         </Card>
       ) : isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className={`grid ${gridCols} gap-4`}>
           {Array.from({ length: 6 }).map((_, i) => (
             <Card key={i}>
               <CardHeader className="flex flex-row items-center gap-3 space-y-0">
@@ -80,7 +96,7 @@ export default function Providers() {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className={`grid ${gridCols} gap-4`}>
           {allProviders.map((provider: any) => (
             <Link key={provider.name} to={`/providers/${provider.urlName}`}>
               <Card className="hover:border-primary/50 transition-colors cursor-pointer group">

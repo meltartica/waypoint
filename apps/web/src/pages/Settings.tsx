@@ -1,12 +1,8 @@
-import { useSelector, useDispatch } from "react-redux"
-import { clearAuth } from "@/store/slices/authSlice"
+import { useSelector } from "react-redux"
 import type { RootState } from "@/store"
-import { LogOut } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
 
 export default function Settings() {
-  const dispatch = useDispatch()
   const auth = useSelector((state: RootState) => state.auth)
 
   return (
@@ -30,22 +26,6 @@ export default function Settings() {
                 {auth.isAuthenticated ? "Connected" : "Not connected"}
               </span>
             </div>
-          </CardContent>
-        </Card>
-
-        {/* Account */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Account</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Button
-              variant="destructive"
-              onClick={() => dispatch(clearAuth())}
-            >
-              <LogOut size={16} className="mr-2" />
-              Sign Out
-            </Button>
           </CardContent>
         </Card>
       </div>

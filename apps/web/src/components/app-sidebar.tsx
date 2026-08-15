@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { Link } from "react-router-dom"
 import {
   LayoutDashboard,
   Server,
@@ -10,6 +11,8 @@ import {
   Zap,
   MessageSquare,
   BarChart3,
+  Shrink,
+  Key,
 } from "lucide-react"
 
 import { NavMain } from "@/components/nav-main"
@@ -24,24 +27,20 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarRail,
 } from "@/components/ui/sidebar"
 
 const data = {
   user: {
     name: "Waypoint User",
     email: "user@waypoint.dev",
-    avatar: "/avatars/shadcn.jpg",
+    avatar: "",
   },
   navMain: [
     {
       title: "Dashboard",
       url: "/",
       icon: LayoutDashboard,
-      isActive: true,
-      items: [
-        { title: "Overview", url: "/" },
-        { title: "Analytics", url: "/requests" },
-      ],
     },
     {
       title: "Providers",
@@ -49,12 +48,17 @@ const data = {
       icon: Server,
     },
     {
+      title: "Compression",
+      url: "/compression",
+      icon: Shrink,
+    },
+    {
       title: "Settings",
       url: "/settings",
       icon: Settings2,
       items: [
         { title: "General", url: "/settings" },
-        { title: "API Keys", url: "/settings" },
+        { title: "API Keys", url: "/settings/keys" },
       ],
     },
   ],
@@ -91,7 +95,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
-              <a href="/">
+              <Link to="/">
                 <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                   <Zap className="size-4" />
                 </div>
@@ -99,7 +103,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                   <span className="truncate font-semibold">Waypoint</span>
                   <span className="truncate text-xs">LLM Gateway</span>
                 </div>
-              </a>
+              </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -112,6 +116,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <SidebarFooter>
         <NavUser user={data.user} />
       </SidebarFooter>
+      <SidebarRail />
     </Sidebar>
   )
 }

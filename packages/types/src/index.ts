@@ -11,7 +11,7 @@ export type ProviderName =
   | "github_codex"
   | "xiaomi_mimo"
   | "opencode_zen"
-  | "ollama"
+  | "opencode_go"
   | "custom";
 
 // ─── Messages ──────────────────────────────────────────────────────
@@ -81,12 +81,15 @@ export interface Account {
   userId: string;
   provider: ProviderName;
   active: boolean;
+  priority?: number;
   lastUsedAt?: string;
   createdAt: string;
 }
 
 export interface CreateAccountInput {
   provider: ProviderName;
+  nickname?: string;
+  priority?: number;
   apiKey?: string;
   oauthCode?: string;
   email?: string;
@@ -119,11 +122,6 @@ export interface AuthTokens {
 }
 
 export interface LoginInput {
-  email: string;
-  password: string;
-}
-
-export interface RegisterInput {
   email: string;
   password: string;
 }

@@ -1,18 +1,71 @@
-<!--injected-by-void-v0.9.2-->
-## Void
+# Waypoint — LLM Gateway
 
-This project uses [Void](https://void.cloud) — a fullstack Vite plugin + deployment platform for Cloudflare. `voidPlugin()` in `vite.config.ts` gives you file-based API routing on Hono (`routes/`), Inertia-inspired server-rendered pages with co-located loaders/actions (`pages/` + `@void/vue` or `@void/react`), auto-provisioned D1/KV/R2 bindings, first-class Drizzle ORM integration (schema in `db/schema.ts` -> `void/db` Drizzle instance -> typed routes -> typed fetch client), built-in auth, queues, cron jobs, edge caching (ISR), and one-command deploys via `npx void deploy`. For first-time setup, prefer `npx void init`; in an empty directory, install `void` first and let the interactive flow scaffold the starter with Vite+ by default, add the matching framework adapter, configure project files, handle auth, and link or create the deploy project before the first deploy. In an existing app, `void init` configures Void in place by adding missing Vite scripts and creating or patching `vite.config.*` with `voidPlugin()`. Use `void` and `@void/*` package names in source code and package manifests.
+Monorepo (Bun workspaces). Runs on **Bun** throughout — package manager, dev server, runtime.
 
-Database: define Drizzle tables in `db/schema.ts`, import `db` from `void/db` and tables from `@schema`. Use `void db push` for prototyping, `void db generate` for production migrations. `drizzle-orm` and `drizzle-kit` ship with void (no extra install). Migrations live in `db/migrations/`.
+## Workspaces
 
-Env: declare every env key in `env.ts` at the project root via `defineEnv({ KEY: string(), ... })` from `void/env`. Read values via `import { env } from "void/env"`. Schema validation runs at dev start (warns) and on `void deploy` (hard error on missing prod secrets). Use `VITE_*` prefix for keys that should be exposed to client code.
+| Package | Dir | Role |
+|---|---|---|
+| `@waypoint/api` | `apps/api/` | Hono HTTP API (port 3002, default: 3002) |
+| `@waypoint/web` | `apps/web/` | React 19 + Vite frontend (port 5173) |
+| `@waypoint/cli` | `apps/cli/` | Commander.js CLI (`waypoint` bin) |
+| `@waypoint/types` | `packages/types/` | Shared TS interfaces (provider names, messages, error types, adapter interface) |
+| `@waypoint/adapters` | `packages/adapters/` | 12 provider adapters (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Ollama, etc.) + router, token counter, OAuth, compression pipeline |
+| `@waypoint/utils` | `packages/utils/` | Encryption, logger (winston), rate limiter, error handler, validators, exponential backoff |
 
-CI/editor prep: run `void prepare` to generate `.void/routes.d.ts`, `.void/db.d.ts`, `.void/queues.d.ts`, `.void/env.d.ts`, and `.void/tsconfig.json` without booting Vite. Run it after `npm install` in CI or a fresh clone before typechecking; `vite dev` and `vite build` regenerate these during normal workflows.
+## Commands
 
-Rewrites and redirects: declare static rules in `void.json` under `routing.redirects` / `routing.rewrites` / `routing.fallbacks`, or in a `public/_redirects` file. For dynamic rewrites, call `c.rewrite(path)` in a `defineMiddleware`.
+```sh
+bun run dev          # concurrently runs dev:api + dev:web
+bun run dev:api      # bun --filter @waypoint/api dev
+bun run dev:web      # bun --filter @waypoint/web dev
+bun run build        # build all workspaces
+bun run lint         # tsc --noEmit in every workspace
+```
 
-Logs: surface app-level errors that should show up under `void project logs --level error` via `import { logger } from "void/log"` and `logger.error(msg, fields?)` (also `.warn` / `.info`). Anything caught and only persisted to your own DB is invisible to Cloudflare Tail; route it through `logger.*` or `console.*` so the platform can see it.
+**Per-package scripts:**
+- API: `dev` = `bun --watch src/index.ts`, `build` = `tsc`, `lint` = `tsc --noEmit`
+- Web: `dev` = `vite`, `build` = `tsc && vite build`, `lint` = `tsc --noEmit`
+- CLI: `dev` = `tsx src/index.ts`, `build` = `tsc`, `lint` = `tsc --noEmit`
+- Other packages: `lint` = `tsc --noEmit` only
 
-Full docs are in `node_modules/void/docs/`. If you have the `void` skill available, use it for a complete API reference covering project structure, routing, pages mode, database, auth, typed fetch, KV, storage, queues, cron jobs, CLI, configuration, and deployment.
+## Database
 
-<!--/injected-by-void-->
+```sh
+docker-compose up -d postgres redis   # start infra
+cp .env.example .env                  # configure DB URL etc.
+bunx prisma generate                  # generate Prisma client (required before dev)
+bun run db:push                       # push schema (prototyping)
+bun run db:migrate                    # create migration
+bun run db:seed                       # run prisma/seed.ts
+```
+
+- Prisma 7.x with `prisma.config.ts` (new config format), `@prisma/adapter-pg`, driver `pg`.
+- Schema at `prisma/schema.prisma`. Generated client ends up in `generated/prisma/` and `src/generated/prisma/` (both gitignored).
+- Migrations in `prisma/migrations/` (gitignored per `.gitignore`).
+
+## Dev Server Details
+
+- **API** starts on port 3002 (`bun --watch apps/api/src/index.ts`).
+- **Web** starts on port 5173. Vite proxies `/api/*` → `http://localhost:3002` (strips `/api` prefix).
+- Web uses `@/` path alias → `./src/*`.
+- Dark mode default (`<html class="dark">` in `index.html`).
+
+## Style & Code Conventions
+
+- **Import extensions**: All local imports use `.js` extensions (`from "./routes/auth.js"`) even in TS. Bun resolves these to `.ts` at runtime.
+- **Lint = typecheck**: No ESLint, Prettier, or Biome. Only typechecking via `tsc --noEmit`.
+- **No test framework**: No Jest/Vitest config exists. Skip test-related expectations.
+- **Tailwind + shadcn/ui**: New York style, Zinc base color, CSS variables. Components in `apps/web/src/components/ui/`. Utility `cn()` from `clsx` + `tailwind-merge`.
+- **State**: auth only via Redux Toolkit + Redux Persist (localStorage). RTK Query not used yet.
+- **HTTP client**: Axios instance (`apps/web/src/lib/api.ts`) auto-attaches JWT and handles 401 → logout.
+- **No CI**: No `.github/workflows/` directory.
+
+## Architecture Notes
+
+- API entry: `apps/api/src/index.ts` — Hono app mounting 8 route groups (`/auth`, `/providers`, `/accounts`, `/v1`, `/tokens`, `/settings`).
+- Adapter pattern: each provider implements `ProviderAdapter` interface from `@waypoint/types`. Adapters live in `packages/adapters/src/providers/`.
+- Compression pipeline: `packages/adapters/src/pipeline.ts` — Terse (aggressive) + RTK (token-preserving) modes.
+- CLI entry: `apps/cli/src/index.ts` — 5 commands: login, providers, accounts, chat, status.
+- Prisma client singleton: `apps/api/src/services/prisma.ts` — global cached, logs queries in dev, uses `@prisma/adapter-pg`.
+- `generated/` and `src/generated/` are Prisma client output (in `.gitignore`).

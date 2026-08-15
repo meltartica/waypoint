@@ -15,11 +15,11 @@ providerRoutes.get("/", async (c) => {
     { name: "groq", label: "Groq", type: "api_key", modelsUrl: "https://api.groq.com/openai/v1/models" },
     { name: "deepseek", label: "DeepSeek", type: "api_key", modelsUrl: "https://api.deepseek.com/v1/models" },
     { name: "mistral", label: "Mistral AI", type: "api_key", modelsUrl: "https://api.mistral.ai/v1/models" },
-    { name: "ollama", label: "Ollama (local)", type: "endpoint", modelsUrl: "http://localhost:11434/api/tags" },
     { name: "github_copilot", label: "GitHub Copilot", type: "oauth" },
     { name: "github_codex", label: "GitHub Codex", type: "oauth" },
     { name: "xiaomi_mimo", label: "Xiaomi MiMo", type: "api_key", modelsUrl: "https://api.xiaomimimo.com/v1/models" },
     { name: "opencode_zen", label: "OpenCode Zen", type: "api_key" },
+    { name: "opencode_go", label: "OpenCode Go", type: "api_key" },
   ];
 
   return c.json({ success: true, data: providers });
@@ -119,12 +119,14 @@ providerRoutes.post("/:provider/models/test", async (c) => {
 
 const defaultEndpoints: Record<string, string> = {
   openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta/interactions",
   deepseek: "https://api.deepseek.com/v1",
   groq: "https://api.groq.com/openai/v1",
   mistral: "https://api.mistral.ai/v1",
   xiaomi_mimo: "https://api.xiaomimimo.com/v1",
-  opencode_zen: "https://api.opencode.zen/v1",
-  ollama: "http://localhost:11434",
+  opencode_zen: "https://opencode.ai/zen/v1",
+  opencode_go: "https://opencode.ai/zen/go/v1",
 };
 
 async function fetchModelsFromProvider(provider: string, apiKey?: string, endpoint?: string): Promise<string[]> {
@@ -138,7 +140,8 @@ async function fetchModelsFromProvider(provider: string, apiKey?: string, endpoi
     case "groq":
     case "mistral":
     case "xiaomi_mimo":
-    case "opencode_zen": {
+    case "opencode_zen":
+    case "opencode_go": {
       if (!base) throw new Error(`No endpoint configured for ${provider}`);
       url = `${base}/models`;
       if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
@@ -154,11 +157,6 @@ async function fetchModelsFromProvider(provider: string, apiKey?: string, endpoi
       url = `https://generativelanguage.googleapis.com/v1/models?key=${apiKey ?? ""}`;
       break;
     }
-    case "ollama": {
-      if (!base) throw new Error("No endpoint configured for Ollama");
-      url = `${base}/api/tags`;
-      break;
-    }
     default:
       throw new Error(`Model fetching not supported for ${provider}`);
   }
@@ -167,12 +165,11 @@ async function fetchModelsFromProvider(provider: string, apiKey?: string, endpoi
   if (!res.ok) throw new Error(`API returned ${res.status}: ${res.statusText}`);
 
   const data = await res.json() as any;
-  if (provider === "ollama") return (data.models ?? []).map((m: any) => m.name);
   if (provider === "google") return (data.models ?? []).map((m: any) => m.name?.replace("models/", "")).filter(Boolean);
   return (data.data ?? []).map((m: any) => m.id).filter(Boolean);
 }
 
-async function testModel(provider: string, model: string, apiKey?: string, endpoint?: string): Promise<{ latencyMs: number }> {
+export async function testModel(provider: string, model: string, apiKey?: string, endpoint?: string): Promise<{ latencyMs: number }> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const base = endpoint || defaultEndpoints[provider];
   let url = "";
@@ -184,7 +181,8 @@ async function testModel(provider: string, model: string, apiKey?: string, endpo
     case "groq":
     case "mistral":
     case "xiaomi_mimo":
-    case "opencode_zen": {
+    case "opencode_zen":
+    case "opencode_go": {
       if (!base) throw new Error(`No endpoint configured for ${provider}`);
       url = `${base}/chat/completions`;
       if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
@@ -201,12 +199,6 @@ async function testModel(provider: string, model: string, apiKey?: string, endpo
     case "google": {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
       body = { contents: [{ parts: [{ text: "Hi" }] }] };
-      break;
-    }
-    case "ollama": {
-      if (!base) throw new Error("No endpoint configured for Ollama");
-      url = `${base}/api/generate`;
-      body = { model, prompt: "Hi", stream: false };
       break;
     }
     default:

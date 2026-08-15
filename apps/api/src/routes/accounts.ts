@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
+import { testModel } from "./providers.js";
 
 export const accountRoutes = new Hono();
 
@@ -17,6 +18,7 @@ accountRoutes.get("/", async (c) => {
       id: true,
       provider: true,
       email: true,
+      endpoint: true,
       nickname: true,
       priority: true,
       apiKey: true,
@@ -43,10 +45,12 @@ function maskKey(key: string): string {
 
 const createAccountSchema = z.object({
   provider: z.string().min(1),
+  nickname: z.string().min(1),
+  priority: z.number().int().min(1).optional(),
   apiKey: z.string().optional(),
   email: z.string().email().optional(),
   password: z.string().optional(),
-  endpoint: z.string().url().optional(),
+  endpoint: z.string().optional(),
 });
 
 // Create account
@@ -70,6 +74,8 @@ accountRoutes.post("/", async (c) => {
       },
     },
     update: {
+      nickname: parsed.data.nickname,
+      priority: parsed.data.priority ?? 1,
       apiKey: parsed.data.apiKey,
       email: parsed.data.email,
       endpoint: parsed.data.endpoint,
@@ -78,6 +84,8 @@ accountRoutes.post("/", async (c) => {
     create: {
       userId,
       provider: parsed.data.provider,
+      nickname: parsed.data.nickname,
+      priority: parsed.data.priority ?? 1,
       apiKey: parsed.data.apiKey,
       email: parsed.data.email,
       endpoint: parsed.data.endpoint,
@@ -125,10 +133,11 @@ accountRoutes.patch("/:id/toggle", async (c) => {
   return c.json({ success: true, data: { active: updated.active } });
 });
 
-// Update account (nickname, priority, apiKey)
+// Update account (nickname, priority, endpoint, apiKey)
 const updateAccountSchema = z.object({
   nickname: z.string().min(1),
   priority: z.number().int().min(1).optional(),
+  endpoint: z.string().optional(),
   apiKey: z.string().optional(),
 });
 
@@ -158,6 +167,7 @@ accountRoutes.patch("/:id", async (c) => {
     data: {
       nickname: parsed.data.nickname,
       priority: parsed.data.priority,
+      endpoint: parsed.data.endpoint,
       apiKey: parsed.data.apiKey,
     },
   });
@@ -178,18 +188,37 @@ accountRoutes.post("/:id/test", async (c) => {
     );
   }
 
-  // Simple test - try to validate the account config
+  // Real test — make a minimal request to the provider with the stored key
   try {
-    if (account.apiKey) {
-      // For API key providers, we can test with a minimal request
-      return c.json({ success: true, message: "API key is configured" });
-    } else if (account.email) {
-      // For web session providers
-      return c.json({ success: true, message: "Credentials are configured" });
-    } else {
-      return c.json({ success: false, message: "No credentials configured" });
+    if (!account.apiKey) {
+      return c.json({ success: false, message: "No API key configured" });
     }
+
+    const model = (account.models as string[] | null)?.[0] ?? defaultModels[account.provider];
+    if (!model) {
+      return c.json({ success: false, message: `No model to test for ${account.provider}` });
+    }
+
+    const result = await testModel(account.provider, model, account.apiKey, account.endpoint ?? undefined);
+    return c.json({
+      success: true,
+      message: `API key works — responded in ${result.latencyMs}ms`,
+      data: result,
+    });
   } catch (err: any) {
     return c.json({ success: false, message: err.message });
   }
 });
+
+// Smallest model per provider for key validation
+const defaultModels: Record<string, string> = {
+  openai: "gpt-4o-mini",
+  anthropic: "claude-3-5-haiku-latest",
+  google: "gemini-1.5-flash",
+  groq: "llama-3.1-8b-instant",
+  deepseek: "deepseek-chat",
+  mistral: "mistral-small-latest",
+  xiaomi_mimo: "mimo-7b",
+  opencode_zen: "gemini-2.0-flash",
+  opencode_go: "gpt-4o-mini",
+};

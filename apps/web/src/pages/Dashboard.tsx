@@ -26,7 +26,7 @@ export default function Dashboard() {
       <h2 className="text-2xl font-bold mb-6">Dashboard</h2>
 
       {/* Stats cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <StatCard
           label="Input Tokens"
           value={usageLoading ? undefined : formatNumber(usage?.totals?.inputTokens ?? 0)}

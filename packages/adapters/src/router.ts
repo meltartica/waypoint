@@ -11,6 +11,8 @@ import { exponentialBackoff } from "@waypoint/utils";
 
 export class ProviderRouter {
   private adapters = new Map<ProviderName, ProviderAdapter>();
+  // Round-robin cursor per priority level (in-memory; resets on restart)
+  private rrCounters = new Map<number, number>();
 
   registerAdapter(adapter: ProviderAdapter): void {
     this.adapters.set(adapter.name, adapter);
@@ -81,11 +83,29 @@ export class ProviderRouter {
 
   private orderAccounts(accounts: Account[], chain: FallbackChain): Account[] {
     switch (chain.strategy) {
-      case "priority":
-        // Respect the order in chain.providers
-        return chain.providers
-          .map((p) => accounts.find((a) => a.provider === p && a.active))
-          .filter(Boolean) as Account[];
+      case "priority": {
+        const active = accounts.filter((a) => a.active);
+        // Group active accounts by priority (1 = highest), sorted ascending
+        const groups = new Map<number, Account[]>();
+        for (const account of active) {
+          const p = account.priority ?? 0;
+          const bucket = groups.get(p) ?? [];
+          bucket.push(account);
+          groups.set(p, bucket);
+        }
+        const ordered: Account[] = [];
+        for (const [p, bucket] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+          if (bucket.length === 1) {
+            ordered.push(bucket[0]);
+            continue;
+          }
+          // Same priority → round-robin between the bucket's accounts
+          const idx = (this.rrCounters.get(p) ?? 0) % bucket.length;
+          this.rrCounters.set(p, idx + 1);
+          ordered.push(...bucket.slice(idx), ...bucket.slice(0, idx));
+        }
+        return ordered;
+      }
 
       case "round_robin": {
         const now = Date.now();

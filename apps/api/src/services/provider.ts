@@ -6,14 +6,15 @@ import {
   GroqAdapter,
   DeepSeekAdapter,
   MistralAdapter,
-  OllamaAdapter,
   XiaomiMiMoAdapter,
   OpenCodeZenAdapter,
+  OpenCodeGoAdapter,
   DeepSeekWebAdapter,
   GitHubCopilotAdapter,
   GitHubCodexAdapter,
   TokenCounter,
-  CavemanCompressor,
+  CompressionPipeline,
+  type PipelineMode,
 } from "@waypoint/adapters";
 import type { ChatRequest, Account, FallbackChain } from "@waypoint/types";
 import { prisma } from "./prisma.js";
@@ -26,27 +27,30 @@ router.registerAdapter(new GeminiAdapter());
 router.registerAdapter(new GroqAdapter());
 router.registerAdapter(new DeepSeekAdapter());
 router.registerAdapter(new MistralAdapter());
-router.registerAdapter(new OllamaAdapter());
 router.registerAdapter(new XiaomiMiMoAdapter());
 router.registerAdapter(new OpenCodeZenAdapter());
+router.registerAdapter(new OpenCodeGoAdapter());
 router.registerAdapter(new DeepSeekWebAdapter());
 router.registerAdapter(new GitHubCopilotAdapter());
 router.registerAdapter(new GitHubCodexAdapter());
 
 const tokenCounter = new TokenCounter();
-const compressor = new CavemanCompressor();
 
 export class ProviderService {
   /**
    * Route a chat request through the fallback chain for a given user.
    */
-  async chat(userId: string, request: ChatRequest) {
-    // Apply caveman compression to save tokens
-    const originalContent = request.messages.map((m) => m.content).join(" ");
-    request.messages = request.messages.map((m) => ({
-      ...m,
-      content: compressor.compress(m.content),
-    }));
+  async chat(
+    userId: string,
+    request: ChatRequest,
+    compressionMode: PipelineMode = "on",
+  ) {
+    // Apply compression pipeline
+    const pipeline = new CompressionPipeline(compressionMode);
+    const { messages: compressedMessages, totalSaved, totalPercent } =
+      pipeline.compressMessages(request.messages);
+
+    request.messages = compressedMessages;
 
     // Get user's active accounts
     const accounts = await prisma.account.findMany({
@@ -76,9 +80,12 @@ export class ProviderService {
       chain,
     );
 
-    // Calculate savings
-    const originalTokens = tokenCounter.countTokens(originalContent);
-    const savedTokens = Math.max(0, originalTokens - response.usage.inputTokens);
+    // Calculate total savings (compression + actual)
+    const originalTokens = tokenCounter.countTokens(
+      request.messages.map((m) => m.content).join(" ")
+    );
+    const compressionSaved = totalSaved;
+    const actualSaved = Math.max(0, originalTokens - response.usage.inputTokens);
 
     // Log the request
     await prisma.request.create({
@@ -88,7 +95,7 @@ export class ProviderService {
         model: response.model,
         inputTokens: response.usage.inputTokens,
         outputTokens: response.usage.outputTokens,
-        savedTokens,
+        savedTokens: compressionSaved,
         cost: this.estimateCost(response.provider, response.usage),
         latencyMs: response.latencyMs,
         status: "success",
@@ -103,16 +110,15 @@ export class ProviderService {
 
     return {
       ...response,
-      savedTokens,
-      savingPercent:
-        originalTokens > 0
-          ? Math.round((savedTokens / originalTokens) * 100)
-          : 0,
+      compression: {
+        mode: compressionMode,
+        savedTokens: compressionSaved,
+        savingPercent: totalPercent,
+      },
     };
   }
 
   private estimateCost(provider: string, usage: { inputTokens: number; outputTokens: number }): number {
-    // Rough cost estimates per 1M tokens (USD)
     const costs: Record<string, { input: number; output: number }> = {
       openai: { input: 2.5, output: 10 },
       anthropic: { input: 3, output: 15 },

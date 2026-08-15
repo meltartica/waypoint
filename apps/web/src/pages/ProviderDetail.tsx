@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useParams, Link } from "react-router-dom"
 import { useAccounts, useDeleteAccount } from "@/hooks/useApi"
 import { providerLogos, providerLabels, toApiName } from "./Providers"
@@ -24,9 +24,22 @@ export default function ProviderDetail() {
   const label = providerLabels[providerName ?? ""] ?? providerName
   const logo = providerLogos[providerName ?? ""]
 
+  // 2 columns only when the content area (sidebar included) is wide enough.
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [twoCols, setTwoCols] = useState(false)
+  useEffect(() => {
+    const el = gridRef.current
+    if (!el) return
+    const update = () => setTwoCols(el.clientWidth >= 900)
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   return (
-    <div>
-      <div className="flex items-center gap-4 mb-6">
+    <div ref={gridRef}>
+      <div className="flex flex-wrap items-center gap-4 mb-6">
         <Link to="/providers">
           <Button variant="ghost" size="icon">
             <ArrowLeft size={18} />
@@ -48,11 +61,11 @@ export default function ProviderDetail() {
           </div>
         </div>
         <div className="ml-auto">
-          <AddAccountDialog />
+          <AddAccountDialog provider={apiName} />
         </div>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className={`grid gap-6 ${twoCols ? "grid-cols-2" : "grid-cols-1"}`}>
         {/* Accounts List */}
         <div className="space-y-3">
           <h3 className="text-lg font-semibold">Accounts</h3>
@@ -65,7 +78,7 @@ export default function ProviderDetail() {
               <CardContent className="text-center py-8">
                 <Key className="h-10 w-10 mx-auto mb-3 text-muted-foreground" />
                 <p className="text-muted-foreground text-sm mb-3">No accounts configured.</p>
-                <AddAccountDialog />
+                <AddAccountDialog provider={apiName} />
               </CardContent>
             </Card>
           ) : (
@@ -117,10 +130,10 @@ function AccountCard({ account, onDelete }: { account: any; onDelete: () => void
 
   return (
     <Card className={!enabled ? "opacity-50" : ""}>
-      <CardContent className="flex items-center justify-between py-4">
+      <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
           <div className={`h-2 w-2 rounded-full ${enabled ? "bg-green-500" : "bg-muted-foreground/30"}`} />
-          <div>
+          <div className="min-w-0">
             <div className="font-medium text-sm">
               {account.nickname || account.email || account.provider}
             </div>
@@ -130,7 +143,7 @@ function AccountCard({ account, onDelete }: { account: any; onDelete: () => void
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Switch checked={enabled} onCheckedChange={handleToggle} />
           <Button variant="outline" size="sm" onClick={handleTest} disabled={testState === "testing"}>
             {testState === "idle" && <Play size={14} className="mr-1" />}
@@ -159,7 +172,6 @@ const modelPrefixes: Record<string, string> = {
   groq: "",
   deepseek: "",
   mistral: "",
-  ollama: "",
   github_copilot: "",
   github_codex: "",
   xiaomi_mimo: "mimo/",

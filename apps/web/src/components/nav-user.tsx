@@ -6,6 +6,8 @@ import {
   LogOut,
   Sparkles,
 } from "lucide-react"
+import { useDispatch } from "react-redux"
+import { clearAuth } from "@/store/slices/authSlice"
 
 import {
   Avatar,
@@ -38,6 +40,7 @@ export function NavUser({
   }
 }) {
   const { isMobile } = useSidebar()
+  const dispatch = useDispatch()
 
   return (
     <SidebarMenu>
@@ -100,7 +103,7 @@ export function NavUser({
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem>
+            <DropdownMenuItem onClick={() => dispatch(clearAuth())}>
               <LogOut />
               Log out
             </DropdownMenuItem>

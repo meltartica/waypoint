@@ -15,7 +15,7 @@ export class OpenCodeZenAdapter implements ProviderAdapter {
   async chat(request: ChatRequest, account: Account): Promise<ChatResponse> {
     const client = new OpenAI({
       apiKey: account.apiKey ?? undefined,
-      baseURL: account.endpoint ?? "https://api.opencode.zen/v1",
+      baseURL: account.endpoint ?? "https://opencode.ai/zen/v1",
     });
     const start = Date.now();
 

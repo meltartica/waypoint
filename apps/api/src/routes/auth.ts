@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { authService } from "../services/auth.js";
+import { prisma } from "../services/prisma.js";
 
 export const authRoutes = new Hono();
 
@@ -14,7 +15,24 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
+// One-time setup: registration is only allowed while no account exists yet.
+authRoutes.get("/setup", async (c) => {
+  const users = await prisma.user.count();
+  return c.json({ success: true, data: { needsSetup: users === 0 } });
+});
+
 authRoutes.post("/register", async (c) => {
+  const existing = await prisma.user.count();
+  if (existing > 0) {
+    return c.json(
+      {
+        success: false,
+        error: { code: "REGISTRATION_DISABLED", message: "An account already exists. Sign in instead." },
+      },
+      403,
+    );
+  }
+
   const body = await c.req.json();
   const parsed = registerSchema.safeParse(body);
 

@@ -9,6 +9,13 @@ export function useLogin() {
   });
 }
 
+export function useSetupStatus() {
+  return useQuery({
+    queryKey: ["auth", "setup"],
+    queryFn: () => api.get("/auth/setup").then((r) => r.data.data as { needsSetup: boolean }),
+  });
+}
+
 export function useRegister() {
   return useMutation({
     mutationFn: (data: { email: string; password: string }) =>
@@ -37,8 +44,11 @@ export function useCreateAccount() {
   return useMutation({
     mutationFn: (data: {
       provider: string;
+      nickname?: string;
       apiKey?: string;
       email?: string;
+      priority?: number;
+      endpoint?: string;
     }) => api.post("/accounts", data).then((r) => r.data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
   });
@@ -66,5 +76,82 @@ export function useRecentRequests(limit = 50) {
     queryKey: ["tokens", "requests", limit],
     queryFn: () =>
       api.get(`/tokens/requests?limit=${limit}`).then((r) => r.data.data),
+  });
+}
+
+// ─── Gateway Keys ─────────────────────────────────────────────────
+
+export interface GatewayKey {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  active: boolean;
+  allowedModels: "all" | string[];
+  maxSessions: number;
+  rateLimits: { requests: number; window: string } | null;
+  schedule: { enabled: boolean; hours: [number, number]; days: number[] } | null;
+  noLog: boolean;
+  autoResolve: boolean;
+  configManage: boolean;
+  allowedConnections: "all" | string[];
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateGatewayKeyInput {
+  name: string;
+  active?: boolean;
+  allowedModels?: "all" | string[];
+  maxSessions?: number;
+  rateLimits?: { requests: number; window: string } | null;
+  schedule?: { enabled: boolean; hours: [number, number]; days: number[] } | null;
+  noLog?: boolean;
+  autoResolve?: boolean;
+  configManage?: boolean;
+  allowedConnections?: "all" | string[];
+  expiresAt?: string | null;
+}
+
+export function useGatewayKeys() {
+  return useQuery({
+    queryKey: ["gateway-keys"],
+    queryFn: () => api.get("/v1/gateway-keys").then((r) => r.data.data as GatewayKey[]),
+  });
+}
+
+export function useCreateGatewayKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: CreateGatewayKeyInput) =>
+      api.post("/v1/gateway-keys", data).then((r) => r.data.data as GatewayKey & { key: string }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["gateway-keys"] }),
+  });
+}
+
+export function useUpdateGatewayKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: { id: string } & Partial<CreateGatewayKeyInput> & { active?: boolean }) =>
+      api.patch(`/v1/gateway-keys/${id}`, data).then((r) => r.data.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["gateway-keys"] }),
+  });
+}
+
+export function useDeleteGatewayKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/v1/gateway-keys/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["gateway-keys"] }),
+  });
+}
+
+export function useRotateGatewayKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.post(`/v1/gateway-keys/${id}/rotate`).then((r) => r.data.data as GatewayKey & { key: string }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["gateway-keys"] }),
   });
 }

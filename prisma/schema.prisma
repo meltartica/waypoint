@@ -13,9 +13,10 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  accounts  Account[]
-  requests  Request[]
-  tokenLogs TokenLog[]
+  accounts    Account[]
+  requests    Request[]
+  tokenLogs   TokenLog[]
+  gatewayKeys GatewayKey[]
 
   @@map("users")
 }
@@ -48,6 +49,7 @@ model Account {
   // Metadata
   nickname        String?   @map("nickname")
   priority        Int       @default(0) @map("priority") // 1 = highest priority
+  endpoint        String?   @db.Text @map("endpoint")
   models          Json?     @map("models") // Saved model list
   active          Boolean   @default(true)
   lastUsedAt      DateTime? @map("last_used_at")
@@ -117,4 +119,55 @@ model ProviderConfig {
   createdAt     DateTime @default(now()) @map("created_at")
 
   @@map("provider_configs")
+}
+
+model UserSettings {
+  id        String   @id @default(cuid())
+  userId    String   @unique @map("user_id")
+  settings  Json     @default("{}")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("user_settings")
+}
+
+model GatewayKey {
+  id             String    @id @default(cuid())
+  userId         String    @map("user_id")
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Display
+  name           String    // "Production", "Staging", etc.
+  keyPrefix      String    @map("key_prefix") // "sk_abc123..." (first 8 chars for display)
+  keyHash        String    @unique @map("key_hash") // bcrypt/sha256 hash of full key
+
+  // Access control
+  active         Boolean   @default(true)
+  allowedModels  Json      @default("\"all\"") @map("allowed_models") // "all" or ["gpt-4", "claude-3"]
+
+  // Rate limiting
+  maxSessions    Int       @default(0) @map("max_sessions") // 0 = unlimited
+  rateLimits     Json?     @map("rate_limits") // { requests: 100, window: "1m" }
+
+  // Schedule
+  schedule       Json?     // { enabled: true, hours: [9,17], days: [1,2,3,4,5] }
+
+  // Privacy & behavior
+  noLog          Boolean   @default(false) @map("no_log")
+  autoResolve    Boolean   @default(false) @map("auto_resolve")
+  configManage   Boolean   @default(false) @map("config_manage")
+
+  // Connections
+  allowedConnections Json  @default("\"all\"") @map("allowed_connections") // "all" or ["openai", "anthropic"]
+
+  // Expiration
+  expiresAt      DateTime? @map("expires_at")
+
+  // Metadata
+  lastUsedAt     DateTime? @map("last_used_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@index([keyHash])
+  @@map("gateway_keys")
 }

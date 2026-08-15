@@ -1,8 +1,8 @@
 import { useState } from "react"
-import { useNavigate } from "react-router-dom"
+import { useNavigate, Navigate } from "react-router-dom"
 import { useDispatch } from "react-redux"
 import { setTokens } from "@/store/slices/authSlice"
-import { useLogin, useRegister } from "@/hooks/useApi"
+import { useLogin, useSetupStatus } from "@/hooks/useApi"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,17 +13,20 @@ export default function Login() {
   const dispatch = useDispatch()
   const navigate = useNavigate()
   const login = useLogin()
-  const register = useRegister()
+  const { data: setup } = useSetupStatus()
 
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
-  const [isRegister, setIsRegister] = useState(false)
+
+  // No account yet — the setup screen owns first-run registration.
+  if (setup && setup.needsSetup) {
+    return <Navigate to="/setup" replace />
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    const mutation = isRegister ? register : login
-    mutation.mutate(
+    login.mutate(
       { email, password },
       {
         onSuccess: (data) => {
@@ -43,16 +46,14 @@ export default function Login() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center">
+    <div className="flex min-h-screen items-center justify-center p-4">
       <Card className="w-full max-w-md">
         <CardHeader className="text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Zap className="h-6 w-6" />
           </div>
           <CardTitle className="text-2xl">Waypoint</CardTitle>
-          <CardDescription>
-            {isRegister ? "Create an account" : "Sign in to your account"}
-          </CardDescription>
+          <CardDescription>Sign in to your account</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -74,29 +75,10 @@ export default function Login() {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
                 required
-                minLength={8}
               />
             </div>
-            <Button
-              type="submit"
-              className="w-full"
-              disabled={login.isPending || register.isPending}
-            >
-              {login.isPending || register.isPending
-                ? "Loading..."
-                : isRegister
-                ? "Create Account"
-                : "Sign In"}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="w-full"
-              onClick={() => setIsRegister(!isRegister)}
-            >
-              {isRegister
-                ? "Already have an account? Sign in"
-                : "Don't have an account? Register"}
+            <Button type="submit" className="w-full" disabled={login.isPending}>
+              {login.isPending ? "Loading..." : "Sign In"}
             </Button>
           </form>
         </CardContent>

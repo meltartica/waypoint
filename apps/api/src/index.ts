@@ -7,6 +7,9 @@ import { providerRoutes } from "./routes/providers.js";
 import { accountRoutes } from "./routes/accounts.js";
 import { chatRoutes } from "./routes/chat.js";
 import { tokenRoutes } from "./routes/tokens.js";
+import { settingsRoutes } from "./routes/settings.js";
+import { compressRoutes } from "./routes/compress.js";
+import { gatewayKeyRoutes } from "./routes/gateway-keys.js";
 
 const app = new Hono();
 
@@ -31,7 +34,10 @@ app.route("/auth", authRoutes);
 app.route("/providers", providerRoutes);
 app.route("/accounts", accountRoutes);
 app.route("/v1", chatRoutes);
+app.route("/v1", compressRoutes);
 app.route("/tokens", tokenRoutes);
+app.route("/settings", settingsRoutes);
+app.route("/v1", gatewayKeyRoutes);
 
 // ─── Error Handler ─────────────────────────────────────────────────
 app.onError(errorHandler);

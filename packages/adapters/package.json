@@ -9,13 +9,14 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@waypoint/types": "workspace:*",
-    "@waypoint/utils": "workspace:*",
-    "openai": "^4.26.0",
     "@anthropic-ai/sdk": "^0.102.0",
     "@google/generative-ai": "^0.24.1",
-    "groq": "^5.30.0",
+    "@waypoint/types": "workspace:*",
+    "@waypoint/utils": "workspace:*",
     "axios": "^1.17.0",
-    "js-tiktoken": "^1.0.21"
+    "caveman-shrink": "0.1.0",
+    "groq": "^5.30.0",
+    "js-tiktoken": "^1.0.21",
+    "openai": "^4.26.0"
   }
 }
