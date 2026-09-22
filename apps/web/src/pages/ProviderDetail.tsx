@@ -198,6 +198,7 @@ const modelPrefixes: Record<string, string> = {
 
 function ModelsCard({ providerName, providerLabel }: { providerName: string; providerLabel: string }) {
   const [models, setModels] = useState<string[]>([])
+  const [details, setDetails] = useState<ModelDetail[]>([])
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [autoSync, setAutoSync] = useState(false)
@@ -210,6 +211,7 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
         const res = await api.get(`/providers/${providerName}/models`)
         if (res.data.success && res.data.data?.length > 0) {
           setModels(res.data.data)
+          setDetails(res.data.details ?? [])
         }
       } catch {
         // Silently fail - user can sync manually
@@ -270,7 +272,13 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
           <ScrollArea className="h-[400px] pr-3">
             <div className="space-y-2">
               {models.map((model) => (
-                <ModelCard key={model} model={model} prefix={prefix} providerName={providerName} />
+                <ModelCard
+                  key={model}
+                  model={model}
+                  prefix={prefix}
+                  providerName={providerName}
+                  detail={details.find((d) => d.id === model)}
+                />
               ))}
             </div>
           </ScrollArea>
@@ -280,11 +288,38 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
   )
 }
 
-function ModelCard({ model, prefix, providerName }: { model: string; prefix: string; providerName: string }) {
+interface ModelDetail {
+  id: string
+  name?: string
+  limit?: { context?: number; output?: number }
+  context_length?: number
+  max_output_tokens?: number
+  pricing?: { prompt: number; completion: number; cache_read?: number; cache_write?: number }
+}
+
+function ModelCard({
+  model,
+  prefix,
+  providerName,
+  detail,
+}: {
+  model: string
+  prefix: string
+  providerName: string
+  detail?: ModelDetail
+}) {
   const [enabled, setEnabled] = useState(true)
   const [testState, setTestState] = useState<"idle" | "testing" | "success" | "error">("idle")
   const [copied, setCopied] = useState(false)
   const displayName = `${prefix}${model}`
+
+  // Prefer the catalog's own limit, falling back to the alias spellings so the
+  // displayed capacity matches what a client like DSH would resolve.
+  const contextLimit = detail?.limit?.context ?? detail?.context_length
+  const outputLimit = detail?.limit?.output ?? detail?.max_output_tokens
+
+  const formatTokens = (n: number) =>
+    n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M` : n >= 1_000 ? `${Math.round(n / 1_000)}K` : String(n)
 
   const handleTest = async () => {
     setTestState("testing")
@@ -309,7 +344,16 @@ function ModelCard({ model, prefix, providerName }: { model: string; prefix: str
     <div className={`flex items-center justify-between rounded-lg border px-3 py-2 ${!enabled ? "opacity-50" : ""}`}>
       <div className="flex items-center gap-2 min-w-0">
         <Switch checked={enabled} onCheckedChange={setEnabled} />
-        <span className="font-mono text-sm truncate">{displayName}</span>
+        <div className="min-w-0">
+          <div className="font-mono text-sm truncate">{displayName}</div>
+          {(detail?.name || contextLimit || outputLimit) && (
+            <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+              {detail?.name && <span>{detail.name}</span>}
+              {contextLimit !== undefined && <span>{formatTokens(contextLimit)} ctx</span>}
+              {outputLimit !== undefined && <span>{formatTokens(outputLimit)} out</span>}
+            </div>
+          )}
+        </div>
       </div>
       <div className="flex items-center gap-1 shrink-0 ml-2">
         <Button variant="ghost" size="icon" className="h-7 w-7" onClick={handleCopy}>

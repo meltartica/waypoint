@@ -58,6 +58,20 @@ modelsRoutes.get("/models", async (c) => {
       const price = priceIndex.get(`${mapped}:${entry.id}`);
       if (!price) return null;
 
+      // Context/output capacity, lifted out of the catalog config to the top
+      // level. Clients discover limits by reading the listing entry, and they
+      // accept different spellings, so expose every alias they probe for:
+      //   pi-ai / DSH: contextWindow|context_window|context_length|
+      //                max_input_tokens|limit.context
+      //                maxOutputTokens|max_output_tokens|maxTokens|
+      //                max_tokens|limit.output
+      // Each value must be a real JSON number — these clients reject strings.
+      const config = (price.config ?? null) as { limit?: { context?: unknown; output?: unknown } } | null;
+      const contextLimit =
+        typeof config?.limit?.context === "number" ? config.limit.context : undefined;
+      const outputLimit =
+        typeof config?.limit?.output === "number" ? config.limit.output : undefined;
+
       return {
         id: entry.id,
         object: "model" as const,
@@ -73,6 +87,13 @@ modelsRoutes.get("/models", async (c) => {
           cache_read: String(price.cacheRead),
           cache_write: String(price.cacheWrite),
         },
+        // models.dev shape.
+        ...(contextLimit !== undefined || outputLimit !== undefined
+          ? { limit: { context: contextLimit, output: outputLimit } }
+          : {}),
+        // OpenRouter-style aliases, also probed by pi-ai/DSH.
+        ...(contextLimit !== undefined ? { context_length: contextLimit } : {}),
+        ...(outputLimit !== undefined ? { max_output_tokens: outputLimit } : {}),
         ...(price.config ? { config: price.config } : {}),
       };
     })

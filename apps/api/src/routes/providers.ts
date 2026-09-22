@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { opencodeHeaders } from "@waypoint/adapters";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
+import { PROVIDER_MAP } from "../services/pricing.js";
 
 export const providerRoutes = new Hono();
 
@@ -43,12 +44,61 @@ providerRoutes.get("/:provider/models", async (c) => {
     );
   }
 
-  // Return saved models if available
+  // Return saved models if available.
+  //
+  // `data` stays a plain array of ids for existing consumers (the dashboard and
+  // QuickChat both treat it as string[]). `details` carries the catalog metadata
+  // per id — notably the context/output limits, which clients need in order to
+  // size a request and which a bare id cannot express.
   if (account.models) {
-    return c.json({ success: true, data: account.models, saved: true });
+    const ids = Array.isArray(account.models) ? (account.models as unknown[]) : [];
+    const modelIds = ids.filter((m): m is string => typeof m === "string" && m.length > 0);
+
+    const modelsDev = PROVIDER_MAP[provider] ?? provider;
+    const prices = modelIds.length
+      ? await prisma.modelPrice.findMany({
+          where: { provider: modelsDev, model: { in: modelIds } },
+        })
+      : [];
+    const priceIndex = new Map(prices.map((p) => [p.model, p]));
+
+    const details = modelIds.map((id) => {
+      const price = priceIndex.get(id);
+      const config = (price?.config ?? null) as {
+        limit?: { context?: unknown; output?: unknown };
+      } | null;
+      const contextLimit =
+        typeof config?.limit?.context === "number" ? config.limit.context : undefined;
+      const outputLimit =
+        typeof config?.limit?.output === "number" ? config.limit.output : undefined;
+
+      return {
+        id,
+        object: "model" as const,
+        owned_by: provider,
+        ...(price?.name ? { name: price.name } : {}),
+        ...(contextLimit !== undefined || outputLimit !== undefined
+          ? { limit: { context: contextLimit, output: outputLimit } }
+          : {}),
+        ...(contextLimit !== undefined ? { context_length: contextLimit } : {}),
+        ...(outputLimit !== undefined ? { max_output_tokens: outputLimit } : {}),
+        ...(price
+          ? {
+              pricing: {
+                prompt: price.input,
+                completion: price.output,
+                cache_read: price.cacheRead,
+                cache_write: price.cacheWrite,
+              },
+            }
+          : {}),
+      };
+    });
+
+    return c.json({ success: true, data: modelIds, details, saved: true });
   }
 
-  return c.json({ success: true, data: [], saved: false });
+  return c.json({ success: true, data: [], details: [], saved: false });
 });
 
 // Sync models (fetches from API and saves to DB)
