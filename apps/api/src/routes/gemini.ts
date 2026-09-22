@@ -86,27 +86,15 @@ function finishReason(reason: string): string {
   }
 }
 
-async function generate(c: any) {
-  // Hono does not expose a param that spans the `:method` suffix on an escaped
-  // colon, so the whole segment is captured and split here. Accepts both
-  // "gemini-3-flash" and "models/gemini-3-flash".
+/** Parse the shared request inputs once, for both the buffered and streaming paths. */
+async function parseRequest(c: any) {
   const segment = String(c.req.param("rest") ?? "");
   const rawModel = segment.includes(":") ? segment.slice(0, segment.lastIndexOf(":")) : segment;
   const model = rawModel.includes("/") ? rawModel.slice(rawModel.lastIndexOf("/") + 1) : rawModel;
 
-  if (!model) {
-    return protocolError(c, "gemini", "model is required.", 400);
-  }
-
   const body = (await c.req.json().catch(() => null)) as any;
   const messages = toMessages(body?.systemInstruction, body?.contents);
-
-  if (messages.length === 0) {
-    return protocolError(c, "gemini", "contents must contain at least one entry.", 400);
-  }
-
   const cfg = body?.generationConfig ?? {};
-  const userId = c.get("userId") as string;
 
   // Gemini tool shape: tools[].functionDeclarations[]. {name, description, parameters}
   const tools = Array.isArray(body?.tools)
@@ -120,16 +108,36 @@ async function generate(c: any) {
         }))
     : undefined;
 
-  const response = await providerService.chat(userId, {
+  return {
     model,
     messages,
-    maxTokens: Number.isInteger(cfg.maxOutputTokens) ? cfg.maxOutputTokens : undefined,
-    temperature: typeof cfg.temperature === "number" ? cfg.temperature : undefined,
-    topP: typeof cfg.topP === "number" ? cfg.topP : undefined,
-    stop: Array.isArray(cfg.stopSequences) ? cfg.stopSequences : undefined,
-    stream: false,
-    ...(tools?.length ? { tools } : {}),
-  });
+    tools,
+    request: {
+      model,
+      messages,
+      maxTokens: Number.isInteger(cfg.maxOutputTokens) ? cfg.maxOutputTokens : undefined,
+      temperature: typeof cfg.temperature === "number" ? cfg.temperature : undefined,
+      topP: typeof cfg.topP === "number" ? cfg.topP : undefined,
+      stop: Array.isArray(cfg.stopSequences) ? cfg.stopSequences : undefined,
+      ...(tools?.length ? { tools } : {}),
+    } as const,
+  };
+}
+
+async function generate(c: any) {
+  const { model, messages, tools, request } = await parseRequest(c);
+
+  if (!model) {
+    return protocolError(c, "gemini", "model is required.", 400);
+  }
+  if (messages.length === 0) {
+    return protocolError(c, "gemini", "contents must contain at least one entry.", 400);
+  }
+
+  const userId = c.get("userId") as string;
+  void tools;
+
+  const response = await providerService.chat(userId, { ...request, stream: false });
 
   // A function call is a `functionCall` part; Gemini has no distinct finish
   // reason for it, so the candidate still reports STOP.
@@ -181,16 +189,82 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
   }
 
   try {
-    const payload = await generate(c);
+    if (!isStream) {
+      return c.json(await generate(c));
+    }
 
-    if (!isStream) return c.json(payload);
+    // Streaming: Gemini emits whole candidate objects per SSE `data:` frame (it
+    // does not send text deltas), so each chunk carries the new text only.
+    const { model, messages, request } = await parseRequest(c);
+    if (!model || messages.length === 0) {
+      return protocolError(c, "gemini", "model and contents are required.", 400);
+    }
 
-    // Gemini streams SSE `data:` frames of the same candidate objects.
-    const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    return new Response(frame, {
+    const userId = c.get("userId") as string;
+    const encoder = new TextEncoder();
+
+    const stream = new ReadableStream({
+      async start(controller) {
+        const frame = (obj: unknown) => encoder.encode(`data: ${JSON.stringify(obj)}\n\n`);
+        try {
+          for await (const event of providerService.chatStream(userId, request)) {
+            if (event.type === "text") {
+              controller.enqueue(
+                frame({
+                  candidates: [
+                    { content: { role: "model", parts: [{ text: event.delta }] }, index: 0 },
+                  ],
+                }),
+              );
+            } else if (event.type === "tool_call" && event.name) {
+              controller.enqueue(
+                frame({
+                  candidates: [
+                    {
+                      content: {
+                        role: "model",
+                        parts: [{ functionCall: { name: event.name, args: safeParse(event.argumentsDelta ?? "{}") } }],
+                      },
+                      index: 0,
+                    },
+                  ],
+                }),
+              );
+            } else if (event.type === "done") {
+              controller.enqueue(
+                frame({
+                  candidates: [
+                    {
+                      content: { role: "model", parts: [] },
+                      finishReason: finishReason(event.finishReason),
+                      index: 0,
+                    },
+                  ],
+                  usageMetadata: event.usage
+                    ? {
+                        promptTokenCount: event.usage.inputTokens,
+                        candidatesTokenCount: event.usage.outputTokens,
+                        totalTokenCount: event.usage.totalTokens,
+                      }
+                    : undefined,
+                  modelVersion: event.model || model,
+                }),
+              );
+            }
+          }
+        } catch (err: any) {
+          controller.enqueue(frame({ error: { code: 502, message: err?.message ?? "stream failed", status: "INTERNAL" } }));
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(stream, {
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
+        Connection: "keep-alive",
       },
     });
   } catch (err: any) {
