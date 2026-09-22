@@ -9,6 +9,7 @@ import { chatRoutes } from "./routes/chat.js";
 import { tokenRoutes } from "./routes/tokens.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { gatewayKeyRoutes } from "./routes/gateway-keys.js";
+import { pricesRoutes } from "./routes/prices.js";
 import { prisma } from "./services/prisma.js";
 import pkg from "../package.json";
 
@@ -93,6 +94,7 @@ app.route("/accounts", accountRoutes);
 app.route("/v1", chatRoutes);
 app.route("/tokens", tokenRoutes);
 app.route("/settings", settingsRoutes);
+app.route("/prices", pricesRoutes);
 app.route("/v1", gatewayKeyRoutes);
 
 // ─── Error Handler ─────────────────────────────────────────────────
