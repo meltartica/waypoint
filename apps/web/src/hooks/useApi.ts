@@ -20,7 +20,9 @@ export function useMe() {
   return useQuery({
     queryKey: ["auth", "me"],
     queryFn: () =>
-      api.get("/auth/me").then((r) => r.data.data as { id: string; name: string | null; email: string }),
+      api
+        .get("/auth/me")
+        .then((r) => r.data.data as { id: string; name: string | null; email: string; role: string }),
   });
 }
 
@@ -81,20 +83,26 @@ export function useDeleteAccount() {
   });
 }
 
-// ─── Token Usage ────────────────────────────────────────────────────
-export function useTokenUsage(days = 30) {
+// ─── Usage Analytics ────────────────────────────────────────────────
+export type UsageRange = "hours" | "days" | "months" | "total";
+
+export function useAnalytics(range: UsageRange, includeUsers: boolean) {
   return useQuery({
-    queryKey: ["tokens", "usage", days],
+    queryKey: ["analytics", range, includeUsers],
     queryFn: () =>
-      api.get(`/tokens/usage?days=${days}`).then((r) => r.data.data),
+      api
+        .get(`/tokens/analytics?range=${range}${includeUsers ? "&include=users" : ""}`)
+        .then((r) => r.data.data),
   });
 }
 
-export function useRecentRequests(limit = 50) {
+export function useRequests(range: UsageRange, page: number, pageSize = 20) {
   return useQuery({
-    queryKey: ["tokens", "requests", limit],
+    queryKey: ["requests", range, page, pageSize],
     queryFn: () =>
-      api.get(`/tokens/requests?limit=${limit}`).then((r) => r.data.data),
+      api
+        .get(`/tokens/requests?range=${range}&page=${page}&pageSize=${pageSize}`)
+        .then((r) => r.data.data),
   });
 }
 
