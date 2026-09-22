@@ -144,7 +144,8 @@ model HealthCheck {
   @@map("health_checks")
 }
 
-model GatewayKey {  id             String    @id @default(cuid())
+model GatewayKey {
+  id             String    @id @default(cuid())
   userId         String    @map("user_id")
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
