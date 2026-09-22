@@ -33,6 +33,9 @@ export class DeepSeekAdapter implements ProviderAdapter {
       inputTokens: response.usage?.prompt_tokens ?? 0,
       outputTokens: response.usage?.completion_tokens ?? 0,
       totalTokens: response.usage?.total_tokens ?? 0,
+      // DeepSeek reports prompt cache hits alongside prompt_tokens.
+      cacheReadTokens: (response.usage as any)?.prompt_cache_hit_tokens ?? 0,
+      cacheWriteTokens: 0,
     };
 
     return {

@@ -31,6 +31,9 @@ export class OpenAIAdapter implements ProviderAdapter {
       inputTokens: response.usage?.prompt_tokens ?? 0,
       outputTokens: response.usage?.completion_tokens ?? 0,
       totalTokens: response.usage?.total_tokens ?? 0,
+      // OpenAI reports cached prompt tokens as a subset of prompt_tokens.
+      cacheReadTokens: (response.usage as any)?.prompt_tokens_details?.cached_tokens ?? 0,
+      cacheWriteTokens: 0,
     };
 
     return {
