@@ -11,12 +11,12 @@ model User {
   name         String?
   email        String   @unique
   passwordHash String   @map("password_hash")
+  role         String   @default("user")
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
   accounts    Account[]
   requests    Request[]
-  tokenLogs   TokenLog[]
   gatewayKeys GatewayKey[]
 
   @@map("users")
@@ -73,6 +73,10 @@ model Request {
   inputTokens  Int      @map("input_tokens")
   outputTokens Int      @map("output_tokens")
 
+  // Provider-reported prompt cache usage
+  cacheReadTokens  Int @default(0) @map("cache_read_tokens")
+  cacheWriteTokens Int @default(0) @map("cache_write_tokens")
+
   cost         Float // USD
   latencyMs    Int      @map("latency_ms") // Response time
 
@@ -83,25 +87,6 @@ model Request {
 
   @@index([userId, timestamp])
   @@map("requests")
-}
-
-model TokenLog {
-  id            String   @id @default(cuid())
-  userId        String   @map("user_id")
-  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  provider      String
-  model         String
-
-  inputTokens   Int      @map("input_tokens")
-  outputTokens  Int      @map("output_tokens")
-
-  cost          Float
-
-  timestamp     DateTime @default(now())
-
-  @@index([userId, timestamp])
-  @@map("token_logs")
 }
 
 model ProviderConfig {
