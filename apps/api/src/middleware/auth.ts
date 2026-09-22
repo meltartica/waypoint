@@ -1,5 +1,6 @@
 import type { Context, Next } from "hono";
 import { authService } from "../services/auth.js";
+import { prisma } from "../services/prisma.js";
 
 /**
  * JWT authentication middleware.
@@ -20,7 +21,14 @@ export async function authMiddleware(c: Context, next: Next) {
 
   try {
     const userId = await authService.verifyToken(token);
+    // Authoritative role lookup rather than a JWT claim: a claim would keep a
+    // demoted admin privileged for the token's remaining lifetime.
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
     c.set("userId", userId);
+    c.set("role", user?.role ?? "user");
     await next();
   } catch {
     return c.json(
