@@ -18,6 +18,7 @@ model User {
   accounts    Account[]
   requests    Request[]
   gatewayKeys GatewayKey[]
+  mcpServers  McpServer[]
 
   @@map("users")
 }
@@ -143,8 +144,7 @@ model HealthCheck {
   @@map("health_checks")
 }
 
-model GatewayKey {
-  id             String    @id @default(cuid())
+model GatewayKey {  id             String    @id @default(cuid())
   userId         String    @map("user_id")
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -183,4 +183,36 @@ model GatewayKey {
   @@index([userId])
   @@index([keyHash])
   @@map("gateway_keys")
+}
+
+/// A registered MCP server exposed by this gateway at /mcp/<slug>.
+///
+/// `transport` is either "stdio" (Waypoint spawns `command` with `args`/`env`)
+/// or "http" (Waypoint proxies to `url`). Spawning executes a local process with
+/// the API's privileges — only commands a user explicitly registered here are
+/// ever run; a command is never accepted from a request path.
+model McpServer {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name      String
+  /// URL-safe, unique; forms the /mcp/<slug> path segment.
+  slug      String   @unique
+  transport String   // "stdio" | "http"
+
+  // stdio transport
+  command   String?
+  args      Json?
+  env       Json?
+
+  // http transport
+  url       String?
+
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@map("mcp_servers")
 }

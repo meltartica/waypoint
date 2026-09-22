@@ -15,6 +15,7 @@ import { anthropicRoutes } from "./routes/anthropic.js";
 import { responsesRoutes } from "./routes/responses.js";
 import { geminiRoutes } from "./routes/gemini.js";
 import { ollamaRoutes } from "./routes/ollama.js";
+import { mcpRoutes } from "./routes/mcp.js";
 import { prisma } from "./services/prisma.js";
 import pkg from "../package.json";
 
@@ -102,6 +103,7 @@ app.route("/v1", anthropicRoutes);
 app.route("/v1", responsesRoutes);
 app.route("/v1beta", geminiRoutes);
 app.route("/api", ollamaRoutes);
+app.route("/mcp", mcpRoutes);
 app.route("/tokens", tokenRoutes);
 app.route("/settings", settingsRoutes);
 app.route("/prices", pricesRoutes);
