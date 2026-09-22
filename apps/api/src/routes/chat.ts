@@ -2,7 +2,6 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { providerService } from "../services/provider.js";
-import type { PipelineMode } from "@waypoint/adapters";
 
 export const chatRoutes = new Hono();
 
@@ -23,7 +22,6 @@ chatRoutes.post("/chat/completions", authMiddleware, async (c) => {
     max_tokens: z.number().int().positive().optional(),
     temperature: z.number().min(0).max(2).optional(),
     stream: z.boolean().optional(),
-    compression: z.enum(["off", "on"]).optional(),
   });
 
   const parsed = schema.safeParse(body);
@@ -35,19 +33,13 @@ chatRoutes.post("/chat/completions", authMiddleware, async (c) => {
   }
 
   try {
-    const compressionMode = (parsed.data.compression ?? "on") as PipelineMode;
-
-    const response = await providerService.chat(
-      userId,
-      {
-        model: parsed.data.model,
-        messages: parsed.data.messages,
-        maxTokens: parsed.data.max_tokens,
-        temperature: parsed.data.temperature,
-        stream: parsed.data.stream,
-      },
-      compressionMode,
-    );
+    const response = await providerService.chat(userId, {
+      model: parsed.data.model,
+      messages: parsed.data.messages,
+      maxTokens: parsed.data.max_tokens,
+      temperature: parsed.data.temperature,
+      stream: parsed.data.stream,
+    });
 
     return c.json({
       id: response.id,
@@ -72,7 +64,6 @@ chatRoutes.post("/chat/completions", authMiddleware, async (c) => {
       waypoint: {
         provider: response.provider,
         latency_ms: response.latencyMs,
-        compression: response.compression,
       },
     });
   } catch (err: any) {

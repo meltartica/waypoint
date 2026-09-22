@@ -7,6 +7,7 @@ import type {
   TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
+import { opencodeHeaders, opencodeSessionId } from "../opencode-session.js";
 
 export class OpenCodeGoAdapter implements ProviderAdapter {
   name = "opencode_go" as const;
@@ -16,6 +17,8 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
     const client = new OpenAI({
       apiKey: account.apiKey ?? undefined,
       baseURL: account.endpoint ?? "https://opencode.ai/zen/go/v1",
+      // Go needs a stable session id per conversation for routing + prompt caching.
+      defaultHeaders: opencodeHeaders(opencodeSessionId(request, account.userId)),
     });
     const start = Date.now();
 

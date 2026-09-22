@@ -18,6 +18,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { AddAccountDialog } from "@/components/add-account-dialog"
+import { BulkAddAccountsDialog } from "@/components/bulk-add-accounts-dialog"
 import { EditAccountDialog } from "@/components/edit-account-dialog"
 import api from "@/lib/api"
 import { toast } from "sonner"
@@ -65,7 +66,8 @@ export default function ProviderDetail() {
             {providerAccounts.length} account{providerAccounts.length !== 1 ? "s" : ""}
           </p>
         </div>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          <BulkAddAccountsDialog provider={apiName} />
           <AddAccountDialog provider={apiName} />
         </div>
       </div>

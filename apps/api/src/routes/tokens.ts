@@ -23,10 +23,9 @@ tokenRoutes.get("/usage", async (c) => {
     (acc, log) => ({
       inputTokens: acc.inputTokens + log.inputTokens,
       outputTokens: acc.outputTokens + log.outputTokens,
-      savedTokens: acc.savedTokens + log.savedTokens,
       cost: acc.cost + log.cost,
     }),
-    { inputTokens: 0, outputTokens: 0, savedTokens: 0, cost: 0 },
+    { inputTokens: 0, outputTokens: 0, cost: 0 },
   );
 
   return c.json({

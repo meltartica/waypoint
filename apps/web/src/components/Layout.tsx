@@ -12,7 +12,6 @@ import { providerLabels } from "@/pages/Providers"
 const routeNames: Record<string, string> = {
   "/": "Dashboard",
   "/providers": "Providers",
-  "/compression": "Compression",
   "/chat": "Quick Chat",
   "/tokens": "Token Usage",
   "/settings/keys": "API Keys",

@@ -84,7 +84,6 @@ export interface RecentRequest {
   model: string
   inputTokens: number
   outputTokens: number
-  savedTokens: number
   cost: number
   status: string
   latencyMs: number
@@ -147,12 +146,6 @@ function RequestDrawer({ req }: { req: RecentRequest }) {
           <div className="flex justify-between border-b pb-2">
             <span className="text-muted-foreground">Output Tokens</span>
             <span className="tabular-nums">{formatNumber(req.outputTokens)}</span>
-          </div>
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Saved</span>
-            <span className="tabular-nums">
-              {req.savedTokens > 0 ? formatNumber(req.savedTokens) : "—"}
-            </span>
           </div>
           <div className="flex justify-between border-b pb-2">
             <span className="text-muted-foreground">Cost</span>

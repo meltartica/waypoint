@@ -12,9 +12,6 @@ import {
   DeepSeekWebAdapter,
   GitHubCopilotAdapter,
   GitHubCodexAdapter,
-  TokenCounter,
-  CompressionPipeline,
-  type PipelineMode,
 } from "@waypoint/adapters";
 import type { ChatRequest, Account, FallbackChain } from "@waypoint/types";
 import { prisma } from "./prisma.js";
@@ -34,24 +31,11 @@ router.registerAdapter(new DeepSeekWebAdapter());
 router.registerAdapter(new GitHubCopilotAdapter());
 router.registerAdapter(new GitHubCodexAdapter());
 
-const tokenCounter = new TokenCounter();
-
 export class ProviderService {
   /**
    * Route a chat request through the fallback chain for a given user.
    */
-  async chat(
-    userId: string,
-    request: ChatRequest,
-    compressionMode: PipelineMode = "on",
-  ) {
-    // Apply compression pipeline
-    const pipeline = new CompressionPipeline(compressionMode);
-    const { messages: compressedMessages, totalSaved, totalPercent } =
-      pipeline.compressMessages(request.messages);
-
-    request.messages = compressedMessages;
-
+  async chat(userId: string, request: ChatRequest) {
     // Get user's active accounts
     const accounts = await prisma.account.findMany({
       where: { userId, active: true },
@@ -61,15 +45,15 @@ export class ProviderService {
       throw new Error("No active accounts configured");
     }
 
-    // Build fallback chain
+    // Build fallback chain — round_robin rotates same-priority accounts
     const chain: FallbackChain = {
-      strategy: "priority",
+      strategy: "round_robin",
       providers: accounts.map((a) => a.provider as any),
       maxRetries: 2,
     };
 
     // Route the request
-    const response = await router.route(
+    const { response, account } = await router.route(
       request,
       accounts.map((a) => ({
         ...a,
@@ -80,13 +64,6 @@ export class ProviderService {
       chain,
     );
 
-    // Calculate total savings (compression + actual)
-    const originalTokens = tokenCounter.countTokens(
-      request.messages.map((m) => m.content).join(" ")
-    );
-    const compressionSaved = totalSaved;
-    const actualSaved = Math.max(0, originalTokens - response.usage.inputTokens);
-
     // Log the request
     await prisma.request.create({
       data: {
@@ -95,27 +72,19 @@ export class ProviderService {
         model: response.model,
         inputTokens: response.usage.inputTokens,
         outputTokens: response.usage.outputTokens,
-        savedTokens: compressionSaved,
         cost: this.estimateCost(response.provider, response.usage),
         latencyMs: response.latencyMs,
         status: "success",
       },
     });
 
-    // Update account lastUsedAt
-    await prisma.account.updateMany({
-      where: { userId, provider: response.provider },
+    // Update the used account's lastUsedAt
+    await prisma.account.update({
+      where: { id: account.id },
       data: { lastUsedAt: new Date() },
     });
 
-    return {
-      ...response,
-      compression: {
-        mode: compressionMode,
-        savedTokens: compressionSaved,
-        savingPercent: totalPercent,
-      },
-    };
+    return response;
   }
 
   private estimateCost(provider: string, usage: { inputTokens: number; outputTokens: number }): number {

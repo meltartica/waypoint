@@ -10,7 +10,7 @@ Monorepo (Bun workspaces). Runs on **Bun** throughout — package manager, dev s
 | `@waypoint/web` | `apps/web/` | React 19 + Vite frontend (port 5173) |
 | `@waypoint/cli` | `apps/cli/` | Commander.js CLI (`waypoint` bin) |
 | `@waypoint/types` | `packages/types/` | Shared TS interfaces (provider names, messages, error types, adapter interface) |
-| `@waypoint/adapters` | `packages/adapters/` | 12 provider adapters (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Ollama, etc.) + router, token counter, OAuth, compression pipeline |
+| `@waypoint/adapters` | `packages/adapters/` | 12 provider adapters (OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Ollama, etc.) + router, token counter, OAuth |
 | `@waypoint/utils` | `packages/utils/` | Encryption, logger (winston), rate limiter, error handler, validators, exponential backoff |
 
 ## Commands
@@ -63,9 +63,8 @@ bun run db:seed                       # run prisma/seed.ts
 
 ## Architecture Notes
 
-- API entry: `apps/api/src/index.ts` — Hono app mounting 8 route groups (`/auth`, `/providers`, `/accounts`, `/v1`, `/tokens`, `/settings`).
+- API entry: `apps/api/src/index.ts` — Hono app mounting 7 route groups (`/auth`, `/providers`, `/accounts`, `/v1`, `/tokens`, `/settings`).
 - Adapter pattern: each provider implements `ProviderAdapter` interface from `@waypoint/types`. Adapters live in `packages/adapters/src/providers/`.
-- Compression pipeline: `packages/adapters/src/pipeline.ts` — Terse (aggressive) + RTK (token-preserving) modes.
 - CLI entry: `apps/cli/src/index.ts` — 5 commands: login, providers, accounts, chat, status.
 - Prisma client singleton: `apps/api/src/services/prisma.ts` — global cached, logs queries in dev, uses `@prisma/adapter-pg`.
 - `generated/` and `src/generated/` are Prisma client output (in `.gitignore`).

@@ -1,0 +1,164 @@
+import { useState } from "react"
+import { useBulkCreateAccounts } from "@/hooks/useApi"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Layers } from "lucide-react"
+import { toast } from "sonner"
+import { providerLabels } from "@/pages/Providers"
+
+interface BulkAddAccountsDialogProps {
+  provider: string
+}
+
+export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) {
+  const [open, setOpen] = useState(false)
+  const [mode, setMode] = useState<"template" | "list">("template")
+  const [count, setCount] = useState("5")
+  const [nicknamePrefix, setNicknamePrefix] = useState("Account")
+  const [apiKey, setApiKey] = useState("")
+  const [listText, setListText] = useState("")
+
+  const bulkCreate = useBulkCreateAccounts()
+  const label = providerLabels[provider.replace(/_/g, "-")] ?? provider
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+
+    const accounts = listText
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [nickname, key] = line.split(/[|\t]/).map((s) => s.trim())
+        return { provider, nickname: nickname || "Account", apiKey: key || undefined }
+      })
+
+    if (mode === "list" && accounts.length === 0) {
+      toast.error("Enter at least one account (one per line)")
+      return
+    }
+
+    const payload =
+      mode === "template"
+        ? {
+            mode: "template" as const,
+            provider,
+            count: parseInt(count) || 1,
+            nicknamePrefix: nicknamePrefix.trim() || "Account",
+            apiKey: apiKey || undefined,
+          }
+        : {
+            mode: "list" as const,
+            accounts,
+          }
+
+    bulkCreate.mutate(payload, {
+      onSuccess: (data) => {
+        if (data?.success === false) {
+          toast.error(data?.error?.message ?? "Failed to create accounts")
+        } else {
+          const n = data?.data?.length ?? 0
+          toast.success(`Created ${n} account${n === 1 ? "" : "s"}`)
+          setOpen(false)
+          setCount("5")
+          setNicknamePrefix("Account")
+          setApiKey("")
+          setListText("")
+        }
+      },
+      onError: (err: any) => {
+        toast.error(err.response?.data?.error?.message ?? err.message)
+      },
+    })
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger render={<Button variant="outline"><Layers size={16} className="mr-2" />Bulk Add</Button>} />
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Bulk Add {label} Accounts</DialogTitle>
+          <DialogDescription>
+            Add many accounts at once. Each account is a separate quota bucket — requests rotate across them round-robin.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Tabs value={mode} onValueChange={(v) => setMode(v as "template" | "list")}>
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="template">Template</TabsTrigger>
+              <TabsTrigger value="list">List</TabsTrigger>
+            </TabsList>
+          </Tabs>
+
+          {mode === "template" && (
+            <>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Count</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={count}
+                    onChange={(e) => setCount(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">Nickname Prefix</label>
+                  <Input
+                    value={nicknamePrefix}
+                    onChange={(e) => setNicknamePrefix(e.target.value)}
+                    placeholder="Account"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">API Key</label>
+                <Input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="sk-... (shared across all accounts)"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Leave empty to create accounts without keys — fill them in later.
+                </p>
+              </div>
+            </>
+          )}
+
+          {mode === "list" && (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Accounts</label>
+              <Textarea
+                value={listText}
+                onChange={(e) => setListText(e.target.value)}
+                placeholder={"nickname1|sk-...\nnickname2|sk-...\nsk-... (key only)"}
+                rows={8}
+                className="font-mono text-xs"
+              />
+              <p className="text-xs text-muted-foreground">
+                One account per line. Format: <code>nickname|key</code> or just the key.
+              </p>
+            </div>
+          )}
+
+          <Button type="submit" className="w-full" disabled={bulkCreate.isPending}>
+            {bulkCreate.isPending ? "Creating..." : "Create Accounts"}
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { useTokenUsage } from "@/hooks/useApi"
-import { Activity, Zap, TrendingDown, DollarSign, Inbox } from "lucide-react"
+import { Activity, Zap, DollarSign, Inbox } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -20,7 +20,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
 import { providerLabels, toUrlName } from "./Providers"
 
 const RANGES = [
@@ -35,8 +34,6 @@ interface TokenLog {
   model: string
   inputTokens: number
   outputTokens: number
-  savedTokens: number
-  savingPercent: number
   cost: number
   timestamp: string
 }
@@ -49,16 +46,15 @@ export default function TokenUsage() {
 
   const daily = useMemo(() => {
     const logs: TokenLog[] = data?.logs ?? []
-    const byDay = new Map<string, { input: number; output: number; saved: number; cost: number }>()
+    const byDay = new Map<string, { input: number; output: number; cost: number }>()
     for (const log of logs) {
       const day = new Date(log.timestamp).toLocaleDateString(undefined, {
         month: "short",
         day: "numeric",
       })
-      const cur = byDay.get(day) ?? { input: 0, output: 0, saved: 0, cost: 0 }
+      const cur = byDay.get(day) ?? { input: 0, output: 0, cost: 0 }
       cur.input += log.inputTokens
       cur.output += log.outputTokens
-      cur.saved += log.savedTokens
       cur.cost += log.cost
       byDay.set(day, cur)
     }
@@ -83,7 +79,7 @@ export default function TokenUsage() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
         <StatCard
           label="Input Tokens"
           value={isLoading ? undefined : formatNumber(totals?.inputTokens ?? 0)}
@@ -97,12 +93,6 @@ export default function TokenUsage() {
           error={isError}
         />
         <StatCard
-          label="Tokens Saved"
-          value={isLoading ? undefined : formatNumber(totals?.savedTokens ?? 0)}
-          icon={<TrendingDown size={20} />}
-          error={isError}
-        />
-        <StatCard
           label="Total Cost"
           value={isLoading ? undefined : `$${(totals?.cost ?? 0).toFixed(4)}`}
           icon={<DollarSign size={20} />}
@@ -112,7 +102,7 @@ export default function TokenUsage() {
 
       {/* Daily breakdown */}
       <h3 className="text-lg font-semibold mb-4">Daily Usage</h3>
-      <div className="grid gap-4 mb-8 lg:grid-cols-2">
+      <div className="mb-8">
         <TokenChart
           title="Tokens Used"
           description="Input and output tokens per day"
@@ -128,17 +118,6 @@ export default function TokenUsage() {
             { key: "output", fillId: "fillOutput" },
           ]}
         />
-        <TokenChart
-          title="Tokens Saved"
-          description="Tokens saved by compression per day"
-          empty={daily.length === 0}
-          loading={isLoading}
-          data={daily.map((d) => ({ day: d.day, saved: d.saved }))}
-          config={{
-            saved: { label: "Saved", color: "var(--primary)" },
-          }}
-          series={[{ key: "saved", fillId: "fillSaved" }]}
-        />
       </div>
 
       {/* Logs */}
@@ -152,7 +131,6 @@ export default function TokenUsage() {
                 <TableHead>Model</TableHead>
                 <TableHead className="text-right">Input</TableHead>
                 <TableHead className="text-right">Output</TableHead>
-                <TableHead className="text-right">Saved</TableHead>
                 <TableHead className="text-right">Cost</TableHead>
                 <TableHead className="text-right">Time</TableHead>
               </TableRow>
@@ -165,20 +143,19 @@ export default function TokenUsage() {
                     <TableCell><Skeleton className="h-4 w-24" /></TableCell>
                     <TableCell className="text-right"><Skeleton className="h-4 w-10 ml-auto" /></TableCell>
                     <TableCell className="text-right"><Skeleton className="h-4 w-10 ml-auto" /></TableCell>
-                    <TableCell className="text-right"><Skeleton className="h-4 w-10 ml-auto" /></TableCell>
                     <TableCell className="text-right"><Skeleton className="h-4 w-12 ml-auto" /></TableCell>
                     <TableCell className="text-right"><Skeleton className="h-4 w-16 ml-auto" /></TableCell>
                   </TableRow>
                 ))
               ) : isError ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
                     Unable to load usage data
                   </TableCell>
                 </TableRow>
               ) : (data?.logs ?? []).length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7}>
+                  <TableCell colSpan={6}>
                     <Empty className="border-0">
                       <EmptyHeader>
                         <EmptyMedia variant="icon">
@@ -205,13 +182,6 @@ export default function TokenUsage() {
                       </TableCell>
                       <TableCell className="text-right">{formatNumber(log.inputTokens)}</TableCell>
                       <TableCell className="text-right">{formatNumber(log.outputTokens)}</TableCell>
-                      <TableCell className="text-right">
-                        {log.savedTokens > 0 ? (
-                          <Badge variant="outline">{formatNumber(log.savedTokens)}</Badge>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
                       <TableCell className="text-right">${log.cost.toFixed(4)}</TableCell>
                       <TableCell className="text-right whitespace-nowrap text-muted-foreground">
                         {new Date(log.timestamp).toLocaleString(undefined, {

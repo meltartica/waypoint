@@ -58,8 +58,7 @@ model Account {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  @@unique([userId, provider])
-  @@index([userId])
+  @@index([userId, provider])
   @@map("accounts")
 }
 
@@ -73,7 +72,6 @@ model Request {
 
   inputTokens  Int      @map("input_tokens")
   outputTokens Int      @map("output_tokens")
-  savedTokens  Int      @map("saved_tokens") // Via compression
 
   cost         Float // USD
   latencyMs    Int      @map("latency_ms") // Response time
@@ -97,8 +95,6 @@ model TokenLog {
 
   inputTokens   Int      @map("input_tokens")
   outputTokens  Int      @map("output_tokens")
-  savedTokens   Int      @map("saved_tokens")
-  savingPercent Float    @map("saving_percent")
 
   cost          Float
 

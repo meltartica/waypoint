@@ -66,22 +66,8 @@ accountRoutes.post("/", async (c) => {
     );
   }
 
-  const account = await prisma.account.upsert({
-    where: {
-      userId_provider: {
-        userId,
-        provider: parsed.data.provider,
-      },
-    },
-    update: {
-      nickname: parsed.data.nickname,
-      priority: parsed.data.priority ?? 1,
-      apiKey: parsed.data.apiKey,
-      email: parsed.data.email,
-      endpoint: parsed.data.endpoint,
-      active: true,
-    },
-    create: {
+  const account = await prisma.account.create({
+    data: {
       userId,
       provider: parsed.data.provider,
       nickname: parsed.data.nickname,
@@ -93,6 +79,87 @@ accountRoutes.post("/", async (c) => {
   });
 
   return c.json({ success: true, data: { id: account.id, provider: account.provider } });
+});
+
+// Bulk generate accounts — either a list of distinct accounts or a count + template
+const bulkCreateSchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("list"),
+    accounts: z.array(
+      z.object({
+        provider: z.string().min(1),
+        nickname: z.string().min(1),
+        priority: z.number().int().min(1).optional(),
+        apiKey: z.string().optional(),
+        email: z.string().email().optional(),
+        endpoint: z.string().optional(),
+      }),
+    ).min(1).max(500),
+  }),
+  z.object({
+    mode: z.literal("template"),
+    provider: z.string().min(1),
+    count: z.number().int().min(1).max(500),
+    nicknamePrefix: z.string().min(1).default("Account"),
+    apiKey: z.string().optional(),
+    priority: z.number().int().min(1).optional(),
+    endpoint: z.string().optional(),
+  }),
+]);
+
+accountRoutes.post("/bulk", async (c) => {
+  const userId = c.get("userId") as string;
+  const body = await c.req.json();
+  const parsed = bulkCreateSchema.safeParse(body);
+
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      400,
+    );
+  }
+
+  let inputs: Array<{
+    provider: string;
+    nickname: string;
+    apiKey?: string;
+    priority?: number;
+    endpoint?: string;
+    email?: string;
+  }>;
+  if (parsed.data.mode === "list") {
+    inputs = parsed.data.accounts;
+  } else {
+    const template = parsed.data;
+    inputs = Array.from({ length: template.count }, (_, i) => ({
+      provider: template.provider,
+      nickname: `${template.nicknamePrefix} ${i + 1}`,
+      apiKey: template.apiKey,
+      priority: template.priority,
+      endpoint: template.endpoint,
+    }));
+  }
+
+  const created = await prisma.$transaction(
+    inputs.map((input) =>
+      prisma.account.create({
+        data: {
+          userId,
+          provider: input.provider,
+          nickname: input.nickname,
+          priority: input.priority ?? 1,
+          apiKey: input.apiKey,
+          email: input.email,
+          endpoint: input.endpoint,
+        },
+      }),
+    ),
+  );
+
+  return c.json({
+    success: true,
+    data: created.map((a) => ({ id: a.id, provider: a.provider, nickname: a.nickname })),
+  });
 });
 
 // Delete account
@@ -219,6 +286,6 @@ const defaultModels: Record<string, string> = {
   deepseek: "deepseek-chat",
   mistral: "mistral-small-latest",
   xiaomi_mimo: "mimo-7b",
-  opencode_zen: "gemini-2.0-flash",
+  opencode_zen: "deepseek-v4-flash-free",
   opencode_go: "gpt-4o-mini",
 };

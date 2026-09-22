@@ -19,7 +19,6 @@ import {
 import {
   LayoutDashboardIcon,
   ServerIcon,
-  SlidersHorizontalIcon,
   KeyIcon,
   CircleHelpIcon,
   ZapIcon,
@@ -38,11 +37,6 @@ const data = {
       title: "Providers",
       url: "/providers",
       icon: <ServerIcon />,
-    },
-    {
-      title: "Compression",
-      url: "/compression",
-      icon: <SlidersHorizontalIcon />,
     },
     {
       title: "Quick Chat",

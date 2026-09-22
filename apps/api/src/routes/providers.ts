@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { randomUUID } from "node:crypto";
+import { opencodeHeaders } from "@waypoint/adapters";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
 
@@ -203,6 +205,12 @@ export async function testModel(provider: string, model: string, apiKey?: string
     }
     default:
       throw new Error(`Model testing not supported for ${provider}`);
+  }
+
+  // OpenCode Go/Zen need a session id on chat traffic; a model test is a
+  // one-off request, so give it its own id rather than a conversation's.
+  if (provider === "opencode_zen" || provider === "opencode_go") {
+    Object.assign(headers, opencodeHeaders(`wp-test-${randomUUID()}`));
   }
 
   const start = Date.now();

@@ -11,9 +11,14 @@ export { DeepSeekWebAdapter } from "./providers/deepseek-web-adapter.js";
 export { GitHubCopilotAdapter } from "./providers/github-copilot-adapter.js";
 export { GitHubCodexAdapter } from "./providers/github-codex-adapter.js";
 
+export {
+  OPENCODE_SESSION_HEADER,
+  WAYPOINT_USER_AGENT,
+  opencodeSessionId,
+  opencodeHeaders,
+} from "./opencode-session.js";
+
 export { ProviderRouter } from "./router.js";
 export { TokenCounter } from "./token-counter.js";
 export { OAuthManager } from "./oauth-manager.js";
 export { WebSessionManager } from "./web-session-manager.js";
-export { TerseCompressor, type CompressionLevel } from "./terse.js";
-export { CompressionPipeline, type PipelineMode, type CompressionResult } from "./pipeline.js";

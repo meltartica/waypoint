@@ -30,7 +30,7 @@ export class ProviderRouter {
     request: ChatRequest,
     accounts: Account[],
     chain: FallbackChain,
-  ): Promise<ChatResponse> {
+  ): Promise<{ response: ChatResponse; account: Account }> {
     const ordered = this.orderAccounts(accounts, chain);
 
     for (const account of ordered) {
@@ -42,7 +42,7 @@ export class ProviderRouter {
           () => adapter.chat(request, account),
           { maxRetries: chain.maxRetries, baseDelayMs: 500, maxDelayMs: 10_000, factor: 2, jitter: true },
         );
-        return response;
+        return { response, account };
       } catch (err) {
         // Provider failed — try next in chain
         console.warn(`Provider ${account.provider} failed:`, err);
@@ -108,9 +108,11 @@ export class ProviderRouter {
       }
 
       case "round_robin": {
-        const now = Date.now();
-        const idx = now % accounts.length;
         const active = accounts.filter((a) => a.active);
+        if (!active.length) return [];
+        // Sequential cursor (in-memory; resets on restart)
+        const idx = (this.rrCounters.get(0) ?? 0) % active.length;
+        this.rrCounters.set(0, idx + 1);
         return [...active.slice(idx), ...active.slice(0, idx)];
       }
 

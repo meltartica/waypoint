@@ -4,7 +4,6 @@ import {
   Activity,
   DollarSign,
   Zap,
-  TrendingDown,
 } from "lucide-react"
 import {
   Card,
@@ -26,7 +25,7 @@ export default function Dashboard() {
 
   const daily = useMemo(() => {
     const logs: any[] = usage?.logs ?? []
-    const byMonth = new Map<string, { key: string; input: number; output: number; saved: number }>()
+    const byMonth = new Map<string, { key: string; input: number; output: number }>()
     for (const log of logs) {
       const d = new Date(log.timestamp)
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
@@ -34,11 +33,9 @@ export default function Dashboard() {
         key,
         input: 0,
         output: 0,
-        saved: 0,
       }
       cur.input += log.inputTokens
       cur.output += log.outputTokens
-      cur.saved += log.savedTokens
       byMonth.set(key, cur)
     }
     return Array.from(byMonth.values())
@@ -52,7 +49,7 @@ export default function Dashboard() {
   return (
     <div>
       {/* Stats cards */}
-      <div className="grid grid-cols-1 gap-4 mb-8 *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card *:data-[slot=card]:shadow-xs @xl/main:grid-cols-2 @5xl/main:grid-cols-4 dark:*:data-[slot=card]:bg-card">
+      <div className="grid grid-cols-1 gap-4 mb-8 *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card *:data-[slot=card]:shadow-xs @xl/main:grid-cols-2 @5xl/main:grid-cols-3 dark:*:data-[slot=card]:bg-card">
         <StatCard
           label="Input Tokens"
           value={usageLoading ? undefined : formatNumber(usage?.totals?.inputTokens ?? 0)}
@@ -70,14 +67,6 @@ export default function Dashboard() {
           icon={<Zap className="size-4" />}
         />
         <StatCard
-          label="Tokens Saved"
-          value={usageLoading ? undefined : formatNumber(usage?.totals?.savedTokens ?? 0)}
-          error={usageError}
-          footerTitle="Saved via compression"
-          footerNote="Tokens cut by the compression pipeline"
-          icon={<TrendingDown className="size-4" />}
-        />
-        <StatCard
           label="Total Cost"
           value={usageLoading ? undefined : `$${(usage?.totals?.cost ?? 0).toFixed(4)}`}
           error={usageError}
@@ -88,7 +77,7 @@ export default function Dashboard() {
       </div>
 
       {/* Charts */}
-      <div className="grid gap-4 mb-8 lg:grid-cols-2">
+      <div className="mb-8">
         <TokenChart
           title="Tokens Used"
           description="Input and output tokens per month"
@@ -103,17 +92,6 @@ export default function Dashboard() {
             { key: "input", fillId: "fillInput" },
             { key: "output", fillId: "fillOutput" },
           ]}
-        />
-        <TokenChart
-          title="Tokens Saved"
-          description="Tokens saved by compression per month"
-          empty={daily.length === 0}
-          loading={usageLoading}
-          data={daily.map((d) => ({ day: d.day, saved: d.saved }))}
-          config={{
-            saved: { label: "Saved", color: "var(--primary)" },
-          }}
-          series={[{ key: "saved", fillId: "fillSaved" }]}
         />
       </div>
 

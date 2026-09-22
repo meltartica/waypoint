@@ -58,8 +58,6 @@ export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
-  savedTokens?: number;
-  savingPercent?: number;
 }
 
 export interface TokenLogEntry {
@@ -69,8 +67,6 @@ export interface TokenLogEntry {
   model: string;
   inputTokens: number;
   outputTokens: number;
-  savedTokens: number;
-  savingPercent: number;
   cost: number;
   timestamp: string;
 }
@@ -134,7 +130,6 @@ export interface RequestLog {
   model: string;
   inputTokens: number;
   outputTokens: number;
-  savedTokens: number;
   cost: number;
   latencyMs: number;
   status: "success" | "failed" | "rate_limited";

@@ -62,6 +62,17 @@ export function useCreateAccount() {
   });
 }
 
+export function useBulkCreateAccounts() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data:
+      | { mode: "template"; provider: string; count: number; nicknamePrefix: string; apiKey?: string; priority?: number; endpoint?: string }
+      | { mode: "list"; accounts: { provider: string; nickname: string; apiKey?: string; priority?: number; endpoint?: string }[] }
+    ) => api.post("/accounts/bulk", data).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
 export function useDeleteAccount() {
   const qc = useQueryClient();
   return useMutation({
