@@ -10,6 +10,7 @@ import GatewayKeys from "./pages/GatewayKeys"
 import Login from "./pages/Login"
 import Setup from "./pages/Setup"
 import Health from "./pages/Health"
+import Mcp from "./pages/Mcp"
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated)
@@ -35,6 +36,7 @@ export default function App() {
         <Route path="providers" element={<Providers />} />
         <Route path="providers/:providerName" element={<ProviderDetail />} />
         <Route path="chat" element={<QuickChat />} />
+        <Route path="mcp" element={<Mcp />} />
         <Route path="settings/keys" element={<GatewayKeys />} />
       </Route>
     </Routes>

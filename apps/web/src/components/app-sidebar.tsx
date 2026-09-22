@@ -23,6 +23,7 @@ import {
   CircleHelpIcon,
   ZapIcon,
   MessagesSquareIcon,
+  BlocksIcon,
 } from "lucide-react"
 
 const data = {
@@ -41,6 +42,11 @@ const data = {
       title: "Quick Chat",
       url: "/chat",
       icon: <MessagesSquareIcon />,
+    },
+    {
+      title: "MCP Servers",
+      url: "/mcp",
+      icon: <BlocksIcon />,
     },
   ],
   navSecondary: [
