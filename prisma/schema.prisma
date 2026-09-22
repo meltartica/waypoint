@@ -78,6 +78,7 @@ model Request {
   cacheWriteTokens Int @default(0) @map("cache_write_tokens")
 
   cost         Float // USD
+  unpriced     Boolean  @default(false) // true when no catalog price matched
   latencyMs    Int      @map("latency_ms") // Response time
 
   status       String // "success", "failed", "rate_limited"
@@ -87,6 +88,22 @@ model Request {
 
   @@index([userId, timestamp])
   @@map("requests")
+}
+
+/// models.dev price snapshot. All values are USD per 1,000,000 tokens.
+model ModelPrice {
+  id         String   @id @default(cuid())
+  provider   String
+  model      String
+  input      Float
+  output     Float
+  cacheRead  Float    @default(0)
+  cacheWrite Float    @default(0)
+  source     String   @default("models.dev")
+  syncedAt   DateTime @updatedAt
+
+  @@unique([provider, model])
+  @@map("model_prices")
 }
 
 model ProviderConfig {
