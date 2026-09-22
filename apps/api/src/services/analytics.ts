@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
+import { PROVIDER_MAP } from "./pricing.js";
 
 /**
  * Read-only usage aggregation over `requests`, which is the single source of
@@ -41,6 +42,8 @@ export interface SeriesPoint extends UsageAggregate {
 
 export interface ModelRow extends UsageAggregate {
   model: string;
+  /** models.dev display name, when the catalog knows this model. */
+  name: string | null;
 }
 
 export interface UserRow extends UsageAggregate {
@@ -130,13 +133,31 @@ export async function getAnalytics(opts: {
     }));
   }
 
-  const modelRows = await prisma.$queryRaw<(UsageAggregate & { model: string })[]>`
-    SELECT model, ${AGGREGATE_COLUMNS}
+  // `provider` is only needed to look up the catalog display name, so it is not
+  // grouped on: the same model id keeps a single row across providers.
+  const modelRows = await prisma.$queryRaw<(UsageAggregate & { model: string; provider: string })[]>`
+    SELECT model, max(provider) AS provider, ${AGGREGATE_COLUMNS}
     FROM requests
     WHERE user_id = ${userId} AND timestamp >= ${since}
     GROUP BY model
     ORDER BY cost DESC
   `;
+
+  // Attach the models.dev display name where the catalog knows the model.
+  const nameKeys = modelRows
+    .map((row) => {
+      const mapped = PROVIDER_MAP[row.provider];
+      return mapped ? `${mapped}:${row.model}` : null;
+    })
+    .filter((k): k is string => k !== null);
+
+  const named = nameKeys.length
+    ? await prisma.modelPrice.findMany({
+        where: { OR: nameKeys.map((k) => ({ provider: k.split(":")[0], model: k.slice(k.indexOf(":") + 1) })) },
+        select: { provider: true, model: true, name: true },
+      })
+    : [];
+  const nameIndex = new Map(named.map((n) => [`${n.provider}:${n.model}`, n.name]));
 
   const payload: AnalyticsPayload = {
     range,
@@ -148,7 +169,11 @@ export async function getAnalytics(opts: {
       unpriced: unpricedCount,
     },
     series,
-    byModel: modelRows.map((row) => ({ ...toAggregate(row), model: row.model })),
+    byModel: modelRows.map((row) => {
+      const mapped = PROVIDER_MAP[row.provider];
+      const name = mapped ? nameIndex.get(`${mapped}:${row.model}`) : null;
+      return { ...toAggregate(row), model: row.model, name: name ?? null };
+    }),
   };
 
   if (includeUsers) {

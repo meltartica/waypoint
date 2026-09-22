@@ -2,6 +2,8 @@ import { UsageTable, formatCost, formatCount, type UsageColumn } from "@/compone
 
 export interface ModelUsageRow {
   model: string
+  /** models.dev display name; falls back to the id when absent. */
+  name?: string | null
   requests: number
   input: number
   cacheRead: number
@@ -14,8 +16,16 @@ const columns: UsageColumn<ModelUsageRow>[] = [
   {
     key: "model",
     header: "Model Name",
-    sortValue: (r) => r.model,
-    render: (r) => <span className="font-mono text-xs">{r.model}</span>,
+    // Sorts on the label the user sees, so ordering matches reading order.
+    sortValue: (r) => r.name ?? r.model,
+    render: (r) => (
+      <div className="flex flex-col">
+        <span className="font-medium">{r.name ?? r.model}</span>
+        {r.name && (
+          <span className="font-mono text-xs text-muted-foreground">{r.model}</span>
+        )}
+      </div>
+    ),
   },
   {
     key: "requests",
