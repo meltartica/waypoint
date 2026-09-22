@@ -11,6 +11,7 @@ import { settingsRoutes } from "./routes/settings.js";
 import { gatewayKeyRoutes } from "./routes/gateway-keys.js";
 import { pricesRoutes } from "./routes/prices.js";
 import { modelsRoutes } from "./routes/models.js";
+import { anthropicRoutes } from "./routes/anthropic.js";
 import { prisma } from "./services/prisma.js";
 import pkg from "../package.json";
 
@@ -94,6 +95,7 @@ app.route("/providers", providerRoutes);
 app.route("/accounts", accountRoutes);
 app.route("/v1", chatRoutes);
 app.route("/v1", modelsRoutes);
+app.route("/v1", anthropicRoutes);
 app.route("/tokens", tokenRoutes);
 app.route("/settings", settingsRoutes);
 app.route("/prices", pricesRoutes);
