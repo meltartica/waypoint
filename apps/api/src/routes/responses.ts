@@ -86,10 +86,14 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
     const created = Math.floor(Date.now() / 1000);
     const messageId = `msg_${response.id}`;
 
+    // Built to the full `Response` shape from the OpenAI SDK's type definitions.
+    // Required fields are always present; nullable ones are explicit `null`
+    // rather than omitted, since strict clients distinguish the two.
     return c.json({
       id: `resp_${response.id}`,
       object: "response",
       created_at: created,
+      completed_at: created,
       status: "completed",
       model: response.model,
       output: [
@@ -103,15 +107,27 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
       ],
       // Convenience field the SDKs also expose.
       output_text: response.content,
+      error: null,
+      incomplete_details: null,
+      instructions: typeof body.instructions === "string" ? body.instructions : null,
+      metadata: body.metadata ?? null,
+      parallel_tool_calls: true,
+      temperature: typeof body.temperature === "number" ? body.temperature : null,
+      top_p: typeof body.top_p === "number" ? body.top_p : null,
+      tool_choice: body.tool_choice ?? "auto",
+      tools: Array.isArray(body.tools) ? body.tools : [],
+      max_output_tokens: maxTokens ?? null,
+      previous_response_id: body.previous_response_id ?? null,
+      reasoning: null,
+      service_tier: "default",
+      // `ResponseUsage` declares both detail objects as required.
       usage: {
         input_tokens: response.usage.inputTokens,
+        input_tokens_details: { cached_tokens: response.usage.cacheReadTokens ?? 0 },
         output_tokens: response.usage.outputTokens,
+        output_tokens_details: { reasoning_tokens: 0 },
         total_tokens: response.usage.totalTokens,
-        ...(response.usage.cacheReadTokens
-          ? { input_tokens_details: { cached_tokens: response.usage.cacheReadTokens } }
-          : {}),
       },
-      incomplete_details: null,
     });
   } catch (err: any) {
     return protocolError(c, "openai", err?.message ?? "Upstream provider error.", 502);

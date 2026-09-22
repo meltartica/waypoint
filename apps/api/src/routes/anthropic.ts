@@ -11,8 +11,11 @@ const counter = new TokenCounter();
 /**
  * Anthropic Messages protocol — what Claude Code speaks.
  *
- * Translates the Anthropic wire format onto the normalized ChatRequest and back.
- * Anthropic `content` may be a string OR an array of blocks; both are accepted.
+ * The response is built to the **complete** `Message` shape from the Anthropic
+ * SDK's own type definitions (10 fields) and `Usage` (9 fields). Nullable fields
+ * are emitted as explicit `null` rather than omitted: strict SDK clients
+ * distinguish "absent" from "null", and omitting a declared field is a
+ * conformance failure even when the value is null.
  */
 
 interface AnthropicBlock {
@@ -59,12 +62,13 @@ function toMessages(system: unknown, raw: unknown): Message[] {
   return messages;
 }
 
+/** Anthropic's StopReason union. */
 function stopReason(finishReason: string): string {
   switch (finishReason) {
     case "length":
       return "max_tokens";
     case "content_filter":
-      return "stop_sequence";
+      return "refusal";
     default:
       return "end_turn";
   }
@@ -74,12 +78,7 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
   const body = (await c.req.json().catch(() => null)) as any;
 
   if (!body || typeof body.model !== "string" || !Number.isInteger(body.max_tokens)) {
-    return protocolError(
-      c,
-      "anthropic",
-      "model and max_tokens (integer) are required.",
-      400,
-    );
+    return protocolError(c, "anthropic", "model and max_tokens (integer) are required.", 400);
   }
 
   const messages = toMessages(body.system, body.messages);
@@ -100,19 +99,37 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
       stream: false,
     });
 
+    // Full `Message` (10 fields) — see the SDK's Message interface.
     return c.json({
       id: response.id,
       type: "message",
       role: "assistant",
       model: response.model,
-      content: [{ type: "text", text: response.content }],
+      content: [
+        {
+          type: "text",
+          text: response.content,
+          // Declared on TextBlock, so it must be present.
+          citations: null,
+        },
+      ],
       stop_reason: stopReason(response.finishReason),
       stop_sequence: null,
+      // Declared on Message; null when no refusal detail is available.
+      stop_details: null,
+      // Declared on Message; the code-execution container, unused here.
+      container: null,
+      // Full `Usage` (9 fields).
       usage: {
         input_tokens: response.usage.inputTokens,
         output_tokens: response.usage.outputTokens,
-        ...(response.usage.cacheReadTokens ? { cache_read_input_tokens: response.usage.cacheReadTokens } : {}),
-        ...(response.usage.cacheWriteTokens ? { cache_creation_input_tokens: response.usage.cacheWriteTokens } : {}),
+        cache_creation: null,
+        cache_creation_input_tokens: response.usage.cacheWriteTokens ?? null,
+        cache_read_input_tokens: response.usage.cacheReadTokens ?? null,
+        inference_geo: null,
+        output_tokens_details: null,
+        server_tool_use: null,
+        service_tier: null,
       },
     });
   } catch (err: any) {
