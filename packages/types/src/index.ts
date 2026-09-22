@@ -14,11 +14,44 @@ export type ProviderName =
   | "opencode_go"
   | "custom";
 
+// ─── Tools ─────────────────────────────────────────────────────────
+/** A tool the model may call. `parameters` is a JSON Schema object. */
+export interface ToolDefinition {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+}
+
+/**
+ * How the model may choose tools. Each protocol renders this differently:
+ * OpenAI takes `"auto"|"none"|"required"|{type:"function",...}`, Anthropic takes
+ * `{type:"auto"|"any"|"tool"|"none"}`, Gemini takes a `functionCallingConfig` mode.
+ */
+export type ToolChoice = "auto" | "none" | "required" | { name: string };
+
+/**
+ * A tool call requested by the model.
+ *
+ * `arguments` is the model's JSON **string** as returned by the provider — it is
+ * deliberately not parsed here, because models emit invalid JSON often enough
+ * that parsing is the caller's decision. Anthropic sends a structured object
+ * instead, which its adapter serializes to keep this representation uniform.
+ */
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
 // ─── Messages ──────────────────────────────────────────────────────
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
   name?: string;
+  /** Set on `role:"tool"` messages: which call this result answers. */
+  toolCallId?: string;
+  /** Set on assistant messages that requested tool calls. */
+  toolCalls?: ToolCall[];
 }
 
 // ─── Chat Request (normalized, provider-agnostic) ──────────────────
@@ -33,6 +66,8 @@ export interface ChatRequest {
   frequencyPenalty?: number;
   presencePenalty?: number;
   seed?: number;
+  tools?: ToolDefinition[];
+  toolChoice?: ToolChoice;
 }
 
 // ─── Chat Response (normalized) ────────────────────────────────────
@@ -41,9 +76,11 @@ export interface ChatResponse {
   provider: ProviderName;
   model: string;
   content: string;
-  finishReason: "stop" | "length" | "error" | "content_filter";
+  finishReason: "stop" | "length" | "error" | "content_filter" | "tool_calls";
   usage: TokenUsage;
   latencyMs: number;
+  /** Present when the model asked to call tools. */
+  toolCalls?: ToolCall[];
 }
 
 // ─── Streaming ─────────────────────────────────────────────────────
