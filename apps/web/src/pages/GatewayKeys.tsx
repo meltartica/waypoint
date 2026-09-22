@@ -376,8 +376,8 @@ export default function GatewayKeys() {
 
       {/* Create/Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-lg max-h-[85vh] flex flex-col">
-          <form onSubmit={handleSubmit}>
+        <DialogContent className="sm:max-w-lg max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
             <DialogHeader>
               <DialogTitle>{editingKey ? "Edit API Key" : "Create API Key"}</DialogTitle>
               <DialogDescription>
@@ -387,7 +387,9 @@ export default function GatewayKeys() {
               </DialogDescription>
             </DialogHeader>
 
-            <ScrollArea className="max-h-[60vh] -mx-6 px-6 my-4">
+            {/* min-h-0 lets this flex child shrink below its content height, which is
+                what makes the region scroll instead of pushing the footer off-screen. */}
+            <ScrollArea className="-mx-6 my-4 min-h-0 flex-1 px-6">
               <FieldGroup className="py-1">
                 {/* Key Name */}
                 <Field>
