@@ -17,10 +17,18 @@ export default defineConfig({
       overlay: false,
     },
     proxy: {
+      // The dashboard UI talks to the API under /api/*, which is stripped
+      // before forwarding (/api/tokens/analytics -> /tokens/analytics).
       "/api": {
         target: "http://localhost:3002",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ""),
+      },
+      // OpenAI-compatible clients call /v1/* with no prefix, so expose the API's
+      // own paths verbatim (/v1/models -> /v1/models) rather than under /api.
+      "/v1": {
+        target: "http://localhost:3002",
+        changeOrigin: true,
       },
     },
   },
