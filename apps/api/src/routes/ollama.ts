@@ -1,0 +1,228 @@
+import { Hono } from "hono";
+import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { providerService } from "../services/provider.js";
+import { buildModelCatalog, type CatalogEntry } from "../services/model-catalog.js";
+import type { Message } from "@waypoint/types";
+
+export const ollamaRoutes = new Hono();
+
+/**
+ * Ollama-compatible surface, so Ollama-based tools see Waypoint as an Ollama host.
+ *
+ * Reads (`/api/tags`, `/api/version`, `/api/ps`) are public, matching /v1/models.
+ * Inference routes require a credential. Streaming here is **NDJSON** (one JSON
+ * object per line) — Ollama's wire format — not SSE.
+ */
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+/** Ollama reports a synthetic size/digest; derive stable values from the id. */
+function pseudoSize(id: string): number {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 1_000_000;
+  return 1_000_000_000 + h * 1000;
+}
+
+function pseudoDigest(id: string): string {
+  let h = 5381;
+  for (const ch of id) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
+  return h.toString(16).padStart(8, "0").repeat(8).slice(0, 64);
+}
+
+function tagEntry(entry: CatalogEntry) {
+  const family = entry.family ?? "llama";
+  return {
+    name: `${entry.id}:latest`,
+    model: `${entry.id}:latest`,
+    modified_at: nowIso(),
+    size: pseudoSize(entry.id),
+    digest: pseudoDigest(entry.id),
+    details: {
+      parent_model: "",
+      format: "gguf",
+      family,
+      families: [family],
+      parameter_size: `${Math.max(1, Math.round((entry.limit?.context ?? 8192) / 8192))}B`,
+      quantization_level: "Q4_K_M",
+    },
+  };
+}
+
+function toMessages(raw: unknown, prompt?: unknown): Message[] {
+  const messages: Message[] = [];
+
+  if (typeof prompt === "string" && prompt.length > 0) {
+    messages.push({ role: "user", content: prompt });
+  }
+
+  if (Array.isArray(raw)) {
+    for (const m of raw as any[]) {
+      const role =
+        m?.role === "assistant" ? "assistant" : m?.role === "system" ? "system" : "user";
+      const content = typeof m?.content === "string" ? m.content : "";
+      if (content) messages.push({ role, content });
+    }
+  }
+
+  return messages;
+}
+
+function optionsToParams(options: any) {
+  return {
+    temperature: typeof options?.temperature === "number" ? options.temperature : undefined,
+    topP: typeof options?.top_p === "number" ? options.top_p : undefined,
+    maxTokens: Number.isInteger(options?.num_predict) ? options.num_predict : undefined,
+    stop: Array.isArray(options?.stop) ? options.stop : undefined,
+  };
+}
+
+// ─── Public reads ────────────────────────────────────────────────────
+ollamaRoutes.get("/version", (c) => c.json({ version: "0.0.0-waypoint" }));
+
+ollamaRoutes.get("/tags", async (c) => {
+  const catalog = await buildModelCatalog();
+  return c.json({ models: catalog.map(tagEntry) });
+});
+
+// Nothing is resident in memory — this gateway is stateless.
+ollamaRoutes.get("/ps", (c) => c.json({ models: [] }));
+
+// ─── Inference ───────────────────────────────────────────────────────
+ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
+  const body = (await c.req.json().catch(() => null)) as any;
+  if (!body || typeof body.model !== "string") {
+    return protocolError(c, "ollama", "model is required.", 400);
+  }
+
+  const messages = toMessages(body.messages);
+  if (messages.length === 0) {
+    return protocolError(c, "ollama", "messages must contain at least one entry.", 400);
+  }
+
+  const userId = c.get("userId") as string;
+  const wantsStream = body.stream !== false; // Ollama defaults to streaming
+
+  try {
+    const response = await providerService.chat(userId, {
+      model: body.model,
+      messages,
+      ...optionsToParams(body.options),
+      stream: false,
+    });
+
+    const payload = {
+      model: body.model,
+      created_at: nowIso(),
+      message: { role: "assistant", content: response.content },
+      done: true,
+      done_reason: response.finishReason === "length" ? "length" : "stop",
+      total_duration: Math.round(response.latencyMs * 1_000_000),
+      prompt_eval_count: response.usage.inputTokens,
+      eval_count: response.usage.outputTokens,
+    };
+
+    if (!wantsStream) return c.json(payload);
+
+    // NDJSON: one JSON object per line, terminated by the final `done` object.
+    const lines =
+      JSON.stringify({ ...payload, message: { role: "assistant", content: "" }, done: false }) +
+      "\n" +
+      JSON.stringify(payload) +
+      "\n";
+
+    return new Response(lines, {
+      headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" },
+    });
+  } catch (err: any) {
+    return protocolError(c, "ollama", err?.message ?? "Upstream provider error.", 502);
+  }
+});
+
+ollamaRoutes.post("/generate", requireCaller("ollama"), async (c) => {
+  const body = (await c.req.json().catch(() => null)) as any;
+  if (!body || typeof body.model !== "string") {
+    return protocolError(c, "ollama", "model is required.", 400);
+  }
+
+  const messages = toMessages(undefined, body.prompt);
+  if (messages.length === 0) {
+    return protocolError(c, "ollama", "prompt is required.", 400);
+  }
+
+  const userId = c.get("userId") as string;
+
+  try {
+    const response = await providerService.chat(userId, {
+      model: body.model,
+      messages,
+      ...optionsToParams(body.options),
+      stream: false,
+    });
+
+    const payload = {
+      model: body.model,
+      created_at: nowIso(),
+      response: response.content,
+      done: true,
+      done_reason: response.finishReason === "length" ? "length" : "stop",
+      context: [] as number[],
+      total_duration: Math.round(response.latencyMs * 1_000_000),
+      prompt_eval_count: response.usage.inputTokens,
+      eval_count: response.usage.outputTokens,
+    };
+
+    if (body.stream !== true) return c.json(payload);
+
+    const lines =
+      JSON.stringify({ ...payload, response: "", done: false }) +
+      "\n" +
+      JSON.stringify(payload) +
+      "\n";
+
+    return new Response(lines, {
+      headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" },
+    });
+  } catch (err: any) {
+    return protocolError(c, "ollama", err?.message ?? "Upstream provider error.", 502);
+  }
+});
+
+// POST /api/show — Ollama clients read capacity from model_info.context_length.
+ollamaRoutes.post("/show", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as any;
+  const requested = typeof body?.model === "string" ? body.model.replace(/:latest$/, "") : "";
+
+  const catalog = await buildModelCatalog();
+  const entry = catalog.find((e) => e.id === requested);
+
+  if (!entry) {
+    return c.json({ error: `model '${requested}' not found` }, 404);
+  }
+
+  const contextLength = entry.limit?.context ?? 0;
+  const family = entry.family ?? "llama";
+
+  return c.json({
+    license: "",
+    modelfile: `FROM ${entry.id}`,
+    parameters: `num_ctx ${contextLength}`,
+    template: "{{ .Prompt }}",
+    details: {
+      parent_model: "",
+      format: "gguf",
+      family,
+      families: [family],
+      parameter_size: `${Math.max(1, Math.round(contextLength / 8192))}B`,
+      quantization_level: "Q4_K_M",
+    },
+    model_info: {
+      "general.architecture": family,
+      // Consumers require a real number here.
+      "llama.context_length": contextLength,
+      context_length: contextLength,
+      ...(entry.limit?.output ? { max_output_tokens: entry.limit.output } : {}),
+    },
+  });
+});
