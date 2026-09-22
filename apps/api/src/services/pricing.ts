@@ -1,0 +1,226 @@
+import { prisma } from "./prisma.js";
+
+/**
+ * Model pricing from models.dev (https://models.dev/api.json).
+ *
+ * All catalog values are USD per 1,000,000 tokens. Some entries carry
+ * context-dependent `tiers` / `context_over_200k` pricing; only the base rate is
+ * stored, so long-context calls are billed at the base rate (a known,
+ * deliberate simplification).
+ */
+
+const CATALOG_URL = "https://models.dev/api.json";
+
+/**
+ * Waypoint provider -> models.dev provider id, calibrated against the live
+ * catalog (223 providers). `null` means the provider is not in the catalog, so
+ * its requests are recorded as unpriced.
+ */
+const PROVIDER_MAP: Record<string, string | null> = {
+  openai: "openai",
+  anthropic: "anthropic",
+  google: "google",
+  mistral: "mistral",
+  groq: "groq",
+  deepseek: "deepseek",
+  xiaomi_mimo: "xiaomi",
+  // Waypoint's "zen" endpoint is models.dev's `opencode`; its "go" endpoint is `opencode-go`.
+  opencode_zen: "opencode",
+  opencode_go: "opencode-go",
+  github_copilot: "github-copilot",
+  deepseek_web: null,
+  github_codex: null,
+  custom: null,
+};
+
+/**
+ * Providers whose reported input tokens ALREADY include cached tokens (OpenAI
+ * family). For these, cached tokens must be subtracted before charging the
+ * input rate or the cached portion is billed twice. Anthropic-family providers
+ * report cache reads separately from `input_tokens`.
+ */
+const CACHE_INSIDE_INPUT = new Set([
+  "openai",
+  "deepseek",
+  "groq",
+  "mistral",
+  "xiaomi_mimo",
+  "opencode_zen",
+  "opencode_go",
+  "github_copilot",
+]);
+
+export interface PriceRow {
+  provider: string;
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface SyncReport {
+  fetchedProviders: number;
+  fetchedModels: number;
+  pricedModels: number;
+  skippedUnpriced: number;
+  upserted: number;
+  coverage: { waypoint: string; modelsDev: string | null; models: number }[];
+  syncedAt: string;
+}
+
+interface CatalogModel {
+  cost?: {
+    input?: number;
+    output?: number;
+    cache_read?: number;
+    cache_write?: number;
+  } | null;
+}
+
+interface CatalogProvider {
+  models?: Record<string, CatalogModel>;
+}
+
+export async function syncPrices(): Promise<SyncReport> {
+  const res = await fetch(CATALOG_URL);
+  if (!res.ok) {
+    throw new Error(`models.dev responded ${res.status} ${res.statusText}`);
+  }
+  const catalog = (await res.json()) as Record<string, CatalogProvider>;
+
+  const coverage: SyncReport["coverage"] = [];
+  const rows: (PriceRow & { source: string })[] = [];
+  let fetchedModels = 0;
+  let skippedUnpriced = 0;
+
+  for (const [waypoint, modelsDev] of Object.entries(PROVIDER_MAP)) {
+    if (!modelsDev) {
+      coverage.push({ waypoint, modelsDev: null, models: 0 });
+      continue;
+    }
+    const provider = catalog[modelsDev];
+    if (!provider) {
+      // Catalog drift: the mapped provider id disappeared.
+      coverage.push({ waypoint, modelsDev, models: 0 });
+      continue;
+    }
+
+    let count = 0;
+    for (const [modelId, entry] of Object.entries(provider.models ?? {})) {
+      fetchedModels++;
+      const cost = entry.cost;
+      if (!cost || cost.input === undefined || cost.output === undefined) {
+        // models.dev omits `cost` for unpriced/free entries.
+        skippedUnpriced++;
+        continue;
+      }
+      rows.push({
+        provider: modelsDev,
+        model: modelId,
+        input: cost.input,
+        output: cost.output,
+        cacheRead: cost.cache_read ?? 0,
+        cacheWrite: cost.cache_write ?? 0,
+        source: "models.dev",
+      });
+      count++;
+    }
+    coverage.push({ waypoint, modelsDev, models: count });
+  }
+
+  // Upsert in chunks to keep the round trips bounded.
+  let upserted = 0;
+  for (let i = 0; i < rows.length; i += 200) {
+    const chunk = rows.slice(i, i + 200);
+    await prisma.$transaction(
+      chunk.map((row) =>
+        prisma.modelPrice.upsert({
+          where: { provider_model: { provider: row.provider, model: row.model } },
+          update: {
+            input: row.input,
+            output: row.output,
+            cacheRead: row.cacheRead,
+            cacheWrite: row.cacheWrite,
+            source: row.source,
+          },
+          create: row,
+        }),
+      ),
+    );
+    upserted += chunk.length;
+  }
+
+  return {
+    fetchedProviders: Object.keys(catalog).length,
+    fetchedModels,
+    pricedModels: rows.length,
+    skippedUnpriced,
+    upserted,
+    coverage,
+    syncedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Resolve a price for a routed request.
+ *
+ * Precedence: exact `provider + model`, then the bare model id after the last
+ * "/" because catalog ids are inconsistently scoped (`claude-sonnet-4-6` for the
+ * opencode provider vs `subconscious/glm-5.2` elsewhere).
+ */
+export async function priceFor(provider: string, model: string): Promise<PriceRow | null> {
+  const modelsDev = PROVIDER_MAP[provider];
+  if (!modelsDev) return null;
+
+  const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+
+  const exact = await prisma.modelPrice.findUnique({
+    where: { provider_model: { provider: modelsDev, model } },
+  });
+  if (exact) return exact;
+
+  if (bare !== model) {
+    const stripped = await prisma.modelPrice.findUnique({
+      where: { provider_model: { provider: modelsDev, model: bare } },
+    });
+    if (stripped) return stripped;
+  }
+
+  return null;
+}
+
+/**
+ * Cost a request from a resolved price.
+ *
+ * A missing price is never guessed: the request is recorded at cost 0 and
+ * flagged unpriced so aggregates only ever sum real prices.
+ */
+export function computeCost(
+  price: PriceRow | null,
+  provider: string,
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+  },
+): { cost: number; unpriced: boolean } {
+  if (!price) return { cost: 0, unpriced: true };
+
+  const cacheRead = usage.cacheReadTokens ?? 0;
+  const cacheWrite = usage.cacheWriteTokens ?? 0;
+
+  const billedInput = CACHE_INSIDE_INPUT.has(provider)
+    ? Math.max(0, usage.inputTokens - cacheRead)
+    : usage.inputTokens;
+
+  const cost =
+    (billedInput * price.input +
+      usage.outputTokens * price.output +
+      cacheRead * price.cacheRead +
+      cacheWrite * price.cacheWrite) /
+    1_000_000;
+
+  return { cost, unpriced: false };
+}
