@@ -34,7 +34,10 @@ modelsRoutes.get("/models", async (c) => {
 
   entries.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
 
-  // Attach catalog names/pricing where models.dev knows the model.
+  // Only advertise models the catalog knows for that provider. An id with no
+  // catalog entry for its provider cannot be priced or described, so surfacing
+  // it produced a bare, misleading entry (e.g. a legacy alias whose id exists in
+  // models.dev only under a different provider).
   const prices = entries.length
     ? await prisma.modelPrice.findMany({
         where: {
@@ -49,32 +52,31 @@ modelsRoutes.get("/models", async (c) => {
 
   const created = Math.floor(Date.now() / 1000);
 
-  const data = entries.map((entry) => {
-    const mapped = PROVIDER_MAP[entry.provider] ?? entry.provider;
-    const price = priceIndex.get(`${mapped}:${entry.id}`);
+  const data = entries
+    .map((entry) => {
+      const mapped = PROVIDER_MAP[entry.provider] ?? entry.provider;
+      const price = priceIndex.get(`${mapped}:${entry.id}`);
+      if (!price) return null;
 
-    return {
-      id: entry.id,
-      object: "model" as const,
-      created,
-      owned_by: entry.provider,
-      // Extensions beyond the OpenAI schema. `pricing` flattens the cost columns
-      // for convenience; `config` is the complete models.dev entry (description,
-      // family, modalities, limit, reasoning options, …).
-      ...(price?.name ? { name: price.name } : {}),
-      ...(price
-        ? {
-            pricing: {
-              prompt: String(price.input),
-              completion: String(price.output),
-              cache_read: String(price.cacheRead),
-              cache_write: String(price.cacheWrite),
-            },
-          }
-        : {}),
-      ...(price?.config ? { config: price.config } : {}),
-    };
-  });
+      return {
+        id: entry.id,
+        object: "model" as const,
+        created,
+        owned_by: entry.provider,
+        // Extensions beyond the OpenAI schema. `pricing` flattens the cost
+        // columns; `config` is the complete models.dev entry (description,
+        // family, modalities, limit, reasoning options, …).
+        ...(price.name ? { name: price.name } : {}),
+        pricing: {
+          prompt: String(price.input),
+          completion: String(price.output),
+          cache_read: String(price.cacheRead),
+          cache_write: String(price.cacheWrite),
+        },
+        ...(price.config ? { config: price.config } : {}),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
   return c.json({ object: "list", data });
 });
