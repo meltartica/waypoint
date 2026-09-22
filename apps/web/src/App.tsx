@@ -7,7 +7,6 @@ import Providers from "./pages/Providers"
 import ProviderDetail from "./pages/ProviderDetail"
 import QuickChat from "./pages/QuickChat"
 import GatewayKeys from "./pages/GatewayKeys"
-import TokenUsage from "./pages/TokenUsage"
 import Login from "./pages/Login"
 import Setup from "./pages/Setup"
 import Health from "./pages/Health"
@@ -36,7 +35,6 @@ export default function App() {
         <Route path="providers" element={<Providers />} />
         <Route path="providers/:providerName" element={<ProviderDetail />} />
         <Route path="chat" element={<QuickChat />} />
-        <Route path="tokens" element={<TokenUsage />} />
         <Route path="settings/keys" element={<GatewayKeys />} />
       </Route>
     </Routes>

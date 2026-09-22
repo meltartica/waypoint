@@ -1,10 +1,5 @@
-import { useMemo } from "react"
-import { useTokenUsage, useRecentRequests } from "@/hooks/useApi"
-import {
-  Activity,
-  DollarSign,
-  Zap,
-} from "lucide-react"
+import { useMemo, useState } from "react"
+import { Activity, DollarSign, Zap } from "lucide-react"
 import {
   Card,
   CardAction,
@@ -17,88 +12,124 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TokenChart } from "@/components/token-chart"
+import { RangeSelector } from "@/components/range-selector"
+import { UsageByModelTable } from "@/components/usage-by-model-table"
+import { UsageByUserTable } from "@/components/usage-by-user-table"
 import { RecentRequestsDataTable } from "@/components/recent-requests-table"
+import { useAnalytics, useMe, useRequests, type UsageRange } from "@/hooks/useApi"
+
+function formatBucket(bucket: string, range: UsageRange): string {
+  if (range === "total") return "Total"
+  const date = new Date(bucket)
+  if (range === "hours") {
+    return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+  }
+  if (range === "months") {
+    return date.toLocaleDateString(undefined, { month: "short", year: "numeric" })
+  }
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+}
 
 export default function Dashboard() {
-  const { data: usage, isLoading: usageLoading, isError: usageError } = useTokenUsage()
-  const { data: requests, isLoading: reqLoading, isError: reqError } = useRecentRequests()
+  const [range, setRange] = useState<UsageRange>("days")
+  const { data: me } = useMe()
+  const isAdmin = me?.role === "admin"
 
-  const daily = useMemo(() => {
-    const logs: any[] = usage?.logs ?? []
-    const byMonth = new Map<string, { key: string; input: number; output: number }>()
-    for (const log of logs) {
-      const d = new Date(log.timestamp)
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
-      const cur = byMonth.get(key) ?? {
-        key,
-        input: 0,
-        output: 0,
-      }
-      cur.input += log.inputTokens
-      cur.output += log.outputTokens
-      byMonth.set(key, cur)
-    }
-    return Array.from(byMonth.values())
-      .map((m) => ({
-        ...m,
-        day: new Date(`${m.key}-01`).toLocaleDateString(undefined, { month: "short" }),
-      }))
-      .sort((a, b) => (a.key < b.key ? -1 : 1))
-  }, [usage])
+  const { data, isLoading, isError } = useAnalytics(range, isAdmin)
+  // The log is capped at the newest 200 rows for the selected range; the API
+  // supports paging beyond that if the log needs to grow later.
+  const { data: requestPage, isLoading: reqLoading, isError: reqError } = useRequests(range, 1, 200)
+
+  const series = useMemo(
+    () =>
+      (data?.series ?? []).map((point: any) => ({
+        day: formatBucket(point.bucket, range),
+        cost: point.cost,
+        tokens: point.input + point.output,
+      })),
+    [data, range],
+  )
+
+  const totals = data?.totals
+  const byModel = data?.byModel ?? []
+  const byUser = data?.byUser ?? []
 
   return (
     <div>
-      {/* Stats cards */}
-      <div className="grid grid-cols-1 gap-4 mb-8 *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card *:data-[slot=card]:shadow-xs @xl/main:grid-cols-2 @5xl/main:grid-cols-3 dark:*:data-[slot=card]:bg-card">
+      {/* Headline cards — all follow the selected range */}
+      <div className="mb-6 grid grid-cols-1 gap-4 *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card *:data-[slot=card]:shadow-xs @xl/main:grid-cols-3 dark:*:data-[slot=card]:bg-card">
         <StatCard
-          label="Input Tokens"
-          value={usageLoading ? undefined : formatNumber(usage?.totals?.inputTokens ?? 0)}
-          error={usageError}
-          footerTitle="Tokens sent to providers"
-          footerNote="Total input across all requests"
-          icon={<Activity className="size-4" />}
-        />
-        <StatCard
-          label="Output Tokens"
-          value={usageLoading ? undefined : formatNumber(usage?.totals?.outputTokens ?? 0)}
-          error={usageError}
-          footerTitle="Tokens returned by providers"
-          footerNote="Total output across all requests"
-          icon={<Zap className="size-4" />}
-        />
-        <StatCard
-          label="Total Cost"
-          value={usageLoading ? undefined : `$${(usage?.totals?.cost ?? 0).toFixed(4)}`}
-          error={usageError}
+          label="Cost"
+          value={isLoading ? undefined : `$${(totals?.cost ?? 0).toFixed(4)}`}
+          error={isError}
           footerTitle="Aggregate spend"
           footerNote="Across all providers and models"
           icon={<DollarSign className="size-4" />}
         />
-      </div>
-
-      {/* Charts */}
-      <div className="mb-8">
-        <TokenChart
-          title="Tokens Used"
-          description="Input and output tokens per month"
-          empty={daily.length === 0}
-          loading={usageLoading}
-          data={daily.map((d) => ({ day: d.day, input: d.input, output: d.output }))}
-          config={{
-            input: { label: "Input", color: "var(--primary)" },
-            output: { label: "Output", color: "var(--chart-2)" },
-          }}
-          series={[
-            { key: "input", fillId: "fillInput" },
-            { key: "output", fillId: "fillOutput" },
-          ]}
+        <StatCard
+          label="Requests"
+          value={isLoading ? undefined : formatNumber(totals?.requests ?? 0)}
+          error={isError}
+          footerTitle="Requests routed"
+          footerNote="Completed gateway calls in range"
+          icon={<Activity className="size-4" />}
+        />
+        <StatCard
+          label="Tokens"
+          value={isLoading ? undefined : formatNumber(totals?.tokens ?? 0)}
+          error={isError}
+          footerTitle="Input + output"
+          footerNote="Cache tokens are reported per model and user"
+          icon={<Zap className="size-4" />}
         />
       </div>
 
-      {/* Recent requests */}
-      <h3 className="text-lg font-semibold mb-4">Recent Requests</h3>
+      <div className="mb-6">
+        <RangeSelector value={range} onChange={setRange} />
+      </div>
+
+      {/* Graphs */}
+      <div className="mb-8 grid gap-4 lg:grid-cols-2">
+        <TokenChart
+          title="Cost"
+          description="Spend per bucket in the selected range"
+          empty={series.length === 0}
+          loading={isLoading}
+          data={series}
+          config={{ cost: { label: "Cost", color: "var(--primary)" } }}
+          series={[{ key: "cost", fillId: "fillCost" }]}
+        />
+        <TokenChart
+          title="Tokens"
+          description="Input + output tokens per bucket"
+          empty={series.length === 0}
+          loading={isLoading}
+          data={series}
+          config={{ tokens: { label: "Tokens", color: "var(--chart-2)" } }}
+          series={[{ key: "tokens", fillId: "fillTokens" }]}
+        />
+      </div>
+
+      {/* Per-model breakdown */}
+      <h3 className="mb-4 text-lg font-semibold">Usage by Model</h3>
+      <div className="mb-8">
+        <UsageByModelTable rows={byModel} loading={isLoading} />
+      </div>
+
+      {/* Per-user breakdown — admin only; the API omits it entirely otherwise */}
+      {isAdmin && (
+        <>
+          <h3 className="mb-4 text-lg font-semibold">Usage by User</h3>
+          <div className="mb-8">
+            <UsageByUserTable rows={byUser} loading={isLoading} />
+          </div>
+        </>
+      )}
+
+      {/* Request log */}
+      <h3 className="mb-4 text-lg font-semibold">Request Log</h3>
       <RecentRequestsDataTable
-        data={(requests ?? []) as any}
+        data={(requestPage?.items ?? []) as any}
         loading={reqLoading}
         error={reqError}
       />
@@ -144,12 +175,8 @@ function StatCard({
         </CardAction>
       </CardHeader>
       <CardFooter className="flex-col items-start gap-1.5 text-sm">
-        <div className="line-clamp-1 flex gap-2 font-medium">
-          {footerTitle}
-        </div>
-        <div className="text-muted-foreground">
-          {footerNote}
-        </div>
+        <div className="line-clamp-1 flex gap-2 font-medium">{footerTitle}</div>
+        <div className="text-muted-foreground">{footerNote}</div>
       </CardFooter>
     </Card>
   )

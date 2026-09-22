@@ -23,7 +23,6 @@ import {
   CircleHelpIcon,
   ZapIcon,
   MessagesSquareIcon,
-  ChartBarIcon,
 } from "lucide-react"
 
 const data = {
@@ -42,11 +41,6 @@ const data = {
       title: "Quick Chat",
       url: "/chat",
       icon: <MessagesSquareIcon />,
-    },
-    {
-      title: "Token Usage",
-      url: "/tokens",
-      icon: <ChartBarIcon />,
     },
   ],
   navSecondary: [

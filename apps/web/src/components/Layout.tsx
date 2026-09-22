@@ -13,7 +13,6 @@ const routeNames: Record<string, string> = {
   "/": "Dashboard",
   "/providers": "Providers",
   "/chat": "Quick Chat",
-  "/tokens": "Token Usage",
   "/settings/keys": "API Keys",
 }
 
