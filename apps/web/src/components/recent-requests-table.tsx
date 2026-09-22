@@ -85,6 +85,8 @@ export interface RecentRequest {
   inputTokens: number
   outputTokens: number
   cost: number
+  /** True when no catalog price matched, so cost is 0 rather than an estimate. */
+  unpriced?: boolean
   status: string
   latencyMs: number
   timestamp: string
@@ -149,7 +151,13 @@ function RequestDrawer({ req }: { req: RecentRequest }) {
           </div>
           <div className="flex justify-between border-b pb-2">
             <span className="text-muted-foreground">Cost</span>
-            <span className="tabular-nums">${req.cost.toFixed(4)}</span>
+            <span className="tabular-nums">
+              {req.unpriced ? (
+                <Badge variant="outline">unpriced</Badge>
+              ) : (
+                `$${req.cost.toFixed(4)}`
+              )}
+            </span>
           </div>
           <div className="flex justify-between border-b pb-2">
             <span className="text-muted-foreground">Latency</span>

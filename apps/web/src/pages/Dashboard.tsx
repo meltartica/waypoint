@@ -84,6 +84,13 @@ export default function Dashboard() {
         />
       </div>
 
+      {!isLoading && (totals?.unpriced ?? 0) > 0 && (
+        <p className="mb-6 text-sm text-muted-foreground">
+          {totals?.unpriced} request{totals?.unpriced === 1 ? "" : "s"} in this range had no
+          models.dev price and {totals?.unpriced === 1 ? "is" : "are"} excluded from the Cost total.
+        </p>
+      )}
+
       <div className="mb-6">
         <RangeSelector value={range} onChange={setRange} />
       </div>

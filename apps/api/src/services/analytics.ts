@@ -53,7 +53,7 @@ export interface UserRow extends UsageAggregate {
 export interface AnalyticsPayload {
   range: Range;
   since: string;
-  totals: { cost: number; requests: number; tokens: number };
+  totals: { cost: number; requests: number; tokens: number; unpriced: number };
   series: SeriesPoint[];
   byModel: ModelRow[];
   byUser?: UserRow[];
@@ -104,12 +104,15 @@ export async function getAnalytics(opts: {
   const since = sinceFor(range);
   const unit = RANGE_SPEC[range].unit;
 
-  const totalsRows = await prisma.$queryRaw<UsageAggregate[]>`
-    SELECT ${AGGREGATE_COLUMNS}
+  const totalsRows = await prisma.$queryRaw<(UsageAggregate & { unpriced: number })[]>`
+    SELECT ${AGGREGATE_COLUMNS},
+           count(*) FILTER (WHERE unpriced)::int AS unpriced
     FROM requests
     WHERE user_id = ${userId} AND timestamp >= ${since}
   `;
   const totalsAgg = toAggregate(totalsRows[0]);
+  // Surfaced so a low Cost total is never silently wrong.
+  const unpricedCount = Number(totalsRows[0]?.unpriced) || 0;
 
   // `total` collapses to one bucket; the bounded ranges get a real time series.
   let series: SeriesPoint[] = [{ bucket: "Total", ...totalsAgg }];
@@ -142,6 +145,7 @@ export async function getAnalytics(opts: {
       cost: totalsAgg.cost,
       requests: totalsAgg.requests,
       tokens: totalsAgg.input + totalsAgg.output,
+      unpriced: unpricedCount,
     },
     series,
     byModel: modelRows.map((row) => ({ ...toAggregate(row), model: row.model })),
@@ -190,6 +194,7 @@ export async function getRequestsPage(opts: {
     cacheReadTokens: number;
     cacheWriteTokens: number;
     cost: number;
+    unpriced: boolean;
     latencyMs: number;
     status: string;
     timestamp: Date;
@@ -217,6 +222,7 @@ export async function getRequestsPage(opts: {
         cacheReadTokens: true,
         cacheWriteTokens: true,
         cost: true,
+        unpriced: true,
         latencyMs: true,
         status: true,
         timestamp: true,

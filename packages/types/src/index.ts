@@ -127,6 +127,8 @@ export interface RequestLog {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   cost: number;
+  /** True when no catalog price matched, so `cost` is 0 rather than an estimate. */
+  unpriced?: boolean;
   latencyMs: number;
   status: "success" | "failed" | "rate_limited";
   error?: string;
