@@ -15,6 +15,7 @@ import {
 } from "@waypoint/adapters";
 import type { ChatRequest, Account, FallbackChain } from "@waypoint/types";
 import { prisma } from "./prisma.js";
+import { computeCost, priceFor } from "./pricing.js";
 
 // Register all adapters
 const router = new ProviderRouter();
@@ -64,6 +65,11 @@ export class ProviderService {
       chain,
     );
 
+    // Price from the synced models.dev catalog. A model with no catalog price is
+    // recorded at cost 0 and flagged unpriced — never estimated.
+    const price = await priceFor(response.provider, response.model);
+    const { cost, unpriced } = computeCost(price, response.provider, response.usage);
+
     // Log the request
     await prisma.request.create({
       data: {
@@ -72,7 +78,11 @@ export class ProviderService {
         model: response.model,
         inputTokens: response.usage.inputTokens,
         outputTokens: response.usage.outputTokens,
-        cost: this.estimateCost(response.provider, response.usage),
+        // Without these the cache-aware cost maths above would always see zero.
+        cacheReadTokens: response.usage.cacheReadTokens ?? 0,
+        cacheWriteTokens: response.usage.cacheWriteTokens ?? 0,
+        cost,
+        unpriced,
         latencyMs: response.latencyMs,
         status: "success",
       },
@@ -85,23 +95,6 @@ export class ProviderService {
     });
 
     return response;
-  }
-
-  private estimateCost(provider: string, usage: { inputTokens: number; outputTokens: number }): number {
-    const costs: Record<string, { input: number; output: number }> = {
-      openai: { input: 2.5, output: 10 },
-      anthropic: { input: 3, output: 15 },
-      google: { input: 1.25, output: 5 },
-      groq: { input: 0.05, output: 0.1 },
-      deepseek: { input: 0.14, output: 0.28 },
-      mistral: { input: 1, output: 3 },
-    };
-
-    const rate = costs[provider] ?? { input: 1, output: 3 };
-    return (
-      (usage.inputTokens * rate.input + usage.outputTokens * rate.output) /
-      1_000_000
-    );
   }
 }
 
