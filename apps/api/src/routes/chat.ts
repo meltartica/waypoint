@@ -91,6 +91,104 @@ chatRoutes.post("/chat/completions", authMiddleware, async (c) => {
       ...(tools?.length ? { tools } : {}),
       ...(toolChoice ? { toolChoice } : {}),
     });
+    // Streaming: emit OpenAI `chat.completion.chunk` frames over SSE, terminated
+    // by `data: [DONE]`. Tool-call arguments arrive as partial fragments and are
+    // forwarded as such — the client concatenates by index.
+    if (parsed.data.stream) {
+      const model = parsed.data.model;
+      const id = `chatcmpl-${Date.now()}`;
+      const created = Math.floor(Date.now() / 1000);
+      const encoder = new TextEncoder();
+
+      const frame = (payload: unknown) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+
+      const body = new ReadableStream({
+        async start(controller) {
+          const chunk = (delta: unknown, finish: string | null = null) => ({
+            id,
+            object: "chat.completion.chunk",
+            created,
+            model,
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          });
+
+          try {
+            controller.enqueue(frame(chunk({ role: "assistant", content: "" })));
+
+            for await (const event of providerService.chatStream(userId, {
+              model,
+              messages: parsed.data.messages.map((m) => ({
+                role: m.role,
+                content: m.content ?? "",
+                toolCallId: m.tool_call_id,
+                toolCalls: m.tool_calls?.map((c) => ({
+                  id: c.id,
+                  name: c.function.name,
+                  arguments: c.function.arguments,
+                })),
+              })),
+              maxTokens: parsed.data.max_tokens,
+              temperature: parsed.data.temperature,
+              ...(tools?.length ? { tools } : {}),
+              ...(toolChoice ? { toolChoice } : {}),
+            })) {
+              if (event.type === "text") {
+                controller.enqueue(frame(chunk({ content: event.delta })));
+              } else if (event.type === "tool_call") {
+                controller.enqueue(
+                  frame(
+                    chunk({
+                      tool_calls: [
+                        {
+                          index: event.index,
+                          ...(event.id ? { id: event.id } : {}),
+                          type: "function",
+                          function: {
+                            ...(event.name ? { name: event.name } : {}),
+                            ...(event.argumentsDelta ? { arguments: event.argumentsDelta } : {}),
+                          },
+                        },
+                      ],
+                    }),
+                  ),
+                );
+              } else if (event.type === "done") {
+                controller.enqueue(frame(chunk({}, event.finishReason)));
+                if (event.usage) {
+                  controller.enqueue(
+                    frame({
+                      id,
+                      object: "chat.completion.chunk",
+                      created,
+                      model,
+                      choices: [],
+                      usage: {
+                        prompt_tokens: event.usage.inputTokens,
+                        completion_tokens: event.usage.outputTokens,
+                        total_tokens: event.usage.totalTokens,
+                      },
+                    }),
+                  );
+                }
+              }
+            }
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          } catch (err: any) {
+            controller.enqueue(frame({ error: { message: err?.message ?? "stream failed" } }));
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(body, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        },
+      });
+    }
 
     return c.json({
       id: response.id,

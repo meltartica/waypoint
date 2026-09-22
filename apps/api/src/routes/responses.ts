@@ -110,6 +110,109 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
     : undefined;
 
   try {
+    // Streaming: named SSE events (response.created → output_text.delta →
+    // response.completed).
+    if (body.stream) {
+      const encoder = new TextEncoder();
+      const id = `resp_${Date.now()}`;
+      const created = Math.floor(Date.now() / 1000);
+      const sse = (event: string, data: unknown) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          let text = "";
+          let usage: any = null;
+
+          try {
+            controller.enqueue(
+              sse("response.created", {
+                type: "response.created",
+                response: {
+                  id,
+                  object: "response",
+                  created_at: created,
+                  status: "in_progress",
+                  model: body.model,
+                  output: [],
+                },
+              }),
+            );
+
+            for await (const event of providerService.chatStream(userId, {
+              model: body.model,
+              messages,
+              maxTokens,
+              temperature: typeof body.temperature === "number" ? body.temperature : undefined,
+              ...(tools?.length ? { tools } : {}),
+              ...(body.tool_choice === "none" ? { toolChoice: "none" as const } : {}),
+            })) {
+              if (event.type === "text") {
+                text += event.delta;
+                controller.enqueue(
+                  sse("response.output_text.delta", {
+                    type: "response.output_text.delta",
+                    item_id: `msg_${id}`,
+                    output_index: 0,
+                    content_index: 0,
+                    delta: event.delta,
+                  }),
+                );
+              } else if (event.type === "usage") {
+                usage = event.usage;
+              } else if (event.type === "done") {
+                controller.enqueue(
+                  sse("response.completed", {
+                    type: "response.completed",
+                    response: {
+                      id,
+                      object: "response",
+                      created_at: created,
+                      status: "completed",
+                      model: event.model || body.model,
+                      output: text
+                        ? [
+                            {
+                              type: "message",
+                              id: `msg_${id}`,
+                              status: "completed",
+                              role: "assistant",
+                              content: [{ type: "output_text", text, annotations: [] }],
+                            },
+                          ]
+                        : [],
+                      output_text: text,
+                      usage: usage
+                        ? {
+                            input_tokens: usage.inputTokens,
+                            output_tokens: usage.outputTokens,
+                            total_tokens: usage.totalTokens,
+                          }
+                        : null,
+                    },
+                  }),
+                );
+              }
+            }
+          } catch (err: any) {
+            controller.enqueue(
+              sse("error", { type: "error", message: err?.message ?? "stream failed" }),
+            );
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        },
+      });
+    }
+
     // `tool_choice:"required"` is a Responses-API concept that OpenAI-compatible
     // chat endpoints (opencode-go, deepseek, …) reject outright with a 400, which
     // surfaces as "all providers exhausted". Downgrade it to "auto" so a request

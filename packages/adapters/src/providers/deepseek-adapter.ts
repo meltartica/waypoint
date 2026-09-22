@@ -10,6 +10,7 @@ import type {
 import { TokenCounter } from "../token-counter.js";
 import {
   fromOpenAIFinishReason,
+  fromOpenAIStreamChunk,
   fromOpenAIToolCalls,
   toOpenAIMessages,
   toOpenAIToolChoice,
@@ -72,21 +73,16 @@ export class DeepSeekAdapter implements ProviderAdapter {
 
     const stream = await client.chat.completions.create({
       model: request.model,
-      messages: request.messages.map((m) => ({ role: m.role as any, content: m.content })),
+      messages: toOpenAIMessages(request.messages) as any,
       max_tokens: request.maxTokens,
       temperature: request.temperature,
       stream: true,
+      stream_options: { include_usage: true },
     });
 
     for await (const chunk of stream) {
-      const delta = chunk.choices[0]?.delta?.content ?? "";
-      if (delta) {
-        yield {
-          id: chunk.id,
-          delta,
-          finishReason: chunk.choices[0]?.finish_reason ?? undefined,
-        };
-      }
+      const events = fromOpenAIStreamChunk(chunk);
+      if (events.length) yield { id: chunk.id, events };
     }
   }
 

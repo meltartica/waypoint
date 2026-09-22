@@ -161,14 +161,52 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
 
     if (!wantsStream) return c.json(payload);
 
-    // NDJSON: one JSON object per line, terminated by the final `done` object.
-    const lines =
-      JSON.stringify({ ...payload, message: { role: "assistant", content: "" }, done: false }) +
-      "\n" +
-      JSON.stringify(payload) +
-      "\n";
+    // Streaming: emit one incremental NDJSON line per event, then a final line
+    // with `done:true`. Ollama's wire format is NDJSON, never SSE.
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const line = (obj: unknown) => encoder.encode(`${JSON.stringify(obj)}\n`);
+        const stamp = () => nowIso();
+        try {
+          for await (const event of providerService.chatStream(userId, {
+            model: body.model,
+            messages,
+            ...optionsToParams(body.options),
+            ...(tools?.length ? { tools } : {}),
+          })) {
+            if (event.type === "text") {
+              controller.enqueue(
+                line({
+                  model: body.model,
+                  created_at: stamp(),
+                  message: { role: "assistant", content: event.delta },
+                  done: false,
+                }),
+              );
+            } else if (event.type === "done") {
+              controller.enqueue(
+                line({
+                  model: body.model,
+                  created_at: stamp(),
+                  message: { role: "assistant", content: "" },
+                  done: true,
+                  done_reason: event.finishReason === "length" ? "length" : "stop",
+                  prompt_eval_count: event.usage?.inputTokens ?? 0,
+                  eval_count: event.usage?.outputTokens ?? 0,
+                }),
+              );
+            }
+          }
+        } catch (err: any) {
+          controller.enqueue(line({ error: err?.message ?? "stream failed" }));
+        } finally {
+          controller.close();
+        }
+      },
+    });
 
-    return new Response(lines, {
+    return new Response(stream, {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" },
     });
   } catch (err: any) {

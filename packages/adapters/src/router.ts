@@ -6,6 +6,7 @@ import type {
   ProviderAdapter,
   RoutingStrategy,
   FallbackChain,
+  StreamChunk,
 } from "@waypoint/types";
 import { exponentialBackoff } from "@waypoint/utils";
 
@@ -55,12 +56,15 @@ export class ProviderRouter {
 
   /**
    * Stream a chat request through the first available provider.
+   *
+   * Yields structured `StreamChunk`s. Adapters that cannot stream are skipped, so
+   * the caller must be prepared to fall back to `route()` when none remain.
    */
   async *stream(
     request: ChatRequest,
     accounts: Account[],
     chain: FallbackChain,
-  ): AsyncGenerator<string> {
+  ): AsyncGenerator<StreamChunk> {
     const ordered = this.orderAccounts(accounts, chain);
 
     for (const account of ordered) {
@@ -69,7 +73,7 @@ export class ProviderRouter {
 
       try {
         for await (const chunk of adapter.stream(request, account)) {
-          yield chunk.delta;
+          yield chunk;
         }
         return;
       } catch (err) {

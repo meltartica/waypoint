@@ -4,12 +4,14 @@ import type {
   ChatRequest,
   ChatResponse,
   Account,
+  StreamChunk,
   TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
 import { opencodeHeaders, opencodeSessionId } from "../opencode-session.js";
 import {
   fromOpenAIFinishReason,
+  fromOpenAIStreamChunk,
   fromOpenAIToolCalls,
   toOpenAIMessages,
   toOpenAIToolChoice,
@@ -61,6 +63,33 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
       latencyMs: Date.now() - start,
       ...(toolCalls ? { toolCalls } : {}),
     };
+  }
+
+  async *stream(request: ChatRequest, account: Account): AsyncGenerator<StreamChunk> {
+    const client = new OpenAI({
+      apiKey: account.apiKey ?? undefined,
+      baseURL: account.endpoint ?? "https://opencode.ai/zen/go/v1",
+      defaultHeaders: opencodeHeaders(opencodeSessionId(request, account.userId)),
+    });
+
+    const tools = toOpenAITools(request);
+    const toolChoice = toOpenAIToolChoice(request.toolChoice);
+
+    const stream = await client.chat.completions.create({
+      model: request.model,
+      messages: toOpenAIMessages(request.messages) as any,
+      max_tokens: request.maxTokens,
+      temperature: request.temperature,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(tools ? { tools } : {}),
+      ...(toolChoice ? { tool_choice: toolChoice as any } : {}),
+    });
+
+    for await (const chunk of stream) {
+      const events = fromOpenAIStreamChunk(chunk);
+      if (events.length) yield { id: chunk.id, events };
+    }
   }
 
   countTokens(text: string): number {

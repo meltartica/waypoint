@@ -84,10 +84,33 @@ export interface ChatResponse {
 }
 
 // ─── Streaming ─────────────────────────────────────────────────────
+/**
+ * A structured stream event.
+ *
+ * Providers report streaming very differently, so the adapter layer normalizes
+ * onto these four kinds and each protocol route re-renders them into its own
+ * wire format (SSE for OpenAI/Anthropic/Gemini, NDJSON for Ollama).
+ */
+export type StreamEvent =
+  | { type: "text"; delta: string }
+  /**
+   * A tool call being streamed. `argumentsDelta` is a **partial JSON fragment** —
+   * providers split tool arguments across chunks, so consumers must concatenate
+   * by `index` and parse only once the stream finishes.
+   */
+  | { type: "tool_call"; index: number; id?: string; name?: string; argumentsDelta?: string }
+  | { type: "usage"; usage: TokenUsage }
+  | {
+      type: "done";
+      finishReason: "stop" | "length" | "error" | "content_filter" | "tool_calls";
+      model: string;
+      id: string;
+      usage?: TokenUsage;
+    };
+
 export interface StreamChunk {
   id: string;
-  delta: string;
-  finishReason?: string;
+  events: StreamEvent[];
 }
 
 // ─── Token Metrics ─────────────────────────────────────────────────

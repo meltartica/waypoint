@@ -173,6 +173,158 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
   else if (tc?.type === "tool" && tc.name) toolChoice = { name: tc.name };
 
   try {
+    // Streaming: Anthropic uses **named** SSE events in a fixed order
+    // (message_start → content_block_* → message_delta → message_stop).
+    if (body.stream) {
+      const encoder = new TextEncoder();
+      const id = `msg_${Date.now()}`;
+      const model = body.model;
+
+      const sse = (event: string, data: unknown) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          const baseMessage = {
+            id,
+            type: "message",
+            role: "assistant",
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            stop_details: null,
+            container: null,
+            usage: { input_tokens: 0, output_tokens: 0 },
+          };
+
+          let blockIndex = 0;
+          let textOpen = false;
+          let closed = false;
+          let pendingUsage: { inputTokens: number; outputTokens: number } | undefined;
+          const toolBlocks = new Map<number, number>(); // tool index -> block index
+
+          try {
+            controller.enqueue(
+              sse("message_start", { type: "message_start", message: baseMessage }),
+            );
+
+            for await (const event of providerService.chatStream(userId, {
+              model,
+              messages,
+              maxTokens: body.max_tokens,
+              temperature: typeof body.temperature === "number" ? body.temperature : undefined,
+              topP: typeof body.top_p === "number" ? body.top_p : undefined,
+              stop: Array.isArray(body.stop_sequences) ? body.stop_sequences : undefined,
+              ...(tools?.length ? { tools } : {}),
+              ...(toolChoice ? { toolChoice } : {}),
+            })) {
+              if (event.type === "text") {
+                if (!textOpen) {
+                  textOpen = true;
+                  controller.enqueue(
+                    sse("content_block_start", {
+                      type: "content_block_start",
+                      index: blockIndex,
+                      content_block: { type: "text", text: "", citations: null },
+                    }),
+                  );
+                }
+                controller.enqueue(
+                  sse("content_block_delta", {
+                    type: "content_block_delta",
+                    index: blockIndex,
+                    delta: { type: "text_delta", text: event.delta },
+                  }),
+                );
+              } else if (event.type === "tool_call") {
+                if (!toolBlocks.has(event.index)) {
+                  if (textOpen) {
+                    controller.enqueue(
+                      sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
+                    );
+                    textOpen = false;
+                    blockIndex++;
+                  }
+                  toolBlocks.set(event.index, blockIndex);
+                  controller.enqueue(
+                    sse("content_block_start", {
+                      type: "content_block_start",
+                      index: blockIndex,
+                      content_block: {
+                        type: "tool_use",
+                        id: event.id ?? `toolu_${event.index}`,
+                        name: event.name ?? "",
+                        input: {},
+                        caller: { type: "direct" },
+                      },
+                    }),
+                  );
+                  blockIndex++;
+                }
+                if (event.argumentsDelta) {
+                  controller.enqueue(
+                    sse("content_block_delta", {
+                      type: "content_block_delta",
+                      index: toolBlocks.get(event.index)!,
+                      delta: { type: "input_json_delta", partial_json: event.argumentsDelta },
+                    }),
+                  );
+                }
+              } else if (event.type === "usage") {
+                // Anthropic reports usage on the terminal message_delta, so it is
+                // carried forward and emitted once with the stop reason below —
+                // emitting it here as well would duplicate the terminator.
+                pendingUsage = event.usage;
+              } else if (event.type === "done") {
+                // Guard: the service may yield more than one terminal event.
+                if (closed) continue;
+                closed = true;
+                if (textOpen) {
+                  controller.enqueue(
+                    sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
+                  );
+                }
+                for (const idx of toolBlocks.values()) {
+                  controller.enqueue(
+                    sse("content_block_stop", { type: "content_block_stop", index: idx }),
+                  );
+                }
+                controller.enqueue(
+                  sse("message_delta", {
+                    type: "message_delta",
+                    delta: {
+                      stop_reason: event.finishReason === "tool_calls" ? "tool_use" : "end_turn",
+                      stop_sequence: null,
+                    },
+                    usage: { output_tokens: event.usage?.outputTokens ?? pendingUsage?.outputTokens ?? 0 },
+                  }),
+                );
+                controller.enqueue(sse("message_stop", { type: "message_stop" }));
+              }
+            }
+          } catch (err: any) {
+            controller.enqueue(
+              sse("error", {
+                type: "error",
+                error: { type: "api_error", message: err?.message ?? "stream failed" },
+              }),
+            );
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        },
+      });
+    }
+
     const response = await providerService.chat(userId, {
       model: body.model,
       messages,

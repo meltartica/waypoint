@@ -8,6 +8,7 @@ import type {
   TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
+import { fromOpenAIStreamChunk } from "../openai-compat.js";
 
 export class GitHubCodexAdapter implements ProviderAdapter {
   name = "github_codex" as const;
@@ -61,14 +62,8 @@ export class GitHubCodexAdapter implements ProviderAdapter {
     });
 
     for await (const chunk of stream) {
-      const delta = chunk.choices[0]?.delta?.content ?? "";
-      if (delta) {
-        yield {
-          id: chunk.id,
-          delta,
-          finishReason: chunk.choices[0]?.finish_reason ?? undefined,
-        };
-      }
+      const events = fromOpenAIStreamChunk(chunk);
+      if (events.length) yield { id: (chunk as any).id, events };
     }
   }
 

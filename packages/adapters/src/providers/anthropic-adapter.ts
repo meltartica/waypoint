@@ -72,23 +72,87 @@ export class AnthropicAdapter implements ProviderAdapter {
     const systemMsg = request.messages.find((m) => m.role === "system");
     const conversationMsgs = request.messages.filter((m) => m.role !== "system");
 
+    const tools = toAnthropicTools(request);
+    const toolChoice = toAnthropicToolChoice(request.toolChoice);
+
     const stream = client.messages.stream({
       model: request.model,
       max_tokens: request.maxTokens ?? 4096,
       system: systemMsg?.content,
-      messages: conversationMsgs.map((m) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      })),
+      messages: toAnthropicMessages(conversationMsgs) as any,
       temperature: request.temperature,
+      ...(tools ? { tools } : {}),
+      ...(toolChoice ? { tool_choice: toolChoice as any } : {}),
     });
 
+    // Anthropic streams structured events; text arrives as `text_delta`, tool
+    // arguments as `input_json_delta` fragments, and usage on `message_delta`.
+    let toolIndex = -1;
+    const toolIndexes = new Map<number, number>();
+
     for await (const event of stream) {
-      if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+      if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+        toolIndex++;
+        toolIndexes.set(event.index, toolIndex);
         yield {
           id: "",
-          delta: event.delta.text,
+          events: [
+            {
+              type: "tool_call",
+              index: toolIndex,
+              id: event.content_block.id,
+              name: event.content_block.name,
+            },
+          ],
         };
+        continue;
+      }
+
+      if (event.type === "content_block_delta") {
+        if (event.delta.type === "text_delta") {
+          yield { id: "", events: [{ type: "text", delta: event.delta.text }] };
+        } else if (event.delta.type === "input_json_delta") {
+          yield {
+            id: "",
+            events: [
+              {
+                type: "tool_call",
+                index: toolIndexes.get(event.index) ?? 0,
+                // A partial JSON fragment; the consumer concatenates.
+                argumentsDelta: event.delta.partial_json,
+              },
+            ],
+          };
+        }
+        continue;
+      }
+
+      if (event.type === "message_delta") {
+        const usage = (event as any).usage;
+        if (usage) {
+          yield {
+            id: "",
+            events: [
+              {
+                type: "usage",
+                usage: {
+                  inputTokens: usage.input_tokens ?? 0,
+                  outputTokens: usage.output_tokens ?? 0,
+                  totalTokens: (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0),
+                  cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+                  cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+                },
+              },
+            ],
+          };
+        }
+        const stop = (event as any).delta?.stop_reason;
+        if (stop) {
+          yield {
+            id: "",
+            events: [{ type: "done", finishReason: fromAnthropicStopReason(stop), model: "", id: "" }],
+          };
+        }
       }
     }
   }

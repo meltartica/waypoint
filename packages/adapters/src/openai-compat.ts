@@ -1,4 +1,4 @@
-import type { ChatRequest, Message, ToolCall, ToolChoice } from "@waypoint/types";
+import type { ChatRequest, Message, StreamEvent, ToolCall, ToolChoice } from "@waypoint/types";
 
 /**
  * Shared mapping for providers that speak the OpenAI Chat Completions wire
@@ -93,3 +93,63 @@ export function fromOpenAIFinishReason(raw: unknown): ChatResponseFinish {
 }
 
 type ChatResponseFinish = "stop" | "length" | "error" | "content_filter" | "tool_calls";
+
+/**
+ * Map one OpenAI-format stream chunk onto normalized events.
+ *
+ * Text arrives as `delta.content`. Tool calls arrive as `delta.tool_calls[]`
+ * whose `function.arguments` is a **partial JSON fragment** split across chunks
+ * (often the `name` and `id` arrive on the first fragment only), so each is
+ * surfaced with its `index` for the consumer to concatenate.
+ *
+ * Note the `stream_options: {include_usage:true}` prerequisite: without it OpenAI
+ * sends no usage in the stream at all.
+ */
+export function fromOpenAIStreamChunk(chunk: any): StreamEvent[] {
+  const events: StreamEvent[] = [];
+  const choice = chunk?.choices?.[0];
+  const delta = choice?.delta;
+
+  if (typeof delta?.content === "string" && delta.content.length > 0) {
+    events.push({ type: "text", delta: delta.content });
+  }
+
+  if (Array.isArray(delta?.tool_calls)) {
+    for (const call of delta.tool_calls) {
+      events.push({
+        type: "tool_call",
+        index: typeof call?.index === "number" ? call.index : 0,
+        ...(call?.id ? { id: String(call.id) } : {}),
+        ...(call?.function?.name ? { name: String(call.function.name) } : {}),
+        ...(typeof call?.function?.arguments === "string"
+          ? { argumentsDelta: call.function.arguments }
+          : {}),
+      });
+    }
+  }
+
+  // Usage arrives on a final chunk that carries no choices.
+  if (chunk?.usage) {
+    events.push({
+      type: "usage",
+      usage: {
+        inputTokens: chunk.usage.prompt_tokens ?? 0,
+        outputTokens: chunk.usage.completion_tokens ?? 0,
+        totalTokens: chunk.usage.total_tokens ?? 0,
+        cacheReadTokens: chunk.usage.prompt_tokens_details?.cached_tokens ?? 0,
+        cacheWriteTokens: 0,
+      },
+    });
+  }
+
+  if (choice?.finish_reason) {
+    events.push({
+      type: "done",
+      finishReason: fromOpenAIFinishReason(choice.finish_reason),
+      model: chunk?.model ?? "",
+      id: chunk?.id ?? "",
+    });
+  }
+
+  return events;
+}
