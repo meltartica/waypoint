@@ -18,6 +18,15 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+/** Models emit invalid JSON often enough that a failed parse must not throw. */
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
 /** Ollama reports a synthetic size/digest; derive stable values from the id. */
 function pseudoSize(id: string): number {
   let h = 0;
@@ -104,20 +113,47 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
   const userId = c.get("userId") as string;
   const wantsStream = body.stream !== false; // Ollama defaults to streaming
 
+  // Ollama tools are already `{type:"function", function:{name, description, parameters}}`.
+  const tools = Array.isArray(body.tools)
+    ? body.tools
+        .filter((t: any) => t?.function?.name)
+        .map((t: any) => ({
+          name: t.function.name as string,
+          description: t.function.description as string | undefined,
+          parameters: t.function.parameters as Record<string, unknown> | undefined,
+        }))
+    : undefined;
+
   try {
     const response = await providerService.chat(userId, {
       model: body.model,
       messages,
       ...optionsToParams(body.options),
       stream: false,
+      ...(tools?.length ? { tools } : {}),
     });
 
     const payload = {
       model: body.model,
       created_at: nowIso(),
-      message: { role: "assistant", content: response.content },
+      message: {
+        role: "assistant",
+        content: response.content,
+        // Ollama's tool_calls carry only `function`; there is no `id`.
+        ...(response.toolCalls?.length
+          ? {
+              tool_calls: response.toolCalls.map((call) => ({
+                function: { name: call.name, arguments: safeParse(call.arguments) },
+              })),
+            }
+          : {}),
+      },
       done: true,
-      done_reason: response.finishReason === "length" ? "length" : "stop",
+      done_reason: response.toolCalls?.length
+        ? "stop"
+        : response.finishReason === "length"
+          ? "length"
+          : "stop",
       total_duration: Math.round(response.latencyMs * 1_000_000),
       prompt_eval_count: response.usage.inputTokens,
       eval_count: response.usage.outputTokens,

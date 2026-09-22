@@ -27,12 +27,52 @@ function toMessages(systemInstruction: unknown, contents: unknown): Message[] {
       // Gemini uses "model" for the assistant turn.
       const role = entry?.role === "model" ? "assistant" : "user";
       const parts = Array.isArray(entry?.parts) ? entry.parts : [];
+
+      // A functionResponse part is a tool result, not user text.
+      const responses = parts.filter((p: any) => p?.functionResponse);
+      if (responses.length) {
+        for (const r of responses) {
+          messages.push({
+            role: "tool",
+            content:
+              typeof r.functionResponse?.response === "string"
+                ? r.functionResponse.response
+                : JSON.stringify(r.functionResponse?.response ?? {}),
+            toolCallId: r.functionResponse?.name ?? "",
+          });
+        }
+        continue;
+      }
+
       const text = parts.map((p: any) => p?.text ?? "").filter(Boolean).join("\n");
-      if (text) messages.push({ role, content: text });
+      const calls = parts.filter((p: any) => p?.functionCall);
+
+      if (calls.length) {
+        messages.push({
+          role,
+          content: text,
+          toolCalls: calls.map((p: any, i: number) => ({
+            id: `${p.functionCall?.name ?? "call"}_${i}`,
+            name: p.functionCall?.name ?? "",
+            arguments: JSON.stringify(p.functionCall?.args ?? {}),
+          })),
+        });
+      } else if (text) {
+        messages.push({ role, content: text });
+      }
     }
   }
 
   return messages;
+}
+
+/** Models emit invalid JSON often enough that a failed parse must not throw. */
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
 }
 
 function finishReason(reason: string): string {
@@ -68,6 +108,18 @@ async function generate(c: any) {
   const cfg = body?.generationConfig ?? {};
   const userId = c.get("userId") as string;
 
+  // Gemini tool shape: tools[].functionDeclarations[]. {name, description, parameters}
+  const tools = Array.isArray(body?.tools)
+    ? body.tools
+        .flatMap((t: any) => (Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []))
+        .filter((d: any) => d?.name)
+        .map((d: any) => ({
+          name: d.name as string,
+          description: d.description as string | undefined,
+          parameters: d.parameters as Record<string, unknown> | undefined,
+        }))
+    : undefined;
+
   const response = await providerService.chat(userId, {
     model,
     messages,
@@ -76,12 +128,27 @@ async function generate(c: any) {
     topP: typeof cfg.topP === "number" ? cfg.topP : undefined,
     stop: Array.isArray(cfg.stopSequences) ? cfg.stopSequences : undefined,
     stream: false,
+    ...(tools?.length ? { tools } : {}),
   });
+
+  // A function call is a `functionCall` part; Gemini has no distinct finish
+  // reason for it, so the candidate still reports STOP.
+  const parts: unknown[] = [];
+  if (response.content) parts.push({ text: response.content });
+  for (const call of response.toolCalls ?? []) {
+    parts.push({
+      functionCall: {
+        name: call.name,
+        args: safeParse(call.arguments),
+      },
+    });
+  }
+  if (parts.length === 0) parts.push({ text: "" });
 
   return {
     candidates: [
       {
-        content: { role: "model", parts: [{ text: response.content }] },
+        content: { role: "model", parts },
         finishReason: finishReason(response.finishReason),
         index: 0,
       },

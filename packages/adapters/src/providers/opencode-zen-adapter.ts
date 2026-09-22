@@ -8,6 +8,13 @@ import type {
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
 import { opencodeHeaders, opencodeSessionId } from "../opencode-session.js";
+import {
+  fromOpenAIFinishReason,
+  fromOpenAIToolCalls,
+  toOpenAIMessages,
+  toOpenAIToolChoice,
+  toOpenAITools,
+} from "../openai-compat.js";
 
 export class OpenCodeZenAdapter implements ProviderAdapter {
   name = "opencode_zen" as const;
@@ -22,12 +29,17 @@ export class OpenCodeZenAdapter implements ProviderAdapter {
     });
     const start = Date.now();
 
+    const tools = toOpenAITools(request);
+    const toolChoice = toOpenAIToolChoice(request.toolChoice);
+
     const response = await client.chat.completions.create({
       model: request.model,
-      messages: request.messages.map((m) => ({ role: m.role as any, content: m.content })),
+      messages: toOpenAIMessages(request.messages) as any,
       max_tokens: request.maxTokens,
       temperature: request.temperature,
       stream: false,
+      ...(tools ? { tools } : {}),
+      ...(toolChoice ? { tool_choice: toolChoice as any } : {}),
     });
 
     const choice = response.choices[0];
@@ -37,14 +49,17 @@ export class OpenCodeZenAdapter implements ProviderAdapter {
       totalTokens: response.usage?.total_tokens ?? 0,
     };
 
+    const toolCalls = fromOpenAIToolCalls((choice.message as any)?.tool_calls);
+
     return {
       id: response.id,
       provider: "opencode_zen",
       model: response.model,
       content: choice.message.content ?? "",
-      finishReason: (choice.finish_reason as any) ?? "stop",
+      finishReason: fromOpenAIFinishReason(choice.finish_reason),
       usage,
       latencyMs: Date.now() - start,
+      ...(toolCalls ? { toolCalls } : {}),
     };
   }
 

@@ -21,9 +21,15 @@ const counter = new TokenCounter();
 interface AnthropicBlock {
   type: string;
   text?: string;
+  id?: string;
+  name?: string;
+  input?: unknown;
+  tool_use_id?: string;
+  content?: unknown;
+  is_error?: boolean;
 }
 
-/** Flatten Anthropic content (string | block[]) to plain text. */
+/** Flatten Anthropic content, preserving tool blocks for the adapter layer. */
 function flattenContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -32,7 +38,13 @@ function flattenContent(content: unknown): string {
         const b = block as AnthropicBlock;
         if (typeof b === "string") return b;
         if (b?.type === "text" && typeof b.text === "string") return b.text;
-        // tool_use / tool_result / image: tolerated but not yet modelled.
+        if (b?.type === "tool_result") {
+          return typeof b.content === "string"
+            ? b.content
+            : Array.isArray(b.content)
+              ? b.content.map((c: any) => c?.text ?? "").join("\n")
+              : "";
+        }
         return "";
       })
       .filter(Boolean)
@@ -41,6 +53,13 @@ function flattenContent(content: unknown): string {
   return "";
 }
 
+/**
+ * Convert Anthropic messages into the normalized form.
+ *
+ * Two structural differences matter: assistant turns carry `tool_use` blocks
+ * (which become `toolCalls`), and tool results arrive as `tool_result` blocks
+ * inside a **user** message (which becomes `role:"tool"` + `toolCallId`).
+ */
 function toMessages(system: unknown, raw: unknown): Message[] {
   const messages: Message[] = [];
 
@@ -53,16 +72,61 @@ function toMessages(system: unknown, raw: unknown): Message[] {
 
   if (Array.isArray(raw)) {
     for (const m of raw as { role?: string; content?: unknown }[]) {
+      const blocks = Array.isArray(m?.content) ? (m.content as AnthropicBlock[]) : null;
+
+      // tool_result blocks become discrete tool messages.
+      if (blocks) {
+        const results = blocks.filter((b) => b?.type === "tool_result");
+        if (results.length) {
+          for (const r of results) {
+            messages.push({
+              role: "tool",
+              content:
+                typeof r.content === "string"
+                  ? r.content
+                  : Array.isArray(r.content)
+                    ? (r.content as any[]).map((c) => c?.text ?? "").join("\n")
+                    : "",
+              toolCallId: r.tool_use_id ?? "",
+            });
+          }
+          continue;
+        }
+      }
+
       const role = m?.role === "assistant" ? "assistant" : "user";
       const content = flattenContent(m?.content);
-      if (content) messages.push({ role, content });
+      const toolUses = blocks?.filter((b) => b?.type === "tool_use") ?? [];
+
+      if (toolUses.length) {
+        messages.push({
+          role,
+          content,
+          toolCalls: toolUses.map((b, i) => ({
+            id: b.id ?? `call_${i}`,
+            name: b.name ?? "",
+            arguments: JSON.stringify(b.input ?? {}),
+          })),
+        });
+      } else if (content) {
+        messages.push({ role, content });
+      }
     }
   }
 
   return messages;
 }
 
-/** Anthropic's StopReason union. */
+/** Models emit invalid JSON often enough that a failed parse must not throw. */
+function safeParse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+/** Anthropic's StopReason union, excluding "tool_use" (decided by tool presence). */
 function stopReason(finishReason: string): string {
   switch (finishReason) {
     case "length":
@@ -88,6 +152,26 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
 
   const userId = c.get("userId") as string;
 
+  // Anthropic tool definitions map directly onto the normalized definition —
+  // `input_schema` is the JSON Schema that OpenAI calls `parameters`.
+  const tools = Array.isArray(body.tools)
+    ? body.tools
+        .filter((t: any) => t?.name)
+        .map((t: any) => ({
+          name: t.name as string,
+          description: t.description as string | undefined,
+          parameters: t.input_schema as Record<string, unknown> | undefined,
+        }))
+    : undefined;
+
+  // Anthropic tool_choice: auto | any | tool | none.
+  let toolChoice: "auto" | "none" | "required" | { name: string } | undefined;
+  const tc = body.tool_choice;
+  if (tc?.type === "auto") toolChoice = "auto";
+  else if (tc?.type === "none") toolChoice = "none";
+  else if (tc?.type === "any") toolChoice = "required";
+  else if (tc?.type === "tool" && tc.name) toolChoice = { name: tc.name };
+
   try {
     const response = await providerService.chat(userId, {
       model: body.model,
@@ -97,7 +181,28 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
       topP: typeof body.top_p === "number" ? body.top_p : undefined,
       stop: Array.isArray(body.stop_sequences) ? body.stop_sequences : undefined,
       stream: false,
+      ...(tools?.length ? { tools } : {}),
+      ...(toolChoice ? { toolChoice } : {}),
     });
+
+    // An assistant turn may contain text, tool calls, or both.
+    const content: unknown[] = [];
+    if (response.content) {
+      content.push({ type: "text", text: response.content, citations: null });
+    }
+    for (const call of response.toolCalls ?? []) {
+      content.push({
+        type: "tool_use",
+        id: call.id,
+        name: call.name,
+        // Anthropic expects a structured object, not a JSON string.
+        input: safeParse(call.arguments),
+        caller: { type: "direct" },
+      });
+    }
+    if (content.length === 0) {
+      content.push({ type: "text", text: "", citations: null });
+    }
 
     // Full `Message` (10 fields) — see the SDK's Message interface.
     return c.json({
@@ -105,21 +210,11 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
       type: "message",
       role: "assistant",
       model: response.model,
-      content: [
-        {
-          type: "text",
-          text: response.content,
-          // Declared on TextBlock, so it must be present.
-          citations: null,
-        },
-      ],
-      stop_reason: stopReason(response.finishReason),
+      content,
+      stop_reason: response.toolCalls?.length ? "tool_use" : stopReason(response.finishReason),
       stop_sequence: null,
-      // Declared on Message; null when no refusal detail is available.
       stop_details: null,
-      // Declared on Message; the code-execution container, unused here.
       container: null,
-      // Full `Usage` (9 fields).
       usage: {
         input_tokens: response.usage.inputTokens,
         output_tokens: response.usage.outputTokens,

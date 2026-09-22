@@ -8,6 +8,13 @@ import type {
   TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
+import {
+  fromAnthropicStopReason,
+  fromAnthropicToolCalls,
+  toAnthropicMessages,
+  toAnthropicToolChoice,
+  toAnthropicTools,
+} from "../anthropic-compat.js";
 
 export class AnthropicAdapter implements ProviderAdapter {
   name = "anthropic" as const;
@@ -21,18 +28,22 @@ export class AnthropicAdapter implements ProviderAdapter {
     const systemMsg = request.messages.find((m) => m.role === "system");
     const conversationMsgs = request.messages.filter((m) => m.role !== "system");
 
+    const tools = toAnthropicTools(request);
+    const toolChoice = toAnthropicToolChoice(request.toolChoice);
+
     const response = await client.messages.create({
       model: request.model,
       max_tokens: request.maxTokens ?? 4096,
       system: systemMsg?.content,
-      messages: conversationMsgs.map((m) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      })),
+      messages: toAnthropicMessages(conversationMsgs) as any,
       temperature: request.temperature,
+      ...(tools ? { tools } : {}),
+      ...(toolChoice ? { tool_choice: toolChoice as any } : {}),
     });
 
-    const textBlock = response.content.find((b) => b.type === "text");
+    const textBlock = response.content.find((b) => b.type === "text") as
+      | { type: "text"; text: string }
+      | undefined;
     const usage: TokenUsage = {
       inputTokens: response.usage.input_tokens,
       outputTokens: response.usage.output_tokens,
@@ -42,14 +53,17 @@ export class AnthropicAdapter implements ProviderAdapter {
       cacheWriteTokens: response.usage.cache_creation_input_tokens ?? 0,
     };
 
+    const toolCalls = fromAnthropicToolCalls(response.content);
+
     return {
       id: response.id,
       provider: "anthropic",
       model: response.model,
       content: textBlock?.text ?? "",
-      finishReason: response.stop_reason === "end_turn" ? "stop" : "length",
+      finishReason: fromAnthropicStopReason(response.stop_reason),
       usage,
       latencyMs: Date.now() - start,
+      ...(toolCalls ? { toolCalls } : {}),
     };
   }
 

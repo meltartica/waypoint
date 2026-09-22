@@ -27,7 +27,32 @@ function toMessages(instructions: unknown, input: unknown): Message[] {
 
   if (Array.isArray(input)) {
     for (const item of input as any[]) {
-      // Tolerate non-message items rather than failing the whole request.
+      // A tool result comes back as its own input item type.
+      if (item?.type === "function_call_output") {
+        messages.push({
+          role: "tool",
+          content: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? ""),
+          toolCallId: item.call_id ?? "",
+        });
+        continue;
+      }
+
+      // An assistant turn that called tools is replayed as function_call items.
+      if (item?.type === "function_call") {
+        messages.push({
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: item.call_id ?? item.id ?? "call_0",
+              name: item.name ?? "",
+              arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+            },
+          ],
+        });
+        continue;
+      }
+
       if (!item || (item.type && item.type !== "message")) continue;
 
       const role = item.role === "assistant" ? "assistant" : item.role === "system" ? "system" : "user";
@@ -73,7 +98,30 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
 
   const userId = c.get("userId") as string;
 
+  // FunctionTool: `{type:"function", name, parameters, strict}`.
+  const tools = Array.isArray(body.tools)
+    ? body.tools
+        .filter((t: any) => t?.type === "function" && t?.name)
+        .map((t: any) => ({
+          name: t.name as string,
+          description: t.description as string | undefined,
+          parameters: t.parameters as Record<string, unknown> | undefined,
+        }))
+    : undefined;
+
   try {
+    // `tool_choice:"required"` is a Responses-API concept that OpenAI-compatible
+    // chat endpoints (opencode-go, deepseek, …) reject outright with a 400, which
+    // surfaces as "all providers exhausted". Downgrade it to "auto" so a request
+    // that merely insists on tools still succeeds rather than failing upstream.
+    const requestedChoice = body.tool_choice;
+    const toolChoice =
+      requestedChoice === "required"
+        ? "auto"
+        : requestedChoice === "auto" || requestedChoice === "none"
+          ? requestedChoice
+          : undefined;
+
     const response = await providerService.chat(userId, {
       model: body.model,
       messages,
@@ -81,6 +129,8 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
       temperature: typeof body.temperature === "number" ? body.temperature : undefined,
       topP: typeof body.top_p === "number" ? body.top_p : undefined,
       stream: false,
+      ...(tools?.length ? { tools } : {}),
+      ...(toolChoice ? { toolChoice } : {}),
     });
 
     const created = Math.floor(Date.now() / 1000);
@@ -97,13 +147,26 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
       status: "completed",
       model: response.model,
       output: [
-        {
-          type: "message",
-          id: messageId,
-          status: "completed",
-          role: "assistant",
-          content: [{ type: "output_text", text: response.content, annotations: [] }],
-        },
+        // A tool call is a `function_call` output item alongside any message.
+        ...(response.toolCalls ?? []).map((call) => ({
+          type: "function_call" as const,
+          call_id: call.id,
+          name: call.name,
+          arguments: call.arguments,
+          id: `fc_${call.id}`,
+          status: "completed" as const,
+        })),
+        ...(response.content
+          ? [
+              {
+                type: "message" as const,
+                id: messageId,
+                status: "completed" as const,
+                role: "assistant" as const,
+                content: [{ type: "output_text" as const, text: response.content, annotations: [] }],
+              },
+            ]
+          : []),
       ],
       // Convenience field the SDKs also expose.
       output_text: response.content,
