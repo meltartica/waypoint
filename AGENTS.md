@@ -63,12 +63,17 @@ bun run db:seed                       # run prisma/seed.ts
 
 ## Architecture Notes
 
-- API entry: `apps/api/src/index.ts` — Hono app mounting 7 route groups (`/auth`, `/providers`, `/accounts`, `/v1`, `/tokens`, `/settings`).
+- API entry: `apps/api/src/index.ts` — Hono app mounting 8 route groups (`/auth`, `/providers`, `/accounts`, `/v1`, `/tokens`, `/settings`, `/prices`).
 - Adapter pattern: each provider implements `ProviderAdapter` interface from `@waypoint/types`. Adapters live in `packages/adapters/src/providers/`.
 - Usage analytics: `apps/api/src/services/analytics.ts` aggregates over the `requests` table, which is the **single source of truth** for gateway usage — every routed call writes there. `TokenLog`/`token_logs` was retired; it was read by `/tokens/usage` but never written by anything.
   - `GET /tokens/analytics?range=hours|days|months|total` returns `{ totals, series, byModel, byUser? }`. Time series use SQL `date_trunc` because Prisma `groupBy` cannot bucket time. `range=total` collapses to one bucket.
   - `totals.tokens` is `input + output` only. Provider cache tokens (`cacheReadTokens`/`cacheWriteTokens`, mapped in the anthropic/openai/deepseek adapters) are reported per model and user and are deliberately **not** added in, because OpenAI's `prompt_tokens` already includes cached tokens while Anthropic's `input_tokens` excludes cache reads.
   - `include=users` returns the cross-user breakdown and is **admin-only**: non-admins get 403 for an explicit request, and `byUser` is omitted entirely otherwise. `User.role` is looked up per request by `middleware/auth.ts` (not a JWT claim, so a demoted admin loses access immediately); the first registered account is created as `admin`.
+- Model pricing: `apps/api/src/services/pricing.ts` owns token→USD. `ModelPrice` holds a models.dev snapshot keyed `(provider, model)`, all values **USD per 1,000,000 tokens**.
+  - Sync with `bun run prices:sync`, or admin-only `POST /prices/sync`; `GET /prices` reports coverage. `PROVIDER_MAP` maps Waypoint providers to models.dev ids (`opencode_zen`→`opencode`, `opencode_go`→`opencode-go`, `xiaomi_mimo`→`xiaomi`, `github_copilot`→`github-copilot`; `deepseek_web`/`github_codex` are absent, so they are always unpriced). Model lookup tries the exact id, then the bare id after the last `/`.
+  - **Cache tokens are never double-charged.** `CACHE_INSIDE_INPUT` lists providers whose reported input already contains cached tokens (OpenAI family), so their billed input is `input − cacheRead`; Anthropic-style providers report cache separately and bill the full input.
+  - **No estimated prices.** A model absent from the catalog is stored at `cost = 0` with `requests.unpriced = true`, and the dashboard surfaces the count. The old hardcoded per-provider table and its `$1/$3` fallback are gone — they overcharged e.g. opencode_go requests by ~5×.
+  - Only the base rate is stored: models.dev's context-dependent `tiers`/`context_over_200k` prices are not modelled, so long-context calls bill at the base rate. Historical rows are never repriced.
 - Dashboard: `apps/web/src/pages/Dashboard.tsx` is the single usage surface (cards, range-scoped Cost/Token graphs, sortable per-model and per-user tables, request log). It replaced the former `pages/TokenUsage.tsx`. Breakdown tables hand-roll sorting rather than use `@tanstack/react-table` v9's header-sort surface.
 - CLI entry: `apps/cli/src/index.ts` — 5 commands: login, providers, accounts, chat, status.
 - Prisma client singleton: `apps/api/src/services/prisma.ts` — global cached, logs queries in dev, uses `@prisma/adapter-pg`.
