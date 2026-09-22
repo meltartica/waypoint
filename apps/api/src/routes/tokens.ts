@@ -1,53 +1,50 @@
 import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.js";
-import { prisma } from "../services/prisma.js";
+import { getAnalytics, getRequestsPage, isRange, type Range } from "../services/analytics.js";
 
 export const tokenRoutes = new Hono();
 
 tokenRoutes.use("*", authMiddleware);
 
-// Get token usage summary
-tokenRoutes.get("/usage", async (c) => {
+function parseRange(raw: string | undefined): Range {
+  return isRange(raw) ? raw : "days";
+}
+
+// GET /tokens/analytics?range=hours|days|months|total[&include=users]
+// Powers the dashboard cards, graphs and breakdown tables from one payload.
+tokenRoutes.get("/analytics", async (c) => {
   const userId = c.get("userId") as string;
-  const days = Number(c.req.query("days")) || 30;
+  const role = c.get("role") as string | undefined;
+  const range = parseRange(c.req.query("range"));
+  const wantsUsers = c.req.query("include") === "users";
+  const isAdmin = role === "admin";
 
-  const since = new Date();
-  since.setDate(since.getDate() - days);
+  // The per-user breakdown is cross-user data: absence for non-admins, and an
+  // explicit request for it is refused rather than silently ignored.
+  if (wantsUsers && !isAdmin) {
+    return c.json(
+      { success: false, error: { code: "FORBIDDEN", message: "Admin role required" } },
+      403,
+    );
+  }
 
-  const logs = await prisma.tokenLog.findMany({
-    where: { userId, timestamp: { gte: since } },
-    orderBy: { timestamp: "desc" },
+  const data = await getAnalytics({
+    userId,
+    range,
+    includeUsers: wantsUsers && isAdmin,
   });
 
-  const totals = logs.reduce(
-    (acc, log) => ({
-      inputTokens: acc.inputTokens + log.inputTokens,
-      outputTokens: acc.outputTokens + log.outputTokens,
-      cost: acc.cost + log.cost,
-    }),
-    { inputTokens: 0, outputTokens: 0, cost: 0 },
-  );
-
-  return c.json({
-    success: true,
-    data: {
-      period: `${days} days`,
-      totals,
-      logs: logs.slice(0, 100), // Latest 100 entries
-    },
-  });
+  return c.json({ success: true, data });
 });
 
-// Get recent requests
+// GET /tokens/requests?range=hours|days|months|total&page=1&pageSize=20
 tokenRoutes.get("/requests", async (c) => {
   const userId = c.get("userId") as string;
-  const limit = Math.min(Number(c.req.query("limit")) || 50, 200);
+  const range = parseRange(c.req.query("range"));
+  const page = Math.max(1, Number(c.req.query("page")) || 1);
+  const pageSize = Math.min(Math.max(1, Number(c.req.query("pageSize")) || 20), 200);
 
-  const requests = await prisma.request.findMany({
-    where: { userId },
-    orderBy: { timestamp: "desc" },
-    take: limit,
-  });
+  const data = await getRequestsPage({ userId, range, page, pageSize });
 
-  return c.json({ success: true, data: requests });
+  return c.json({ success: true, data });
 });
