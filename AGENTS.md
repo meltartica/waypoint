@@ -65,6 +65,11 @@ bun run db:seed                       # run prisma/seed.ts
 
 - API entry: `apps/api/src/index.ts` — Hono app mounting 7 route groups (`/auth`, `/providers`, `/accounts`, `/v1`, `/tokens`, `/settings`).
 - Adapter pattern: each provider implements `ProviderAdapter` interface from `@waypoint/types`. Adapters live in `packages/adapters/src/providers/`.
+- Usage analytics: `apps/api/src/services/analytics.ts` aggregates over the `requests` table, which is the **single source of truth** for gateway usage — every routed call writes there. `TokenLog`/`token_logs` was retired; it was read by `/tokens/usage` but never written by anything.
+  - `GET /tokens/analytics?range=hours|days|months|total` returns `{ totals, series, byModel, byUser? }`. Time series use SQL `date_trunc` because Prisma `groupBy` cannot bucket time. `range=total` collapses to one bucket.
+  - `totals.tokens` is `input + output` only. Provider cache tokens (`cacheReadTokens`/`cacheWriteTokens`, mapped in the anthropic/openai/deepseek adapters) are reported per model and user and are deliberately **not** added in, because OpenAI's `prompt_tokens` already includes cached tokens while Anthropic's `input_tokens` excludes cache reads.
+  - `include=users` returns the cross-user breakdown and is **admin-only**: non-admins get 403 for an explicit request, and `byUser` is omitted entirely otherwise. `User.role` is looked up per request by `middleware/auth.ts` (not a JWT claim, so a demoted admin loses access immediately); the first registered account is created as `admin`.
+- Dashboard: `apps/web/src/pages/Dashboard.tsx` is the single usage surface (cards, range-scoped Cost/Token graphs, sortable per-model and per-user tables, request log). It replaced the former `pages/TokenUsage.tsx`. Breakdown tables hand-roll sorting rather than use `@tanstack/react-table` v9's header-sort surface.
 - CLI entry: `apps/cli/src/index.ts` — 5 commands: login, providers, accounts, chat, status.
 - Prisma client singleton: `apps/api/src/services/prisma.ts` — global cached, logs queries in dev, uses `@prisma/adapter-pg`.
 - `generated/` and `src/generated/` are Prisma client output (in `.gitignore`).
