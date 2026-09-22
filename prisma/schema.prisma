@@ -90,7 +90,9 @@ model Request {
   @@map("requests")
 }
 
-/// models.dev price snapshot. All values are USD per 1,000,000 tokens.
+/// models.dev price snapshot. Cost values are USD per 1,000,000 tokens.
+/// The flattened cost columns exist for aggregation; `config` holds the whole
+/// models.dev object so no catalog field is lost.
 model ModelPrice {
   id         String   @id @default(cuid())
   provider   String
@@ -100,6 +102,7 @@ model ModelPrice {
   output     Float
   cacheRead  Float    @default(0)
   cacheWrite Float    @default(0)
+  config     Json?
   source     String   @default("models.dev")
   syncedAt   DateTime @updatedAt
 

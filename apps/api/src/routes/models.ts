@@ -58,7 +58,9 @@ modelsRoutes.get("/models", async (c) => {
       object: "model" as const,
       created,
       owned_by: entry.provider,
-      // Extensions beyond the OpenAI schema.
+      // Extensions beyond the OpenAI schema. `pricing` flattens the cost columns
+      // for convenience; `config` is the complete models.dev entry (description,
+      // family, modalities, limit, reasoning options, …).
       ...(price?.name ? { name: price.name } : {}),
       ...(price
         ? {
@@ -70,6 +72,7 @@ modelsRoutes.get("/models", async (c) => {
             },
           }
         : {}),
+      ...(price?.config ? { config: price.config } : {}),
     };
   });
 

@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
 
 /**
@@ -61,6 +62,8 @@ export interface PriceRow {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** The complete models.dev entry, when synced from the catalog. */
+  config?: Prisma.InputJsonValue | null;
 }
 
 export interface SyncReport {
@@ -73,6 +76,11 @@ export interface SyncReport {
   syncedAt: string;
 }
 
+/**
+ * models.dev model entry. Only `name` and `cost` are read for the flattened
+ * columns; the whole object is persisted to `ModelPrice.config` so no catalog
+ * field (description, family, modalities, limit, reasoning options, …) is lost.
+ */
 interface CatalogModel {
   name?: string;
   cost?: {
@@ -81,6 +89,7 @@ interface CatalogModel {
     cache_read?: number;
     cache_write?: number;
   } | null;
+  [key: string]: unknown;
 }
 
 interface CatalogProvider {
@@ -95,7 +104,11 @@ export async function syncPrices(): Promise<SyncReport> {
   const catalog = (await res.json()) as Record<string, CatalogProvider>;
 
   const coverage: SyncReport["coverage"] = [];
-  const rows: (PriceRow & { source: string })[] = [];
+  /** Rows always carry a catalog entry, so `config` is never null in the write path. */
+  const rows: (Omit<PriceRow, "config"> & {
+    config: Prisma.InputJsonValue;
+    source: string;
+  })[] = [];
   let fetchedModels = 0;
   let skippedUnpriced = 0;
 
@@ -128,7 +141,8 @@ export async function syncPrices(): Promise<SyncReport> {
         output: cost.output,
         cacheRead: cost.cache_read ?? 0,
         cacheWrite: cost.cache_write ?? 0,
-        source: "models.dev",
+        // Keep the complete catalog entry, minus nothing.
+        config: entry as unknown as Prisma.InputJsonValue,        source: "models.dev",
       });
       count++;
     }
@@ -149,6 +163,7 @@ export async function syncPrices(): Promise<SyncReport> {
             output: row.output,
             cacheRead: row.cacheRead,
             cacheWrite: row.cacheWrite,
+            config: row.config,
             source: row.source,
           },
           create: row,
