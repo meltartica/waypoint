@@ -58,17 +58,10 @@ export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
-}
-
-export interface TokenLogEntry {
-  id: string;
-  userId: string;
-  provider: ProviderName;
-  model: string;
-  inputTokens: number;
-  outputTokens: number;
-  cost: number;
-  timestamp: string;
+  /** Prompt tokens served from the provider's cache, when the provider reports it. */
+  cacheReadTokens?: number;
+  /** Prompt tokens written to the provider's cache, when the provider reports it. */
+  cacheWriteTokens?: number;
 }
 
 // ─── Account ───────────────────────────────────────────────────────
@@ -108,6 +101,7 @@ export interface ProviderConfig {
 export interface User {
   id: string;
   email: string;
+  role: string;
   createdAt: string;
 }
 
@@ -130,6 +124,8 @@ export interface RequestLog {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   cost: number;
   latencyMs: number;
   status: "success" | "failed" | "rate_limited";
