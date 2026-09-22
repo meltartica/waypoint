@@ -95,6 +95,7 @@ model ModelPrice {
   id         String   @id @default(cuid())
   provider   String
   model      String
+  name       String?
   input      Float
   output     Float
   cacheRead  Float    @default(0)

@@ -15,8 +15,11 @@ const CATALOG_URL = "https://models.dev/api.json";
  * Waypoint provider -> models.dev provider id, calibrated against the live
  * catalog (223 providers). `null` means the provider is not in the catalog, so
  * its requests are recorded as unpriced.
+ *
+ * Exported so /v1/models and usage aggregation can map a request's provider to
+ * the catalog entry holding its display name.
  */
-const PROVIDER_MAP: Record<string, string | null> = {
+export const PROVIDER_MAP: Record<string, string | null> = {
   openai: "openai",
   anthropic: "anthropic",
   google: "google",
@@ -53,6 +56,7 @@ const CACHE_INSIDE_INPUT = new Set([
 export interface PriceRow {
   provider: string;
   model: string;
+  name?: string | null;
   input: number;
   output: number;
   cacheRead: number;
@@ -70,6 +74,7 @@ export interface SyncReport {
 }
 
 interface CatalogModel {
+  name?: string;
   cost?: {
     input?: number;
     output?: number;
@@ -118,6 +123,7 @@ export async function syncPrices(): Promise<SyncReport> {
       rows.push({
         provider: modelsDev,
         model: modelId,
+        name: entry.name ?? null,
         input: cost.input,
         output: cost.output,
         cacheRead: cost.cache_read ?? 0,
@@ -138,6 +144,7 @@ export async function syncPrices(): Promise<SyncReport> {
         prisma.modelPrice.upsert({
           where: { provider_model: { provider: row.provider, model: row.model } },
           update: {
+            name: row.name,
             input: row.input,
             output: row.output,
             cacheRead: row.cacheRead,
