@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { gatewayKeyMiddleware } from "../middleware/gateway-key.js";
 import { prisma } from "../services/prisma.js";
 import { PROVIDER_MAP } from "../services/pricing.js";
 
@@ -7,21 +6,17 @@ export const modelsRoutes = new Hono();
 
 // GET /v1/models — OpenAI-compatible model listing.
 //
-// Sourced from the model lists the key owner has synced onto their active
-// accounts, so it only advertises models the gateway can actually route. Each
-// entry's `id` is the exact string to pass back to /v1/chat/completions.
-modelsRoutes.get("/models", gatewayKeyMiddleware, async (c) => {
-  const { userId, allowedModels } = c.get("gatewayKey") as {
-    userId: string;
-    allowedModels: unknown;
-  };
-
+// Public by design: it advertises the models the gateway can route, which is the
+// same set for every caller. Sourced from the model lists synced onto *all*
+// active accounts, deduped per provider. Each entry's `id` is the exact string
+// to pass back to /v1/chat/completions.
+modelsRoutes.get("/models", async (c) => {
   const accounts = await prisma.account.findMany({
-    where: { userId, active: true },
+    where: { active: true },
     select: { provider: true, models: true },
   });
 
-  // provider -> set of model ids, deduped across a provider's accounts
+  // provider -> set of model ids, deduped across every account of that provider
   const byProvider = new Map<string, Set<string>>();
   for (const account of accounts) {
     const list = Array.isArray(account.models) ? (account.models as unknown[]) : [];
@@ -32,18 +27,9 @@ modelsRoutes.get("/models", gatewayKeyMiddleware, async (c) => {
     byProvider.set(account.provider, set);
   }
 
-  // A key restricted to specific models only sees those.
-  const allow =
-    allowedModels === "all" || !Array.isArray(allowedModels)
-      ? null
-      : new Set(allowedModels as string[]);
-
   const entries: { id: string; provider: string }[] = [];
   for (const [provider, models] of byProvider) {
-    for (const id of models) {
-      if (allow && !allow.has(id)) continue;
-      entries.push({ id, provider });
-    }
+    for (const id of models) entries.push({ id, provider });
   }
 
   entries.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
