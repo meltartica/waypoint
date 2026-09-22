@@ -23,7 +23,9 @@ import {
   ComboboxList,
   useComboboxAnchor,
 } from "@/components/ui/combobox"
-import { Send, User, Zap } from "lucide-react"
+import { Send, User, Zap, Wrench, Check as CheckIcon } from "lucide-react"
+import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
+import { Spinner } from "@/components/ui/spinner"
 import {
   InputGroup,
   InputGroupAddon,
@@ -49,9 +51,14 @@ interface Message {
 let nextId = 0
 const newId = () => `msg-${++nextId}`
 
-const THINKING_STEPS = ["Thinking…", "Reasoning…", "Generating…"]
-
 const PREVIEW_LENGTH = 180
+
+/** A live event shown while the response streams, rendered as a Marker. */
+interface LiveEvent {
+  kind: "status" | "tool" | "complete"
+  text: string
+  toolName?: string
+}
 
 function MessageBubbleContent({ msg }: { msg: Message }) {
   const [open, setOpen] = useState(false)
@@ -83,16 +90,39 @@ function MessageBubbleContent({ msg }: { msg: Message }) {
   )
 }
 
-function ThinkingStatus() {
-  const [step, setStep] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => setStep((s) => (s + 1) % THINKING_STEPS.length), 1600)
-    return () => clearInterval(timer)
-  }, [])
+/**
+ * Markers are presentational by default, so the role follows intent: a live
+ * update gets role="status" so assistive tech announces it, and a labelled
+ * divider deliberately gets no separator role (its text would not be announced).
+ */
+function LiveEventMarker({ event, showSpinner }: { event: LiveEvent; showSpinner: boolean }) {
+  if (event.kind === "tool") {
+    return (
+      <Marker>
+        <MarkerIcon>
+          <Wrench className="size-4" />
+        </MarkerIcon>
+        <MarkerContent>Called {event.toolName ?? "tool"}</MarkerContent>
+      </Marker>
+    )
+  }
+
+  if (event.kind === "complete") {
+    return (
+      <Marker variant="border">
+        <MarkerIcon>
+          <CheckIcon className="size-4" />
+        </MarkerIcon>
+        <MarkerContent>{event.text}</MarkerContent>
+      </Marker>
+    )
+  }
+
   return (
-    <span className="text-sm text-muted-foreground tabular-nums">
-      {THINKING_STEPS[step]}
-    </span>
+    <Marker role="status">
+      <MarkerIcon>{showSpinner ? <Spinner /> : <Zap className="size-4" />}</MarkerIcon>
+      <MarkerContent className="shimmer">{event.text}</MarkerContent>
+    </Marker>
   )
 }
 
@@ -104,6 +134,7 @@ export default function QuickChat() {
   const [model, setModel] = useState("")
   const [models, setModels] = useState<string[]>([])
   const [isStreaming, setIsStreaming] = useState(false)
+  const [liveEvent, setLiveEvent] = useState<LiveEvent | null>(null)
   const providerAnchor = useComboboxAnchor()
 
   const activeAccounts = (accounts ?? []).filter((a: any) => a.active)
@@ -131,46 +162,141 @@ export default function QuickChat() {
     if (!input.trim() || !provider || !model || isStreaming) return
 
     const userMessage: Message = { id: newId(), role: "user", content: input.trim(), createdAt: Date.now() }
-    setMessages((prev) => [...prev, userMessage])
+    const history = [...messages, userMessage]
+    setMessages(history)
     setInput("")
     setIsStreaming(true)
+    setLiveEvent({ kind: "status", text: "Thinking…" })
 
-    try {
-      const res = await api.post("/v1/chat/completions", {
-        model,
-        messages: [...messages, userMessage].map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
-      })
+    // The assistant bubble is created empty and filled in as deltas arrive, so
+    // the text visibly grows instead of appearing all at once.
+    const assistantId = newId()
+    let assistantText = ""
+    let started = Date.now()
 
-      const data = res.data
-
-      if (data.choices?.[0]?.message?.content) {
-        setMessages((prev) => [
+    const upsertAssistant = (patch: Partial<Message>) => {
+      setMessages((prev) => {
+        const existing = prev.find((m) => m.id === assistantId)
+        if (existing) {
+          return prev.map((m) => (m.id === assistantId ? { ...m, ...patch } : m))
+        }
+        return [
           ...prev,
           {
-            id: newId(),
+            id: assistantId,
             role: "assistant",
-            content: data.choices[0].message.content,
+            content: "",
             createdAt: Date.now(),
-            provider: data.waypoint?.provider ?? data.provider,
-            model: data.model,
-            tokens: data.usage?.total_tokens,
-            latency: data.waypoint?.latency_ms ?? data.latencyMs,
+            ...patch,
           },
-        ])
-      } else {
-        const errMsg = data.error?.message ?? "No response"
-        setMessages((prev) => [...prev, { id: newId(), role: "assistant", content: `Error: ${errMsg}`, createdAt: Date.now() }])
-        toast.error(errMsg)
+        ]
+      })
+    }
+
+    try {
+      const token = localStorage.getItem("persist:waypoint-auth")
+      const parsed = token ? JSON.parse(token) : null
+      const jwt = parsed?.accessToken ? JSON.parse(parsed.accessToken) : null
+
+      // Stream via the API's SSE endpoint rather than buffering the whole answer.
+      const base = import.meta.env.VITE_API_URL ?? ""
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          stream: true,
+          messages: history.map((m) => ({ role: m.role, content: m.content })),
+        }),
+      })
+
+      if (!res.ok || !res.body) {
+        throw new Error(`Request failed (${res.status})`)
+      }
+
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+      // Tool-call arguments arrive as fragments keyed by index.
+      const toolFragments = new Map<number, { name: string; args: string }>()
+      let usage: any = null
+      let providerName: string | undefined
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+
+        let idx: number
+        while ((idx = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, idx)
+          buffer = buffer.slice(idx + 2)
+          const line = frame.split("\n").find((l) => l.startsWith("data: "))
+          if (!line) continue
+          const payload = line.slice(6)
+          if (payload === "[DONE]") continue
+
+          let parsedFrame: any
+          try {
+            parsedFrame = JSON.parse(payload)
+          } catch {
+            continue
+          }
+
+          if (parsedFrame.error) throw new Error(parsedFrame.error.message ?? "Stream error")
+          if (parsedFrame.usage) usage = parsedFrame.usage
+
+          const delta = parsedFrame.choices?.[0]?.delta
+          if (!delta) continue
+
+          if (typeof delta.content === "string" && delta.content) {
+            assistantText += delta.content
+            upsertAssistant({ content: assistantText })
+            setLiveEvent({ kind: "status", text: "Generating…" })
+          }
+
+          for (const call of delta.tool_calls ?? []) {
+            const key = call.index ?? 0
+            const cur = toolFragments.get(key) ?? { name: "", args: "" }
+            if (call.function?.name) cur.name = call.function.name
+            if (call.function?.arguments) cur.args += call.function.arguments
+            toolFragments.set(key, cur)
+            setLiveEvent({ kind: "tool", text: cur.name, toolName: cur.name })
+          }
+        }
+      }
+
+      const elapsed = Date.now() - started
+      upsertAssistant({
+        content: assistantText,
+        model,
+        provider,
+        tokens: usage?.total_tokens,
+        latency: elapsed,
+      })
+      providerName = provider
+
+      // Replace the live marker with a settled summary row.
+      setLiveEvent({
+        kind: "complete",
+        text: `${providerName ?? "model"} · ${usage?.total_tokens ?? "?"} tokens · ${elapsed}ms`,
+      })
+
+      if (!assistantText) {
+        upsertAssistant({ content: "(empty response)" })
       }
     } catch (err: any) {
-      const errMsg = err.response?.data?.error?.message ?? err.message
-      setMessages((prev) => [...prev, { id: newId(), role: "assistant", content: `Error: ${errMsg}`, createdAt: Date.now() }])
+      const errMsg = err?.message ?? "Request failed"
+      upsertAssistant({ content: `Error: ${errMsg}` })
       toast.error(errMsg)
+      setLiveEvent(null)
     } finally {
       setIsStreaming(false)
+      // Clear the settled marker shortly after so it does not linger forever.
+      setTimeout(() => setLiveEvent(null), 4000)
     }
   }
 
@@ -245,37 +371,13 @@ export default function QuickChat() {
                         </MessageScrollerItem>
                       )
                     })}
-                    {isStreaming && (() => {
-                      const urlName = provider ? toUrlName(provider) : ""
-                      const logo = urlName ? providerLogos[urlName] : null
-                      const label = provider ? providerLabels[urlName] ?? provider : "AI"
-                      return (
-                        <MessageScrollerItem className="py-2">
-                          <div className="flex gap-3">
-                            <div className="relative shrink-0 self-start">
-                              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-muted overflow-hidden">
-                                {logo ? (
-                                  <img src={logo} alt="" className="h-5 w-5 object-contain dark:grayscale dark:brightness-0 dark:invert" />
-                                ) : (
-                                  <span className="text-xs font-bold">AI</span>
-                                )}
-                              </div>
-                              <span className="absolute -inset-1 rounded-xl border-2 border-primary/40 animate-ping" />
-                            </div>
-                            <div className="flex flex-col gap-1.5 justify-center">
-                              <span className="text-xs font-medium text-muted-foreground">{label}</span>
-                              <div className="flex items-center gap-2">
-                                <span className="relative flex h-2 w-2">
-                                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-60" />
-                                  <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
-                                </span>
-                                <ThinkingStatus />
-                              </div>
-                            </div>
-                          </div>
-                        </MessageScrollerItem>
-                      )
-                    })()}
+                    {liveEvent && (
+                      <MessageScrollerItem className="py-2">
+                        <div className="ps-11">
+                          <LiveEventMarker event={liveEvent} showSpinner={isStreaming} />
+                        </div>
+                      </MessageScrollerItem>
+                    )}
                   </MessageScrollerContent>
                 </MessageScrollerViewport>
                 <MessageScrollerButton className="rounded-full" />
