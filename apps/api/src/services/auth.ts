@@ -14,10 +14,16 @@ export class AuthService {
     }
 
     // Registration is only reachable during first-run setup (the route refuses
-    // once an account exists), so the registrant owns the gateway.
+    // once an account exists), so the registrant owns the gateway. The `admin`
+    // role is seeded at boot, so this connect cannot miss.
     const passwordHash = await bcrypt.hash(password, 12);
     const user = await prisma.user.create({
-      data: { email, passwordHash, name: name ?? null, role: "admin" },
+      data: {
+        email,
+        passwordHash,
+        name: name ?? null,
+        role: { connect: { name: "admin" } },
+      },
     });
 
     return this.generateTokens(user.id);

@@ -1,16 +1,13 @@
-import { useMemo, useState } from "react"
-import { Activity, DollarSign, Zap } from "lucide-react"
+import { useMemo, useRef, useState } from "react"
 import {
   Card,
-  CardAction,
-  CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
+import { PageHeaderActions } from "@/components/page-header-actions"
 import { TokenChart } from "@/components/token-chart"
 import { RangeSelector } from "@/components/range-selector"
 import { UsageByModelTable } from "@/components/usage-by-model-table"
@@ -35,15 +32,28 @@ export default function Dashboard() {
   const { data: me } = useMe()
   const isAdmin = me?.role === "admin"
 
-  const { data, isLoading, isError } = useAnalytics(range, isAdmin)
+  // Both queries keep the previous range's payload while the next one loads
+  // (see useApi), so switching ranges updates the numbers in place instead of
+  // blanking every card, chart and table.
+  const { data, isLoading, isFetching, isError } = useAnalytics(range, isAdmin)
   // The log is capped at the newest 200 rows for the selected range; the API
   // supports paging beyond that if the log needs to grow later.
-  const { data: requestPage, isLoading: reqLoading, isError: reqError } = useRequests(range, 1, 200)
+  const {
+    data: requestPage,
+    isLoading: reqLoading,
+    isError: reqError,
+  } = useRequests(range, 1, 200)
+
+  // The payload on screen lags the selector while a new range is in flight, so
+  // bucket labels must follow the range the data was fetched for — otherwise
+  // day buckets would briefly be relabelled as months (or vice versa).
+  const payloadRange = useRef<UsageRange>(range)
+  if (!isFetching) payloadRange.current = range
 
   const series = useMemo(
     () =>
       (data?.series ?? []).map((point: any) => ({
-        day: formatBucket(point.bucket, range),
+        day: formatBucket(point.bucket, payloadRange.current),
         cost: point.cost,
         tokens: point.input + point.output,
       })),
@@ -56,31 +66,32 @@ export default function Dashboard() {
 
   return (
     <div>
+      {/* Range lives in the page header, on the page-title row: it scopes every
+          card below, so it reads as part of the page's adjustments rather than
+          as a section of its own. The spinner marks an in-flight refetch while
+          the previous range's data stays on screen. */}
+      <PageHeaderActions>
+        <RangeSelector value={range} onChange={setRange} />
+        {isFetching && <Spinner className="size-4 text-muted-foreground" />}
+      </PageHeaderActions>
+
       {/* Headline cards — all follow the selected range */}
+      <h3 className="mb-4 text-lg font-semibold">Overview</h3>
       <div className="mb-6 grid grid-cols-1 gap-4 *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card *:data-[slot=card]:shadow-xs @xl/main:grid-cols-3 dark:*:data-[slot=card]:bg-card">
         <StatCard
           label="Cost"
           value={isLoading ? undefined : `$${(totals?.cost ?? 0).toFixed(4)}`}
           error={isError}
-          footerTitle="Aggregate spend"
-          footerNote="Across all providers and models"
-          icon={<DollarSign className="size-4" />}
         />
         <StatCard
           label="Requests"
           value={isLoading ? undefined : formatNumber(totals?.requests ?? 0)}
           error={isError}
-          footerTitle="Requests routed"
-          footerNote="Completed gateway calls in range"
-          icon={<Activity className="size-4" />}
         />
         <StatCard
           label="Tokens"
           value={isLoading ? undefined : formatNumber(totals?.tokens ?? 0)}
           error={isError}
-          footerTitle="Input + output"
-          footerNote="Cache tokens are reported per model and user"
-          icon={<Zap className="size-4" />}
         />
       </div>
 
@@ -91,11 +102,8 @@ export default function Dashboard() {
         </p>
       )}
 
-      <div className="mb-6">
-        <RangeSelector value={range} onChange={setRange} />
-      </div>
-
       {/* Graphs */}
+      <h3 className="mb-4 text-lg font-semibold">Usage Over Time</h3>
       <div className="mb-8 grid gap-4 lg:grid-cols-2">
         <TokenChart
           title="Cost"
@@ -104,7 +112,7 @@ export default function Dashboard() {
           loading={isLoading}
           data={series}
           config={{ cost: { label: "Cost", color: "var(--primary)" } }}
-          series={[{ key: "cost", fillId: "fillCost" }]}
+          series={[{ key: "cost" }]}
         />
         <TokenChart
           title="Tokens"
@@ -113,7 +121,7 @@ export default function Dashboard() {
           loading={isLoading}
           data={series}
           config={{ tokens: { label: "Tokens", color: "var(--chart-2)" } }}
-          series={[{ key: "tokens", fillId: "fillTokens" }]}
+          series={[{ key: "tokens" }]}
         />
       </div>
 
@@ -147,17 +155,11 @@ export default function Dashboard() {
 function StatCard({
   label,
   value,
-  icon,
   error,
-  footerTitle,
-  footerNote,
 }: {
   label: string
   value?: string
-  icon: React.ReactNode
   error?: boolean
-  footerTitle: string
-  footerNote: string
 }) {
   return (
     <Card className="@container/card">
@@ -174,17 +176,7 @@ function StatCard({
         ) : (
           <Skeleton className="h-8 w-24" />
         )}
-        <CardAction>
-          <Badge variant="outline">
-            {icon}
-            {label}
-          </Badge>
-        </CardAction>
       </CardHeader>
-      <CardFooter className="flex-col items-start gap-1.5 text-sm">
-        <div className="line-clamp-1 flex gap-2 font-medium">{footerTitle}</div>
-        <div className="text-muted-foreground">{footerNote}</div>
-      </CardFooter>
     </Card>
   )
 }

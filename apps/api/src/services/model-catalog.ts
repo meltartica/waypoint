@@ -9,6 +9,11 @@ import { PROVIDER_MAP } from "./pricing.js";
  * apart. Sourced from the model lists synced onto **all active accounts**, deduped
  * per provider, and filtered to ids the catalog knows for that provider — an id
  * with no catalog entry cannot be priced or described.
+ *
+ * Entries the catalog has **no display name** for are also dropped. A sync
+ * mirrors whatever the provider's `/models` returns, which includes ids that are
+ * not real routable models (aliases, experiment placeholders); without a name
+ * they cannot be shown to a person and must not be advertised or billed.
  */
 
 export interface CatalogEntry {
@@ -17,7 +22,8 @@ export interface CatalogEntry {
   object: "model";
   created: number;
   owned_by: string;
-  name?: string;
+  /** Always present — an entry without a name is filtered out, never listed. */
+  name: string;
   limit?: { context?: number; output?: number };
   context_length?: number;
   max_output_tokens?: number;
@@ -43,13 +49,27 @@ export async function buildModelCatalog(): Promise<CatalogEntry[]> {
     select: { provider: true, models: true },
   });
 
+  // Models switched off in the dashboard are removed from every listing surface
+  // at once, because this builder is what /v1/models, the protocol listings and
+  // the dashboard pickers all read. `DisabledModel` stores disable markers only,
+  // so the default is everything on.
+  const disabled = await prisma.disabledModel.findMany({
+    select: { provider: true, model: true },
+  });
+  const disabledKeys = new Set(disabled.map((d) => `${d.provider}:${d.model}`));
+
   // provider -> set of model ids, deduped across every account of that provider
   const byProvider = new Map<string, Set<string>>();
   for (const account of accounts) {
     const list = Array.isArray(account.models) ? (account.models as unknown[]) : [];
     const set = byProvider.get(account.provider) ?? new Set<string>();
     for (const model of list) {
-      if (typeof model === "string" && model.length > 0) set.add(model);
+      // Skip ids that are not strings, and skip entries that carry no display
+      // name — the sync mirrors whatever the provider's /models returns, and ids
+      // the catalog has no name for are placeholders it cannot price, describe
+      // or route meaningfully.
+      if (typeof model !== "string" || model.length === 0) continue;
+      set.add(model);
     }
     byProvider.set(account.provider, set);
   }
@@ -77,8 +97,15 @@ export async function buildModelCatalog(): Promise<CatalogEntry[]> {
   const entries: CatalogEntry[] = [];
   for (const entry of wanted) {
     const mapped = PROVIDER_MAP[entry.provider] ?? entry.provider;
+    // Disabled is keyed by the gateway provider (what the dashboard shows), not
+    // the models.dev id the price row is filed under.
+    if (disabledKeys.has(`${entry.provider}:${entry.id}`)) continue;
     const price = priceIndex.get(`${mapped}:${entry.id}`);
     if (!price) continue;
+    // An id with no display name is a placeholder: it cannot be shown to a
+    // person, and pricing it would advertise a model nobody can identify.
+    const name = typeof price.name === "string" ? price.name.trim() : "";
+    if (!name) continue;
 
     // Capacity lives in the catalog config; lift it to the top level. Clients
     // discover limits by reading the listing entry and accept different
@@ -108,7 +135,7 @@ export async function buildModelCatalog(): Promise<CatalogEntry[]> {
       object: "model",
       created,
       owned_by: entry.provider,
-      ...(price.name ? { name: price.name } : {}),
+      name,
       ...(typeof config?.description === "string" ? { description: config.description } : {}),
       ...(typeof config?.family === "string" ? { family: config.family } : {}),
       ...(config?.modalities ? { modalities: config.modalities } : {}),

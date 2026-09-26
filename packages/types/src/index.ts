@@ -1,3 +1,16 @@
+// ─── Permissions & roles ───────────────────────────────────────────
+export type { PermissionDef, PermissionGroup, PermissionGroupId, RoleTemplate } from "./permissions.js";
+export {
+  PERMISSIONS,
+  PERMISSION_GROUPS,
+  ALL_PERMISSION_KEYS,
+  ROLE_TEMPLATES,
+  SYSTEM_ROLE_IDS,
+  WILDCARD,
+  hasPermission,
+  hasAnyPermission,
+} from "./permissions.js";
+
 // ─── Provider Identifiers ───────────────────────────────────────────
 export type ProviderName =
   | "openai"
@@ -8,7 +21,7 @@ export type ProviderName =
   | "deepseek"
   | "deepseek_web"
   | "github_copilot"
-  | "github_codex"
+  | "codex"
   | "xiaomi_mimo"
   | "opencode_zen"
   | "opencode_go"
@@ -44,14 +57,51 @@ export interface ToolCall {
 }
 
 // ─── Messages ──────────────────────────────────────────────────────
+/**
+ * A message body, which may carry images alongside text.
+ *
+ * `string` stays the common case and every existing adapter call site keeps
+ * working unchanged — a plain string is still a valid `MessageContent`. The array
+ * form exists for multimodal turns, and the gateway only produces it after
+ * confirming the target model actually accepts images (`modelCapabilities` in the
+ * API), because a text-only model rejects the whole request when handed a part it
+ * cannot read.
+ */
+export type MessageContent = string | ContentPart[];
+
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType: string; data: string };
+
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
-  content: string;
+  content: MessageContent;
   name?: string;
   /** Set on `role:"tool"` messages: which call this result answers. */
   toolCallId?: string;
   /** Set on assistant messages that requested tool calls. */
   toolCalls?: ToolCall[];
+}
+
+/** True when a message body carries at least one image part. */
+export function hasImagePart(content: MessageContent): boolean {
+  return Array.isArray(content) && content.some((p) => p.type === "image");
+}
+
+/**
+ * Flatten a message body to plain text.
+ *
+ * Used wherever only the words matter: token counting, logging, tool-result
+ * plumbing and any adapter that has no image support at all. Joining with a
+ * newline keeps separate text parts as separate lines rather than running them
+ * together into one sentence the model never wrote.
+ */
+export function contentToText(content: MessageContent): string {
+  if (typeof content === "string") return content;
+  return content
+    .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
+    .map((p) => p.text)
+    .join("\n");
 }
 
 // ─── Chat Request (normalized, provider-agnostic) ──────────────────
@@ -68,6 +118,32 @@ export interface ChatRequest {
   seed?: number;
   tools?: ToolDefinition[];
   toolChoice?: ToolChoice;
+  /**
+   * Opt this request into the MCP agent loop: the gateway advertises every
+   * invocable MCP server's tools, executes the ones the model calls, and feeds
+   * the results back for another turn.
+   *
+   * Off unless asked for. Absent, the request behaves exactly as it always has —
+   * a model may still RETURN a tool call, but nothing is executed here.
+   */
+  mcp?: boolean;
+  /** Narrow the MCP tool surface to these server slugs. Implies `mcp: true`. */
+  mcpServers?: string[];
+  /**
+   * Advertise the gateway's `web_search` tool to the model.
+   *
+   * Independent of `mcp`: search needs no registered server and no `mcp.invoke`
+   * permission, so it must not be gated behind an unrelated switch. The model
+   * decides whether a question warrants searching.
+   */
+  webSearch?: boolean;
+  /**
+   * The user this request came from. Not part of any wire protocol — it travels
+   * with the request so adapters can key per-caller state (OpenCode's prompt-cache
+   * session) now that provider accounts are shared instance-wide rather than
+   * owned by a user.
+   */
+  callerUserId?: string;
 }
 
 // ─── Chat Response (normalized) ────────────────────────────────────
@@ -94,11 +170,32 @@ export interface ChatResponse {
 export type StreamEvent =
   | { type: "text"; delta: string }
   /**
+   * A reasoning ("thinking") delta from a model that exposes its chain of thought.
+   *
+   * Kept separate from `text` on purpose. Reasoning is not the answer: it must not
+   * be appended to the assistant's content, and every protocol surface has to
+   * decide where it goes (OpenAI sends it as `reasoning_content`, Anthropic as a
+   * `thinking` block). Folding it into `text` would leak a model's scratchpad into
+   * the user-visible reply.
+   *
+   * Providers that do not expose reasoning simply never emit this.
+   */
+  | { type: "reasoning"; delta: string }
+  /**
    * A tool call being streamed. `argumentsDelta` is a **partial JSON fragment** —
    * providers split tool arguments across chunks, so consumers must concatenate
    * by `index` and parse only once the stream finishes.
    */
   | { type: "tool_call"; index: number; id?: string; name?: string; argumentsDelta?: string }
+  /**
+   * The result of a tool the GATEWAY executed (an MCP tool), as opposed to a
+   * `tool_call` the client is expected to run itself.
+   *
+   * The distinction matters: a `tool_call` asks the client to act, while this
+   * reports something that already happened. Emitting it lets a transcript show
+   * that a local process ran, instead of jumping from question to answer.
+   */
+  | { type: "tool_result"; id: string; name: string; ok: boolean; content: string }
   | { type: "usage"; usage: TokenUsage }
   | {
       type: "done";
@@ -125,14 +222,56 @@ export interface TokenUsage {
 }
 
 // ─── Account ───────────────────────────────────────────────────────
+/**
+ * A configured provider account.
+ *
+ * The credential fields mirror the Prisma `Account` model. Every adapter reads
+ * one or more of these, so they belong on the shared type rather than being
+ * cast away at each call site — without them the adapters do not typecheck and
+ * the API build (tsc) fails.
+ *
+ * All are optional: which ones are populated depends on the provider kind
+ * (api-key vs OAuth vs web-session).
+ */
 export interface Account {
   id: string;
-  userId: string;
+  /**
+   * Who added the account — **provenance only**. Accounts are instance-wide
+   * shared infrastructure, so routing never filters on this and it may be null
+   * if the original owner was deleted.
+   */
+  createdByUserId?: string | null;
   provider: ProviderName;
   active: boolean;
   priority?: number;
   lastUsedAt?: string;
   createdAt: string;
+
+  // API-key providers
+  apiKey?: string | null;
+  apiKeyHash?: string | null;
+
+  // OAuth providers
+  oauthCode?: string | null;
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  tokenExpiresAt?: number | null;
+
+  // Web-session providers (browser auth, e.g. DeepSeek Web)
+  sessionCookie?: string | null;
+  sessionToken?: string | null;
+  /** Accepts a Date or ISO string — consumers pass it to `new Date(...)`. */
+  sessionExpiresAt?: Date | string | null;
+  /**
+   * The upstream workspace/account id, when a provider's API requires it back as
+   * a header rather than deriving it from the token (`x-org-id` for OpenCode,
+   * `chatgpt-account-id` for Codex).
+   */
+  orgId?: string | null;
+
+  // Metadata
+  nickname?: string | null;
+  endpoint?: string | null;
 }
 
 export interface CreateAccountInput {

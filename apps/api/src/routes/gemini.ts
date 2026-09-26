@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
 import { buildModelCatalog } from "../services/model-catalog.js";
 import type { Message } from "@waypoint/types";
@@ -112,6 +113,10 @@ async function parseRequest(c: any) {
     model,
     messages,
     tools,
+    // MCP opt-in is a gateway extension read from the TOP LEVEL of the body —
+    // Gemini's own schema has no such field, and putting it inside
+    // `generationConfig` would look like a native option it is not.
+    wantsMcp: body?.mcp === true || (Array.isArray(body?.mcp_servers) && body.mcp_servers.length > 0),
     request: {
       model,
       messages,
@@ -120,7 +125,7 @@ async function parseRequest(c: any) {
       topP: typeof cfg.topP === "number" ? cfg.topP : undefined,
       stop: Array.isArray(cfg.stopSequences) ? cfg.stopSequences : undefined,
       ...(tools?.length ? { tools } : {}),
-    } as const,
+    },
   };
 }
 
@@ -195,19 +200,33 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
 
     // Streaming: Gemini emits whole candidate objects per SSE `data:` frame (it
     // does not send text deltas), so each chunk carries the new text only.
-    const { model, messages, request } = await parseRequest(c);
+    const { model, messages, request, wantsMcp: bodyWantsMcp } = await parseRequest(c);
     if (!model || messages.length === 0) {
       return protocolError(c, "gemini", "model and contents are required.", 400);
     }
 
     const userId = c.get("userId") as string;
+
+    /*
+     * Fold in the GatewayKey default. `parseRequest` cannot see the Hono context
+     * values, so the key's contribution is applied here where both are in scope.
+     * An explicit `mcp: false` still opts out.
+     */
+    const keyImpliesMcp = c.get("mcpDefault") === true;
+    const wantsMcp = bodyWantsMcp || keyImpliesMcp;
+
+    // MCP opt-in + permission gate, reported in Gemini's own error envelope.
+    if (wantsMcp && !may(c, "mcp.invoke")) {
+      return protocolError(c, "gemini", "MCP tool invocation is not permitted for this account.", 403);
+    }
+
     const encoder = new TextEncoder();
 
     const stream = new ReadableStream({
       async start(controller) {
         const frame = (obj: unknown) => encoder.encode(`data: ${JSON.stringify(obj)}\n\n`);
         try {
-          for await (const event of providerService.chatStream(userId, request)) {
+          for await (const event of providerService.chatStream(userId, { ...request, ...(wantsMcp ? { mcp: true as const } : {}) })) {
             if (event.type === "text") {
               controller.enqueue(
                 frame({
@@ -224,6 +243,33 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
                       content: {
                         role: "model",
                         parts: [{ functionCall: { name: event.name, args: safeParse(event.argumentsDelta ?? "{}") } }],
+                      },
+                      index: 0,
+                    },
+                  ],
+                }),
+              );
+            } else if (event.type === "tool_result") {
+              /*
+               * A tool the GATEWAY ran. Sent as a `functionResponse` part so a
+               * Gemini client can render it, with a `waypoint` marker so it is
+               * distinguishable from a result the client itself produced —
+               * otherwise a client might answer the same call twice.
+               */
+              controller.enqueue(
+                frame({
+                  candidates: [
+                    {
+                      content: {
+                        role: "user",
+                        parts: [
+                          {
+                            functionResponse: {
+                              name: event.name,
+                              response: { waypoint: true, ok: event.ok, content: event.content },
+                            },
+                          },
+                        ],
                       },
                       index: 0,
                     },
@@ -264,7 +310,9 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
-        Connection: "keep-alive",
+        // Hop-by-hop: setting it here made nginx report a premature upstream
+        // close on long streams. X-Accel-Buffering is the proxy-safe hint.
+        "X-Accel-Buffering": "no",
       },
     });
   } catch (err: any) {

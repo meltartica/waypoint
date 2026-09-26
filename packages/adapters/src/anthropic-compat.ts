@@ -1,9 +1,6 @@
-import type {
-  ChatRequest,
-  Message,
-  ToolCall,
-  ToolChoice,
-} from "@waypoint/types";
+// `contentToText` is a VALUE, so it needs a plain import — mixing it into the
+// `import type` block compiles the declaration away and fails at the call site.
+import { contentToText, type ChatRequest, type Message, type ToolCall, type ToolChoice } from "@waypoint/types";
 
 /**
  * Mapping for the Anthropic Messages wire format, which differs structurally
@@ -53,14 +50,14 @@ export function toAnthropicMessages(messages: Message[]) {
       const block: AnthropicBlock = {
         type: "tool_result",
         tool_use_id: m.toolCallId ?? "",
-        content: m.content,
+        content: contentToText(m.content),
       };
       return { role: "user" as const, content: [block] };
     }
 
     if (m.role === "assistant" && m.toolCalls?.length) {
       const blocks: AnthropicBlock[] = [];
-      if (m.content) blocks.push({ type: "text", text: m.content });
+      if (contentToText(m.content)) blocks.push({ type: "text", text: contentToText(m.content) });
       for (const call of m.toolCalls) {
         blocks.push({
           type: "tool_use",
@@ -75,7 +72,7 @@ export function toAnthropicMessages(messages: Message[]) {
 
     return {
       role: (m.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
-      content: m.content,
+      content: contentToText(m.content),
     };
   });
 }

@@ -1,10 +1,11 @@
 import axios from "axios";
-import type {
-  ProviderAdapter,
-  ChatRequest,
-  ChatResponse,
-  Account,
-  TokenUsage,
+import {
+  contentToText,
+  type ProviderAdapter,
+  type ChatRequest,
+  type ChatResponse,
+  type Account,
+  type TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
 
@@ -20,7 +21,9 @@ export class MistralAdapter implements ProviderAdapter {
       `${baseURL}/chat/completions`,
       {
         model: request.model,
-        messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
+        // This adapter speaks plain text, so a multimodal body is flattened. The
+        // gateway only routes text here — images are gated on model capability.
+        messages: request.messages.map((m) => ({ role: m.role, content: contentToText(m.content) })),
         max_tokens: request.maxTokens,
         temperature: request.temperature,
       },

@@ -5,20 +5,12 @@ import { ChevronRight } from "lucide-react"
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 
-export const providerLogos: Record<string, string> = {
-  openai: "/src/assets/logo/openai.svg",
-  anthropic: "/src/assets/logo/claude.svg",
-  google: "/src/assets/logo/gemini.svg",
-  groq: "/src/assets/logo/groq.svg",
-  deepseek: "/src/assets/logo/deepseek.svg",
-  "deepseek-web": "/src/assets/logo/deepseek.svg",
-  mistral: "/src/assets/logo/mistral.svg",
-  "github-copilot": "/src/assets/logo/githubcopilot.svg",
-  "github-codex": "/src/assets/logo/codex.svg",
-  "xiaomi-mimo": "/src/assets/logo/xiaomi.svg",
-  "opencode-zen": "/src/assets/logo/opencode.svg",
-  "opencode-go": "/src/assets/logo/opencode.svg",
-}
+// Built from static asset imports so the URLs resolve in dev AND in the built
+// dist/ (hardcoded "/src/..." paths 404 behind nginx). Imported here for
+// local use and re-exported so existing `from "./Providers"` consumers keep
+// working.
+import { providerLogos } from "@/lib/logos"
+export { providerLogos }
 
 export const providerLabels: Record<string, string> = {
   openai: "OpenAI",
@@ -29,7 +21,7 @@ export const providerLabels: Record<string, string> = {
   "deepseek-web": "DeepSeek Web",
   mistral: "Mistral AI",
   "github-copilot": "GitHub Copilot",
-  "github-codex": "GitHub Codex",
+  "codex": "OpenAI Codex",
   "xiaomi-mimo": "Xiaomi MiMo",
   "opencode-zen": "OpenCode Zen",
   "opencode-go": "OpenCode Go",

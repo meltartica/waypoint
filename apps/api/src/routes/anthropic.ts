@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
 import { TokenCounter } from "@waypoint/adapters";
 import type { Message } from "@waypoint/types";
@@ -152,6 +153,27 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
 
   const userId = c.get("userId") as string;
 
+  /*
+   * MCP opt-in and its permission gate.
+   *
+   * Checked before any provider work so a caller without `mcp.invoke` fails
+   * fast, in Anthropic's own error envelope — a Waypoint-shaped 403 would break
+   * an Anthropic client, which is the whole reason these routes translate errors.
+   */
+  /*
+   * `mcpDefault` on the GatewayKey implies MCP for clients that cannot send this
+   * Waypoint-only field. An explicit `mcp: false` still wins, so a client can opt
+   * out per request; the permission check below is unaffected either way.
+   */
+  const keyImpliesMcp = c.get("mcpDefault") === true;
+  const wantsMcp =
+    body.mcp === true ||
+    (Array.isArray(body.mcp_servers) && body.mcp_servers.length > 0) ||
+    (keyImpliesMcp && body.mcp !== false);
+  if (wantsMcp && !may(c, "mcp.invoke")) {
+    return protocolError(c, "anthropic", "MCP tool invocation is not permitted for this account.", 403);
+  }
+
   // Anthropic tool definitions map directly onto the normalized definition —
   // `input_schema` is the JSON Schema that OpenAI calls `parameters`.
   const tools = Array.isArray(body.tools)
@@ -218,6 +240,9 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
               stop: Array.isArray(body.stop_sequences) ? body.stop_sequences : undefined,
               ...(tools?.length ? { tools } : {}),
               ...(toolChoice ? { toolChoice } : {}),
+              // Anthropic clients opt in with `mcp: true`; the permission gate
+              // above has already run, so this only carries the decision forward.
+              ...(wantsMcp ? { mcp: true as const } : {}),
             })) {
               if (event.type === "text") {
                 if (!textOpen) {
@@ -271,6 +296,26 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
                     }),
                   );
                 }
+              } else if (event.type === "tool_result") {
+                /*
+                 * A tool the GATEWAY executed. Anthropic has no wire shape for
+                 * "already ran", so it is reported as a gateway extension keyed by
+                 * the tool_use id it answers.
+                 *
+                 * Emitting a `tool_use` block here would be wrong: the client
+                 * would treat it as its own responsibility and run the tool a
+                 * second time.
+                 */
+                controller.enqueue(
+                  sse("content_block_delta", {
+                    type: "content_block_delta",
+                    index: blockIndex,
+                    delta: {
+                      type: "text_delta",
+                      text: `\n[waypoint: ${event.name} ${event.ok ? "succeeded" : "failed"}]\n`,
+                    },
+                  }),
+                );
               } else if (event.type === "usage") {
                 // Anthropic reports usage on the terminal message_delta, so it is
                 // carried forward and emitted once with the stop reason below —
@@ -320,7 +365,9 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
         headers: {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
-          Connection: "keep-alive",
+          // Hop-by-hop: setting it here made nginx report a premature upstream
+          // close on long streams. X-Accel-Buffering is the proxy-safe hint.
+          "X-Accel-Buffering": "no",
         },
       });
     }

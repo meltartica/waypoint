@@ -1,14 +1,10 @@
 import * as React from "react"
-import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react"
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import { Skeleton } from "@/components/ui/skeleton"
+  createAppColumnHelper,
+  DataTable,
+  SortableHeader,
+  type AppColumnDef,
+} from "@/components/data-table"
 
 export interface UsageColumn<T> {
   key: string
@@ -20,11 +16,15 @@ export interface UsageColumn<T> {
 }
 
 /**
- * Small sortable table for usage breakdowns. Sorting is local state rather than
- * @tanstack/react-table v9's header-sort surface, which differs from the API the
- * older request-log table was written against.
+ * Sortable table for usage breakdowns.
+ *
+ * Keeps its declarative `UsageColumn<T>` API — callers describe a column, not a
+ * TanStack column definition — while the sorting, sticky header, scroll cap and
+ * empty state come from the shared `DataTable`. It previously hand-rolled all of
+ * that with its own `sortKey`/`direction` state, which is why its headers behaved
+ * differently from the request log's.
  */
-export function UsageTable<T>({
+export function UsageTable<T extends object>({
   columns,
   rows,
   loading,
@@ -37,94 +37,33 @@ export function UsageTable<T>({
   emptyLabel: string
   defaultSortKey?: string
 }) {
-  const [sortKey, setSortKey] = React.useState(defaultSortKey ?? columns[0]?.key ?? "")
-  const [direction, setDirection] = React.useState<"asc" | "desc">("desc")
-
-  const sorted = React.useMemo(() => {
-    const column = columns.find((c) => c.key === sortKey)
-    if (!column) return rows
-    const factor = direction === "asc" ? 1 : -1
-    return [...rows].sort((a, b) => {
-      const av = column.sortValue(a)
-      const bv = column.sortValue(b)
-      const cmp =
-        typeof av === "number" && typeof bv === "number"
-          ? av - bv
-          : String(av).localeCompare(String(bv))
-      return cmp * factor
-    })
-  }, [rows, columns, sortKey, direction])
-
-  function toggle(key: string) {
-    if (key === sortKey) {
-      setDirection((d) => (d === "asc" ? "desc" : "asc"))
-    } else {
-      setSortKey(key)
-      setDirection("desc")
-    }
-  }
-
-  if (loading) {
-    return (
-      <div className="space-y-3 p-4">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <Skeleton key={i} className="h-8 w-full" />
-        ))}
-      </div>
-    )
-  }
-
-  if (rows.length === 0) {
-    return (
-      <div className="p-8 text-center text-sm text-muted-foreground">{emptyLabel}</div>
-    )
-  }
+  const appColumns = React.useMemo(() => {
+    const helper = createAppColumnHelper<T>()
+    return columns.map((column) =>
+      helper.accessor(column.sortValue, {
+        id: column.key,
+        header: ({ column: col }) => (
+          <SortableHeader column={col} title={column.header} align={column.align} />
+        ),
+        cell: ({ row }) => (
+          <div className={column.align === "right" ? "text-right tabular-nums" : undefined}>
+            {column.render(row.original)}
+          </div>
+        ),
+      }),
+    ) as AppColumnDef<T>[]
+  }, [columns])
 
   return (
-    <div className="overflow-x-auto rounded-lg border">
-      <Table>
-        <TableHeader className="bg-muted">
-          <TableRow>
-            {columns.map((column) => {
-              const active = column.key === sortKey
-              const Icon = !active ? ArrowUpDown : direction === "asc" ? ArrowUp : ArrowDown
-              return (
-                <TableHead
-                  key={column.key}
-                  className={column.align === "right" ? "text-right" : undefined}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggle(column.key)}
-                    title={`Sort by ${column.header}`}
-                    className={`inline-flex items-center gap-1 font-medium hover:text-foreground ${
-                      active ? "text-foreground" : "text-muted-foreground"
-                    } ${column.align === "right" ? "flex-row-reverse" : ""}`}
-                  >
-                    <span>{column.header}</span>
-                    <Icon className="size-3.5" />
-                  </button>
-                </TableHead>
-              )
-            })}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sorted.map((row, index) => (
-            <TableRow key={index}>
-              {columns.map((column) => (
-                <TableCell
-                  key={column.key}
-                  className={column.align === "right" ? "text-right tabular-nums" : undefined}
-                >
-                  {column.render(row)}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+    <DataTable
+      columns={appColumns}
+      data={rows}
+      loading={loading}
+      emptyLabel={emptyLabel}
+      initialSorting={
+        defaultSortKey ? [{ id: defaultSortKey, desc: true }] : []
+      }
+    />
   )
 }
 

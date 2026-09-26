@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { Copy, Plus, MoreHorizontal, RefreshCw, Trash2, Edit, Key, AlertTriangle, Check } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -32,13 +32,10 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
+  createAppColumnHelper,
+  DataTable,
+  SortableHeader,
+} from "@/components/data-table"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -155,6 +152,122 @@ function formToInput(form: KeyFormState): CreateGatewayKeyInput {
 
 // ─── Component ──────────────────────────────────────────────────
 
+/**
+ * The gateway-key list, as column definitions for the shared data table.
+ *
+ * The row menu stays in the last cell, so the table gets sorting and the sticky
+ * header without the actions moving.
+ */
+function useKeyColumns({
+  openEdit,
+  handleRotate,
+  setDeleteConfirm,
+}: {
+  openEdit: (key: GatewayKey) => void
+  handleRotate: (id: string) => void
+  setDeleteConfirm: (id: string | null) => void
+}) {
+  return useMemo(() => {
+    const helper = createAppColumnHelper<GatewayKey>()
+    const optionalDate = (value: string | null) =>
+      value ? (
+        new Date(value).toLocaleDateString()
+      ) : (
+        <span className="text-muted-foreground">Never</span>
+      )
+
+    return helper.columns([
+      helper.accessor("name", {
+        id: "name",
+        header: ({ column }) => <SortableHeader column={column} title="Name" />,
+        cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+      }),
+      helper.accessor("keyPrefix", {
+        id: "key",
+        meta: { className: "w-[14%]" },
+        header: ({ column }) => <SortableHeader column={column} title="Key" />,
+        cell: ({ row }) => (
+          <code className="rounded bg-muted px-2 py-1 text-xs">{row.original.keyPrefix}...</code>
+        ),
+      }),
+      helper.accessor((row) => (row.active ? 1 : 0), {
+        id: "status",
+        meta: { className: "w-[10%]" },
+        header: ({ column }) => <SortableHeader column={column} title="Status" />,
+        cell: ({ row }) => (
+          <Badge variant={row.original.active ? "default" : "secondary"}>
+            {row.original.active ? "Active" : "Disabled"}
+          </Badge>
+        ),
+      }),
+      helper.accessor((row) => (row.allowedModels === "all" ? -1 : row.allowedModels.length), {
+        id: "models",
+        meta: { className: "w-[10%]" },
+        header: ({ column }) => <SortableHeader column={column} title="Models" />,
+        cell: ({ row }) =>
+          row.original.allowedModels === "all" ? (
+            <Badge variant="outline">All</Badge>
+          ) : (
+            <Badge variant="outline">{row.original.allowedModels.length} models</Badge>
+          ),
+      }),
+      helper.accessor("maxSessions", {
+        id: "sessions",
+        meta: { className: "w-[10%]" },
+        header: ({ column }) => <SortableHeader column={column} title="Sessions" />,
+        cell: ({ row }) =>
+          row.original.maxSessions === 0 ? "Unlimited" : row.original.maxSessions,
+      }),
+      helper.accessor((row) => row.expiresAt ?? "", {
+        id: "expires",
+        meta: { className: "w-[12%]" },
+        header: ({ column }) => <SortableHeader column={column} title="Expires" />,
+        cell: ({ row }) => optionalDate(row.original.expiresAt),
+      }),
+      helper.accessor((row) => row.lastUsedAt ?? "", {
+        id: "lastUsed",
+        meta: { className: "w-[12%]" },
+        header: ({ column }) => <SortableHeader column={column} title="Last Used" />,
+        cell: ({ row }) => optionalDate(row.original.lastUsedAt),
+      }),
+      helper.display({
+        id: "actions",
+        meta: { className: "w-[5%]" },
+        header: () => null,
+        cell: ({ row }) => {
+          const key = row.original
+          return (
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
+                <MoreHorizontal className="h-4 w-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => openEdit(key)}>
+                  <Edit className="h-4 w-4 mr-2" />
+                  Edit
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleRotate(key.id)}>
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                  Rotate
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="text-destructive"
+                  onClick={() => setDeleteConfirm(key.id)}
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        },
+        enableSorting: false,
+        enableHiding: false,
+      }),
+    ])
+  }, [openEdit, handleRotate, setDeleteConfirm])
+}
+
 export default function GatewayKeys() {
   const { data: keys, isLoading } = useGatewayKeys()
   const createKey = useCreateGatewayKey()
@@ -236,6 +349,8 @@ export default function GatewayKeys() {
     })
   }
 
+  const keyColumns = useKeyColumns({ openEdit, handleRotate, setDeleteConfirm })
+
   const copyKey = () => {
     if (revealedKey) {
       navigator.clipboard.writeText(revealedKey)
@@ -297,79 +412,12 @@ export default function GatewayKeys() {
               </EmptyContent>
             </Empty>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Key</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Models</TableHead>
-                  <TableHead>Sessions</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead>Last Used</TableHead>
-                  <TableHead className="w-12" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {keys.map((key) => (
-                  <TableRow key={key.id}>
-                    <TableCell className="font-medium">{key.name}</TableCell>
-                    <TableCell>
-                      <code className="text-xs bg-muted px-2 py-1 rounded">{key.keyPrefix}...</code>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={key.active ? "default" : "secondary"}>
-                        {key.active ? "Active" : "Disabled"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      {key.allowedModels === "all" ? (
-                        <Badge variant="outline">All</Badge>
-                      ) : (
-                        <Badge variant="outline">{key.allowedModels.length} models</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>{key.maxSessions === 0 ? "Unlimited" : key.maxSessions}</TableCell>
-                    <TableCell>
-                      {key.expiresAt
-                        ? new Date(key.expiresAt).toLocaleDateString()
-                        : <span className="text-muted-foreground">Never</span>}
-                    </TableCell>
-                    <TableCell>
-                      {key.lastUsedAt
-                        ? new Date(key.lastUsedAt).toLocaleDateString()
-                        : <span className="text-muted-foreground">Never</span>}
-                    </TableCell>
-                    <TableCell>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="sm">
-                            <MoreHorizontal className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => openEdit(key)}>
-                            <Edit className="h-4 w-4 mr-2" />
-                            Edit
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleRotate(key.id)}>
-                            <RefreshCw className="h-4 w-4 mr-2" />
-                            Rotate
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            className="text-destructive"
-                            onClick={() => setDeleteConfirm(key.id)}
-                          >
-                            <Trash2 className="h-4 w-4 mr-2" />
-                            Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <DataTable
+              columns={keyColumns}
+              data={keys}
+              emptyLabel="No API keys yet."
+              getRowId={(key) => key.id}
+            />
           )}
         </CardContent>
       </Card>
@@ -503,7 +551,9 @@ export default function GatewayKeys() {
                         <FieldLabel className="text-xs">Window</FieldLabel>
                         <Select
                           value={form.rateLimitWindow}
-                          onValueChange={(v) => updateForm({ rateLimitWindow: v })}
+                          // base-ui may emit null when the value is cleared; keep the
+                          // existing window rather than storing null in a string field.
+                          onValueChange={(v) => v != null && updateForm({ rateLimitWindow: v })}
                         >
                           <SelectTrigger className="w-24">
                             <SelectValue />
@@ -687,9 +737,7 @@ export default function GatewayKeys() {
             </ScrollArea>
 
             <DialogFooter className="mt-4">
-              <DialogClose asChild>
-                <Button variant="outline">Cancel</Button>
-              </DialogClose>
+              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
               <Button type="submit" disabled={createKey.isPending || updateKey.isPending}>
                 {editingKey ? "Save Changes" : "Create Key"}
               </Button>
@@ -731,9 +779,7 @@ export default function GatewayKeys() {
             </Field>
           </FieldGroup>
           <DialogFooter>
-            <DialogClose asChild>
-              <Button>Done</Button>
-            </DialogClose>
+            <DialogClose render={<Button />}>Done</DialogClose>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -748,9 +794,7 @@ export default function GatewayKeys() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
+            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
             <Button
               variant="destructive"
               onClick={() => deleteConfirm && handleDelete(deleteConfirm)}

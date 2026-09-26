@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
 import { buildModelCatalog, type CatalogEntry } from "../services/model-catalog.js";
 import type { Message } from "@waypoint/types";
@@ -111,6 +112,22 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
   }
 
   const userId = c.get("userId") as string;
+
+  // MCP opt-in + permission gate, in Ollama's own error envelope.
+  /*
+   * `mcpDefault` on the GatewayKey implies MCP for clients that cannot send this
+   * Waypoint-only field. An explicit `mcp: false` still wins, so a client can opt
+   * out per request; the permission check below is unaffected either way.
+   */
+  const keyImpliesMcp = c.get("mcpDefault") === true;
+  const wantsMcp =
+    body.mcp === true ||
+    (Array.isArray(body.mcp_servers) && body.mcp_servers.length > 0) ||
+    (keyImpliesMcp && body.mcp !== false);
+  if (wantsMcp && !may(c, "mcp.invoke")) {
+    return protocolError(c, "ollama", "MCP tool invocation is not permitted for this account.", 403);
+  }
+
   const wantsStream = body.stream !== false; // Ollama defaults to streaming
 
   // Ollama tools are already `{type:"function", function:{name, description, parameters}}`.
@@ -174,6 +191,8 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
             messages,
             ...optionsToParams(body.options),
             ...(tools?.length ? { tools } : {}),
+            // Ollama clients opt in with `mcp: true`; gated above.
+            ...(wantsMcp ? { mcp: true as const } : {}),
           })) {
             if (event.type === "text") {
               controller.enqueue(
@@ -181,6 +200,25 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
                   model: body.model,
                   created_at: stamp(),
                   message: { role: "assistant", content: event.delta },
+                  done: false,
+                }),
+              );
+            } else if (event.type === "tool_result") {
+              /*
+               * A tool the GATEWAY ran. Ollama has no native "already executed"
+               * frame, so it is surfaced as a `tool` message with a `waypoint`
+               * flag — a client must not treat it as its own work to do.
+               */
+              controller.enqueue(
+                line({
+                  model: body.model,
+                  created_at: stamp(),
+                  message: {
+                    role: "tool",
+                    content: event.content,
+                    tool_name: event.name,
+                  },
+                  waypoint_tool_result: { ok: event.ok, tool_call_id: event.id },
                   done: false,
                 }),
               );

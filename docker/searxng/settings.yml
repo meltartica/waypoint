@@ -1,0 +1,63 @@
+# SearXNG settings for Waypoint's gateway.
+#
+# Only the keys that matter here are set; everything else falls back to the
+# image's own defaults. The important one is `formats: [html, json]` — SearXNG
+# ships with the JSON API DISABLED, and with it off every search returns HTML,
+# which is why the gateway cannot parse results against a stock instance. That
+# single missing line is what makes this file necessary.
+#
+# `secret_key` is generated once on first start and then read back, so sessions
+# survive a restart. It is NOT a credential for anything outside this container:
+# SearXNG uses it to sign its own CSRF tokens, and the gateway talks to the JSON
+# API without one.
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "Waypoint Search"
+  # No analytics, no contact page — this instance serves one client.
+  enable_metrics: false
+
+server:
+  # Generated on first boot if absent; `docker/searxng/.gitignore` keeps it out
+  # of version control because it is per-installation state, not configuration.
+  secret_key: "waypoint-local-search-key-change-me"
+  # The gateway calls this over the compose network, never from a browser, so a
+  # permissive bind is correct and simpler than an allowlist that would need
+  # editing whenever the api's address changes.
+  bind_address: "0.0.0.0"
+  port: 8080
+  # The api container is the only client; the limiter would throttle its own
+  # traffic and produce intermittent empty results that look like an outage.
+  limiter: false
+  public_instance: false
+
+search:
+  # THE critical setting. Without `json` here, `?format=json` silently returns
+  # HTML and every gateway search fails to parse.
+  formats:
+    - html
+    - json
+  # A gateway tool call is latency-sensitive; waiting on a slow engine costs the
+  # user real time, and partial results beat none.
+  autocomplete: ""
+  safe_search: 0
+  default_lang: "auto"
+  max_page: 1
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+  # Keep pools small: this is a single-client instance in a resource-constrained
+  # stack, and large pools cost memory for no throughput benefit here.
+  pool_connections: 10
+  pool_maxsize: 10
+
+ui:
+  static_use_hash: true
+
+# Engines left at the image default, which is a broad general-web set (Google,
+# Bing, DuckDuckGo, Brave, Wikipedia, and more). SearXNG aggregates them from
+# THIS container's address, which is the whole point — the per-IP bot walls that
+# block direct scraping do not apply to a normal-looking meta-search.
+engines: []

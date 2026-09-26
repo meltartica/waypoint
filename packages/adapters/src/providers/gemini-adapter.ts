@@ -6,6 +6,10 @@ import type {
   Account,
   TokenUsage,
 } from "@waypoint/types";
+// Gemini has no image path in this adapter yet, so a multimodal body is flattened
+// to its text. The gateway only sends text here because `modelCapabilities`
+// gates image delivery on the target model's advertised modalities.
+import { contentToText } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
 
 export class GeminiAdapter implements ProviderAdapter {
@@ -24,7 +28,7 @@ export class GeminiAdapter implements ProviderAdapter {
       .slice(0, -1)
       .map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
+        parts: [{ text: contentToText(m.content) }],
       }));
 
     const lastMsg = request.messages.filter((m) => m.role !== "system").slice(-1)[0];
@@ -32,11 +36,11 @@ export class GeminiAdapter implements ProviderAdapter {
     const chat = model.startChat({
       history: history as any,
       ...(systemMsg && {
-        systemInstruction: { role: "system", parts: [{ text: systemMsg.content }] },
+        systemInstruction: { role: "system", parts: [{ text: contentToText(systemMsg.content) }] },
       }),
     });
 
-    const result = await chat.sendMessage(lastMsg?.content ?? "");
+    const result = await chat.sendMessage(lastMsg ? contentToText(lastMsg.content) : "");
     const response = result.response;
     const text = response.text();
     const usageMeta = response.usageMetadata;

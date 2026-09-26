@@ -21,14 +21,17 @@ export async function authMiddleware(c: Context, next: Next) {
 
   try {
     const userId = await authService.verifyToken(token);
-    // Authoritative role lookup rather than a JWT claim: a claim would keep a
-    // demoted admin privileged for the token's remaining lifetime.
+    // The role and its permissions are resolved **per request** rather than
+    // carried as JWT claims: a claim would keep a demoted user privileged until
+    // their token expired, and editing a role's permissions must take effect at
+    // once for everyone holding it.
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { role: true },
+      select: { role: { select: { name: true, permissions: true } } },
     });
     c.set("userId", userId);
-    c.set("role", user?.role ?? "user");
+    c.set("role", user?.role?.name ?? "viewer");
+    c.set("permissions", user?.role?.permissions ?? []);
     await next();
   } catch {
     return c.json(

@@ -1,0 +1,5 @@
+# SearXNG writes runtime state here (the generated secret key, favicons, caches).
+# None of it is configuration and none of it belongs in version control.
+*
+!.gitignore
+!settings.yml

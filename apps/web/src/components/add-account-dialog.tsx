@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useCreateAccount, useProviders } from "@/hooks/useApi"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -26,10 +26,14 @@ import {
   CommandList,
 } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Check, ChevronsUpDown, Plus } from "lucide-react"
+import { Check, ChevronsUpDown, Copy, Plus, Upload } from "lucide-react"
+import { Textarea } from "@/components/ui/textarea"
+import { Spinner } from "@/components/ui/spinner"
 import { toast } from "sonner"
 import { providerLabels, toUrlName } from "@/pages/Providers"
+import { providerLogos } from "@/lib/logos"
 import { cn } from "@/lib/utils"
+import api from "@/lib/api"
 
 const providerEndpoints: Record<string, { label: string; url: string }[]> = {
   openai: [{ label: "OpenAI", url: "https://api.openai.com/v1" }],
@@ -61,24 +65,370 @@ const defaultEndpoints: Record<string, string> = {
   opencode_go: "https://opencode.ai/zen/go/v1",
 }
 
-const providerLogos: Record<string, string> = {
-  openai: "/src/assets/logo/openai.svg",
-  anthropic: "/src/assets/logo/claude.svg",
-  google: "/src/assets/logo/gemini.svg",
-  groq: "/src/assets/logo/groq.svg",
-  deepseek: "/src/assets/logo/deepseek.svg",
-  mistral: "/src/assets/logo/mistral.svg",
-  "github-copilot": "/src/assets/logo/githubcopilot.svg",
-  "github-codex": "/src/assets/logo/codex.svg",
-  "xiaomi-mimo": "/src/assets/logo/xiaomi.svg",
-  "opencode-zen": "/src/assets/logo/opencode.svg",
-  "opencode-go": "/src/assets/logo/opencode.svg",
+/**
+ * GitHub's device flow, driven from the dialog.
+ *
+ * Start → show the code and a link → poll every `interval` seconds until GitHub
+ * reports the grant. The account is created server-side when the poll succeeds,
+ * so the token never travels through the browser. Every stop path clears the
+ * timer: a dialog left open must not keep polling a spent device code.
+ */
+function OAuthDeviceFlow({ provider, onDone }: { provider: string; onDone: () => void }) {
+  const [grant, setGrant] = useState<{ deviceCode: string; userCode: string; verificationUri: string } | null>(null)
+  const [status, setStatus] = useState<"idle" | "starting" | "waiting" | "done" | "error">("idle")
+  const [message, setMessage] = useState("")
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelled = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      cancelled.current = true
+      if (timer.current) clearTimeout(timer.current)
+    }
+  }, [])
+
+  const poll = async (deviceCode: string, delayMs: number) => {
+    if (cancelled.current) return
+    await new Promise((r) => setTimeout(r, delayMs))
+    if (cancelled.current) return
+    try {
+      const { data } = await api.post("/oauth/github_copilot/poll", { deviceCode })
+      if (cancelled.current) return
+      if (data.success && data.data.status === "complete") {
+        setStatus("done")
+        setMessage(
+          data.data.email
+            ? `Connected as ${data.data.email}.`
+            : "Connected. The account is ready.",
+        )
+        onDone()
+        return
+      }
+      if (data.success) {
+        const next = data.data.interval ? data.data.interval * 1000 : 5000
+        timer.current = setTimeout(() => poll(deviceCode, next), 0)
+        return
+      }
+      setStatus("error")
+      setMessage(data.error?.message ?? "Authorization failed.")
+    } catch (err: any) {
+      if (cancelled.current) return
+      setStatus("error")
+      setMessage(err.response?.data?.error?.message ?? err.message)
+    }
+  }
+
+  const start = async () => {
+    setStatus("starting")
+    setMessage("")
+    try {
+      const { data } = await api.post("/oauth/github_copilot/device")
+      if (!data.success) throw new Error(data.error?.message ?? "Could not start the flow")
+      setGrant(data.data)
+      setStatus("waiting")
+      void poll(data.data.deviceCode, data.data.interval * 1000)
+    } catch (err: any) {
+      setStatus("error")
+      setMessage(err.response?.data?.error?.message ?? err.message)
+    }
+  }
+
+  if (provider === "codex") {
+    return <CodexSignIn onDone={onDone} />
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      {status === "idle" || status === "starting" ? (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Signed in through GitHub in a browser tab — no token to paste.
+          </p>
+          <Button type="button" onClick={start} disabled={status === "starting"} className="w-full">
+            {status === "starting" ? "Starting…" : "Connect GitHub Copilot"}
+          </Button>
+        </>
+      ) : (
+        <>
+          <p className="text-sm">
+            Enter this code at{" "}
+            <a
+              href={grant?.verificationUri}
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-3"
+            >
+              {grant?.verificationUri.replace(/^https?:\/\//, "")}
+            </a>
+            :
+          </p>
+          <div className="flex items-center gap-2">
+            <code className="rounded bg-muted px-2 py-1 font-mono text-lg tracking-widest">
+              {grant?.userCode}
+            </code>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Copy code"
+              onClick={() => {
+                navigator.clipboard
+                  .writeText(grant?.userCode ?? "")
+                  .then(() => {
+                    setCopied(true)
+                    setTimeout(() => setCopied(false), 2000)
+                  })
+                  .catch(() => toast.error("Could not access the clipboard"))
+              }}
+            >
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            </Button>
+          </div>
+          {status === "waiting" && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Spinner className="size-3.5" />
+              Waiting for you to approve it…
+            </p>
+          )}
+          {status === "error" && (
+            <p className="text-xs text-destructive">{message}</p>
+          )}
+          {status === "done" && <p className="text-xs text-emerald-500">{message}</p>}
+        </>
+      )}
+    </div>
+  )
+}
+
+
+/**
+ * Codex credentials — browser sign-in, with token import as the fallback.
+ *
+ * The browser flow cannot use a callback URL this app chooses. OpenAI's Codex
+ * OAuth client has exactly one registered callback
+ * (`http://localhost:1455/auth/callback`), so the **gateway** listens on that
+ * port for the duration of the sign-in and the popup delivers the code there.
+ * The dialog only opens the popup and polls; the exchange happens server-side.
+ *
+ * Import is still offered because the loopback requires the browser and the
+ * gateway to share a machine. On a remote deployment the operator signs in with
+ * the official CLI and pastes what it wrote.
+ */
+function CodexSignIn({ onDone }: { onDone: () => void }) {
+  const [mode, setMode] = useState<"browser" | "file" | "apikey">("browser")
+  const [content, setContent] = useState("")
+  const [apiKey, setApiKey] = useState("")
+  const [status, setStatus] = useState<"idle" | "waiting" | "busy" | "done" | "error">("idle")
+  const [message, setMessage] = useState("")
+  const [authUrl, setAuthUrl] = useState("")
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const cancelled = useRef(false)
+
+  useEffect(() => {
+    return () => {
+      cancelled.current = true
+      if (timer.current) clearInterval(timer.current)
+    }
+  }, [])
+
+  const stopPolling = () => {
+    if (timer.current) clearInterval(timer.current)
+    timer.current = null
+  }
+
+  /** Brings up the gateway's 1455 listener and opens the consent page. */
+  const startBrowserSignIn = async () => {
+    setStatus("busy")
+    setMessage("")
+    try {
+      const { data } = await api.post("/oauth/codex/start-callback-server", {})
+      if (!data.success) throw new Error(data.error?.message ?? "Could not start sign-in")
+      const url = data.data.authUrl as string
+      setAuthUrl(url)
+      setStatus("waiting")
+      window.open(url, "codex_signin")
+
+      // The callback lands on the gateway, not this tab, so there is nothing to
+      // await locally — poll for the result.
+      timer.current = setInterval(async () => {
+        if (cancelled.current) return
+        try {
+          const { data: poll } = await api.post("/oauth/codex/poll-callback", {})
+          if (cancelled.current) return
+          if (poll.success) {
+            stopPolling()
+            setStatus("done")
+            setMessage(
+              poll.data?.email
+                ? `Connected as ${poll.data.email}.`
+                : "Connected. The account is ready.",
+            )
+            onDone()
+          } else if (!poll.pending && poll.error) {
+            stopPolling()
+            setStatus("error")
+            setMessage(String(poll.error))
+          }
+        } catch {
+          // A dropped poll is not a failed sign-in; keep waiting.
+        }
+      }, 2000)
+    } catch (err: any) {
+      setStatus("error")
+      setMessage(err.response?.data?.error?.message ?? err.message)
+    }
+  }
+
+  const submitImport = async () => {
+    setStatus("busy")
+    setMessage("")
+    try {
+      const body = mode === "file" ? { content } : { json: { OPENAI_API_KEY: apiKey } }
+      const { data } = await api.post("/oauth/codex/import", body)
+      if (!data.success) throw new Error(data.error?.message ?? "Import failed")
+      setStatus("done")
+      setMessage(data.data.message ?? "Imported.")
+      onDone()
+    } catch (err: any) {
+      setStatus("error")
+      setMessage(err.response?.data?.error?.message ?? err.message)
+    }
+  }
+
+  const ready = mode === "file" ? content.trim().length > 0 : apiKey.trim().length > 0
+
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      <div className="flex flex-wrap gap-1">
+        {(
+          [
+            ["browser", "Sign in with browser"],
+            ["file", "auth.json"],
+            ["apikey", "API key"],
+          ] as const
+        ).map(([key, label]) => (
+          <Button
+            key={key}
+            type="button"
+            size="sm"
+            variant={mode === key ? "secondary" : "ghost"}
+            onClick={() => {
+              stopPolling()
+              setMode(key)
+              setStatus("idle")
+              setMessage("")
+            }}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+
+      {mode === "browser" && (
+        <>
+          {status === "waiting" ? (
+            <>
+              <p className="flex items-center gap-2 text-sm">
+                <Spinner className="size-3.5" />
+                Waiting for you to finish signing in…
+              </p>
+              <p className="text-xs text-muted-foreground">
+                The tab did not open?{" "}
+                <a href={authUrl} target="_blank" rel="noreferrer" className="underline underline-offset-3">
+                  Open the sign-in page
+                </a>
+                .
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">
+                Signs in through OpenAI in a new tab. Use this when the browser and Waypoint are on
+                the same machine.
+              </p>
+              <Button
+                type="button"
+                onClick={startBrowserSignIn}
+                disabled={status === "busy"}
+                className="w-full"
+              >
+                {status === "busy" ? "Starting…" : "Sign in with OpenAI"}
+              </Button>
+            </>
+          )}
+        </>
+      )}
+
+      {mode === "file" && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            For a remote gateway: run <code className="font-mono">codex login</code> locally, then
+            paste the contents of <code className="font-mono">~/.codex/auth.json</code>.
+          </p>
+          <Textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            placeholder='{ "tokens": { "id_token": "…", "access_token": "…" } }'
+            className="min-h-24 font-mono text-xs"
+            spellCheck={false}
+          />
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="sr-only"
+              onChange={async (e) => {
+                const file = e.target.files?.[0]
+                if (!file) return
+                setContent(await file.text())
+              }}
+            />
+            <Upload className="size-3.5" />
+            Or choose the file
+          </label>
+        </>
+      )}
+
+      {mode === "apikey" && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Billed at standard OpenAI API rates rather than your ChatGPT plan.
+          </p>
+          <Input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="sk-..."
+          />
+        </>
+      )}
+
+      {mode !== "browser" && (
+        <Button
+          type="button"
+          onClick={submitImport}
+          disabled={!ready || status === "busy"}
+          className="w-full"
+        >
+          {status === "busy" ? "Importing…" : "Import credentials"}
+        </Button>
+      )}
+
+      {status === "done" && <p className="text-xs text-emerald-500">{message}</p>}
+      {status === "error" && <p className="text-xs text-destructive">{message}</p>}
+    </div>
+  )
 }
 
 interface AddAccountDialogProps {
   /** Provider name (API format, e.g. "xiaomi_mimo"). If set, skips provider dropdown. */
   provider?: string
-  trigger?: React.ReactNode
+  /**
+   * A custom trigger element. Typed as ReactElement (not ReactNode) because
+   * base-ui's `render` prop requires an element, not arbitrary children.
+   */
+  trigger?: React.ReactElement
 }
 
 export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccountDialogProps) {
@@ -144,14 +494,18 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {trigger || (
-          <Button>
-            <Plus size={16} className="mr-2" />
-            Add Account
-          </Button>
-        )}
-      </DialogTrigger>
+      {/* base-ui uses `render`, not asChild. A caller-supplied trigger is passed
+          through directly; otherwise fall back to the default button. */}
+      <DialogTrigger
+        render={
+          trigger ?? (
+            <Button>
+              <Plus size={16} className="mr-2" />
+              Add Account
+            </Button>
+          )
+        }
+      />
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
@@ -179,16 +533,18 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           <div className="space-y-2">
             <label className="text-sm font-medium">Priority</label>
             <Popover open={priorityOpen} onOpenChange={setPriorityOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  role="combobox"
-                  aria-expanded={priorityOpen}
-                  className="w-full justify-between font-normal"
-                >
-                  {priority || "1 (highest)"}
-                  <ChevronsUpDown className="opacity-50" />
-                </Button>
+              <PopoverTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={priorityOpen}
+                    className="w-full justify-between font-normal"
+                  />
+                }
+              >
+                {priority || "1 (highest)"}
+                <ChevronsUpDown className="opacity-50" />
               </PopoverTrigger>
               <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0">
                 <Command>
@@ -228,7 +584,15 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           {!isFixed && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Provider</label>
-              <Select value={provider} onValueChange={(v) => { setProvider(v); setEndpoint(defaultEndpoints[v] ?? ""); }}>
+              <Select
+                value={provider}
+                onValueChange={(v) => {
+                  // base-ui may emit null when cleared; the state is a plain string.
+                  if (v == null) return;
+                  setProvider(v);
+                  setEndpoint(defaultEndpoints[v] ?? "");
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Select a provider" />
                 </SelectTrigger>
@@ -250,7 +614,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           {provider === "deepseek" && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Mode</label>
-              <Select value={endpoint} onValueChange={setEndpoint}>
+              <Select value={endpoint} onValueChange={(v) => v != null && setEndpoint(v)}>
                 <SelectTrigger>
                   <SelectValue placeholder="Select mode" />
                 </SelectTrigger>
@@ -279,7 +643,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           {providerEndpoints[provider]?.length > 1 && provider !== "deepseek" && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint</label>
-              <Select value={endpoint} onValueChange={setEndpoint}>
+              <Select value={endpoint} onValueChange={(v) => v != null && setEndpoint(v)}>
                 <SelectTrigger>
                   <SelectValue placeholder="Select an endpoint" />
                 </SelectTrigger>
@@ -361,11 +725,17 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
             </>
           )}
 
-          {/* OAuth notice */}
+          {/* OAuth: a real flow, not a redirect promise. Copilot uses GitHub's
+              device flow — the operator approves a code in the browser and this
+              dialog polls until the account exists. */}
           {selectedProvider?.type === "oauth" && (
-            <p className="text-sm text-muted-foreground">
-              OAuth flow will redirect you to the provider&apos;s authorization page.
-            </p>
+            <OAuthDeviceFlow
+              provider={provider}
+              onDone={() => {
+                setOpen(false)
+                window.location.reload()
+              }}
+            />
           )}
 
           <Button

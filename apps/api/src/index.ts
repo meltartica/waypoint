@@ -5,9 +5,13 @@ import { errorHandler } from "@waypoint/utils";
 import { authRoutes } from "./routes/auth.js";
 import { providerRoutes } from "./routes/providers.js";
 import { accountRoutes } from "./routes/accounts.js";
+import { quotaRoutes } from "./routes/quota.js";
+import { modelAdminRoutes } from "./routes/models-admin.js";
+import { oauthRoutes } from "./routes/oauth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { tokenRoutes } from "./routes/tokens.js";
 import { settingsRoutes } from "./routes/settings.js";
+import { conversationRoutes } from "./routes/conversations.js";
 import { gatewayKeyRoutes } from "./routes/gateway-keys.js";
 import { pricesRoutes } from "./routes/prices.js";
 import { modelsRoutes } from "./routes/models.js";
@@ -16,6 +20,9 @@ import { responsesRoutes } from "./routes/responses.js";
 import { geminiRoutes } from "./routes/gemini.js";
 import { ollamaRoutes } from "./routes/ollama.js";
 import { mcpRoutes } from "./routes/mcp.js";
+import { userRoutes } from "./routes/users-admin.js";
+import { ensureSystemRoles } from "./services/roles-seed.js";
+import { startPriceSnapshotScheduler } from "./services/prices-scheduler.js";
 import { prisma } from "./services/prisma.js";
 import pkg from "../package.json";
 
@@ -97,6 +104,9 @@ app.get("/health", async (c) => {
 app.route("/auth", authRoutes);
 app.route("/providers", providerRoutes);
 app.route("/accounts", accountRoutes);
+app.route("/quota", quotaRoutes);
+app.route("/models", modelAdminRoutes);
+app.route("/oauth", oauthRoutes);
 app.route("/v1", chatRoutes);
 app.route("/v1", modelsRoutes);
 app.route("/v1", anthropicRoutes);
@@ -106,17 +116,48 @@ app.route("/api", ollamaRoutes);
 app.route("/mcp", mcpRoutes);
 app.route("/tokens", tokenRoutes);
 app.route("/settings", settingsRoutes);
+app.route("/conversations", conversationRoutes);
 app.route("/prices", pricesRoutes);
 app.route("/v1", gatewayKeyRoutes);
+// User administration (roles) — admin only, enforced inside the router.
+app.route("/users", userRoutes);
 
 // ─── Error Handler ─────────────────────────────────────────────────
 app.onError(errorHandler);
 
 // ─── Start Server ──────────────────────────────────────────────────
 const port = Number(process.env.PORT) || 3002;
+
+// Before serving: a fresh database has no roles, and first-run setup connects
+// the registrant to `admin`. Best-effort so a transient DB blip does not stop
+// the process from starting — the next boot retries.
+void ensureSystemRoles()
+  .then(() => console.log("🔐 Built-in roles present"))
+  .catch((err) => console.error("Could not seed built-in roles:", err?.message ?? err));
+
+/*
+ * The models.dev snapshot is what lets a model be named, priced and routed, and
+ * nothing else refreshes it. `buildModelCatalog` ignores a model with no price
+ * row, so a snapshot that predates an upstream addition makes that model
+ * invisible and unroutable — which is how `gpt-6-luna` and `space-bunny-free`
+ * came to be reported as "no catalog entry for this provider".
+ *
+ * Runs a check now (a fresh database has no rows at all) and then on a timer,
+ * because a container can run for weeks without restarting. Configure with
+ * PRICES_SYNC_INTERVAL_HOURS; `0` disables it.
+ */
+startPriceSnapshotScheduler();
+
 console.log(`🚀 Waypoint API running on http://localhost:${port}`);
 
 export default {
   port,
   fetch: app.fetch,
+  /**
+   * Bun's default idle timeout is 10s. Streaming responses can sit silent far
+   * longer than that while a reasoning model works before emitting its first
+   * token (observed TTFT of 11-21s), so the connection must not be reaped for
+   * being "idle" mid-request. 255s is Bun's maximum.
+   */
+  idleTimeout: 255,
 };

@@ -9,7 +9,11 @@ export { OpenCodeZenAdapter } from "./providers/opencode-zen-adapter.js";
 export { OpenCodeGoAdapter } from "./providers/opencode-go-adapter.js";
 export { DeepSeekWebAdapter } from "./providers/deepseek-web-adapter.js";
 export { GitHubCopilotAdapter } from "./providers/github-copilot-adapter.js";
-export { GitHubCodexAdapter } from "./providers/github-codex-adapter.js";
+export {
+  OpenAICodexAdapter,
+  CODEX_CLIENT_VERSION,
+  withClientVersion,
+} from "./providers/codex-adapter.js";
 
 export {
   OPENCODE_SESSION_HEADER,
@@ -18,7 +22,8 @@ export {
   opencodeHeaders,
 } from "./opencode-session.js";
 
-export { ProviderRouter } from "./router.js";
+export { ProviderRouter, upstreamStatus } from "./router.js";
 export { TokenCounter } from "./token-counter.js";
-export { OAuthManager } from "./oauth-manager.js";
+export { OAuthManager, oauthManager, oauthClientIds } from "./oauth-manager.js";
+export type { DeviceCodeGrant, OAuthTokens, PollResult } from "./oauth-manager.js";
 export { WebSessionManager } from "./web-session-manager.js";

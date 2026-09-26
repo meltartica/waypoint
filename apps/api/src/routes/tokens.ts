@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.js";
+import { requirePermission } from "../middleware/roles.js";
+import { may } from "../middleware/roles.js";
 import { getAnalytics, getRequestsPage, isRange, type Range } from "../services/analytics.js";
 
 export const tokenRoutes = new Hono();
@@ -12,18 +14,19 @@ function parseRange(raw: string | undefined): Range {
 
 // GET /tokens/analytics?range=hours|days|months|total[&include=users]
 // Powers the dashboard cards, graphs and breakdown tables from one payload.
-tokenRoutes.get("/analytics", async (c) => {
+tokenRoutes.get("/analytics", requirePermission("usage.view"), async (c) => {
   const userId = c.get("userId") as string;
-  const role = c.get("role") as string | undefined;
   const range = parseRange(c.req.query("range"));
   const wantsUsers = c.req.query("include") === "users";
-  const isAdmin = role === "admin";
+  // Cross-user data is a *permission*, not a role name: a custom role can be
+  // granted it without also gaining the ability to manage access.
+  const canSeeAllUsers = may(c, "usage.viewAll");
 
-  // The per-user breakdown is cross-user data: absence for non-admins, and an
-  // explicit request for it is refused rather than silently ignored.
-  if (wantsUsers && !isAdmin) {
+  // Absent for everyone without it, and an explicit request is refused rather
+  // than silently ignored, so a caller is never left thinking it got the data.
+  if (wantsUsers && !canSeeAllUsers) {
     return c.json(
-      { success: false, error: { code: "FORBIDDEN", message: "Admin role required" } },
+      { success: false, error: { code: "FORBIDDEN", message: "Missing permission: usage.viewAll" } },
       403,
     );
   }
@@ -31,14 +34,14 @@ tokenRoutes.get("/analytics", async (c) => {
   const data = await getAnalytics({
     userId,
     range,
-    includeUsers: wantsUsers && isAdmin,
+    includeUsers: wantsUsers && canSeeAllUsers,
   });
 
   return c.json({ success: true, data });
 });
 
 // GET /tokens/requests?range=hours|days|months|total&page=1&pageSize=20
-tokenRoutes.get("/requests", async (c) => {
+tokenRoutes.get("/requests", requirePermission("usage.view"), async (c) => {
   const userId = c.get("userId") as string;
   const range = parseRange(c.req.query("range"));
   const page = Math.max(1, Number(c.req.query("page")) || 1);

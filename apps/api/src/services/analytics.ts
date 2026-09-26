@@ -214,6 +214,8 @@ export async function getRequestsPage(opts: {
     id: string;
     provider: string;
     model: string;
+    /** models.dev display name, when the catalog knows this model; null otherwise. */
+    name: string | null;
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
@@ -221,7 +223,31 @@ export async function getRequestsPage(opts: {
     cost: number;
     unpriced: boolean;
     latencyMs: number;
+    /**
+     * Time to first visible token, ms. Null for buffered calls and for rows
+     * recorded before the column existed.
+     */
+    ttftMs: number | null;
+    /**
+     * Average output tokens per second across the WHOLE request
+     * (`outputTokens / latencyMs`).
+     *
+     * Deliberately not divided by the post-first-token window. That window can be
+     * tens of milliseconds — the visible text arrives in a burst after a long
+     * silent reasoning phase — while `outputTokens` also counts the tokens
+     * produced during that silence, which produced absurd figures (~1857 tok/s
+     * measured for a short reply). Averaging over the full request keeps the
+     * number meaningful and consistent with what the provider bills. The wait
+     * before the first token is reported separately as `ttftMs`.
+     */
+    tokensPerSecond: number | null;
     status: string;
+    /**
+     * HTTP-style status: 200 on success, the upstream provider's code on failure
+     * (400/401/429/5xx). Rows written before failures were recorded have no
+     * stored code, so it is derived from `status` rather than left blank.
+     */
+    statusCode: number | null;
     timestamp: Date;
   }[];
   total: number;
@@ -249,12 +275,55 @@ export async function getRequestsPage(opts: {
         cost: true,
         unpriced: true,
         latencyMs: true,
+        ttftMs: true,
         status: true,
+        statusCode: true,
+        error: true,
         timestamp: true,
       },
     }),
     prisma.request.count({ where }),
   ]);
 
-  return { items, total, page, pageSize };
+  // Attach the models.dev display name per row, using the same lookup the
+  // byModel breakdown uses: one batched query for the page's distinct pairs.
+  const nameKeys = [
+    ...new Set(
+      items
+        .map((item) => {
+          const mapped = PROVIDER_MAP[item.provider];
+          return mapped ? `${mapped}:${item.model}` : null;
+        })
+        .filter((k): k is string => k !== null),
+    ),
+  ];
+  const named = nameKeys.length
+    ? await prisma.modelPrice.findMany({
+        where: { OR: nameKeys.map((k) => ({ provider: k.split(":")[0], model: k.slice(k.indexOf(":") + 1) })) },
+        select: { provider: true, model: true, name: true },
+      })
+    : [];
+  const nameIndex = new Map(named.map((n) => [`${n.provider}:${n.model}`, n.name]));
+
+  const namedItems = items.map((item) => {
+    const mapped = PROVIDER_MAP[item.provider];
+    const name = mapped ? (nameIndex.get(`${mapped}:${item.model}`) ?? null) : null;
+
+    // Derived here so every client agrees on one definition. Null only when the
+    // request produced no output or recorded no duration.
+    const tokensPerSecond =
+      item.latencyMs > 0 && item.outputTokens > 0
+        ? item.outputTokens / (item.latencyMs / 1000)
+        : null;
+
+    // Rows predating status_code carry only the status string; map it so the log
+    // never shows a blank where a code belongs.
+    const statusCode =
+      item.statusCode ??
+      (item.status === "success" ? 200 : item.status === "rate_limited" ? 429 : 500);
+
+    return { ...item, name, tokensPerSecond, statusCode };
+  });
+
+  return { items: namedItems, total, page, pageSize };
 }

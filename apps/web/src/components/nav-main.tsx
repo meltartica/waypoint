@@ -14,6 +14,8 @@ export function NavMain({
     title: string
     url: string
     icon?: React.ReactNode
+    /** Callers filter on this before passing; kept in the type for clarity. */
+    permission?: string
   }[]
 }) {
   return (

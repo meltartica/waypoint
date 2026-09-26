@@ -3,6 +3,7 @@ import { z } from "zod";
 import { randomBytes, createHash } from "crypto";
 import { Prisma } from "@prisma/client";
 import { authMiddleware } from "../middleware/auth.js";
+import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 
 export const gatewayKeyRoutes = new Hono();
@@ -21,7 +22,7 @@ function hashKey(key: string): string {
 }
 
 // GET /v1/gateway-keys — list all keys for the user
-gatewayKeyRoutes.get("/gateway-keys", authMiddleware, async (c) => {
+gatewayKeyRoutes.get("/gateway-keys", authMiddleware, requirePermission("keys.view"), async (c) => {
   const userId = c.get("userId") as string;
 
   const keys = await prisma.gatewayKey.findMany({
@@ -51,7 +52,7 @@ gatewayKeyRoutes.get("/gateway-keys", authMiddleware, async (c) => {
 });
 
 // POST /v1/gateway-keys — create a new key
-gatewayKeyRoutes.post("/gateway-keys", authMiddleware, async (c) => {
+gatewayKeyRoutes.post("/gateway-keys", authMiddleware, requirePermission("keys.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const body = await c.req.json();
 
@@ -70,6 +71,8 @@ gatewayKeyRoutes.post("/gateway-keys", authMiddleware, async (c) => {
       days: z.array(z.number().int().min(0).max(6)),
     }).nullable().optional(),
     noLog: z.boolean().default(false),
+    /// Let requests through this key use MCP tools without sending `mcp: true`.
+    mcpDefault: z.boolean().default(false),
     autoResolve: z.boolean().default(false),
     configManage: z.boolean().default(false),
     allowedConnections: z.union([z.literal("all"), z.array(z.string())]).default("all"),
@@ -98,6 +101,7 @@ gatewayKeyRoutes.post("/gateway-keys", authMiddleware, async (c) => {
       rateLimits: parsed.data.rateLimits ?? undefined,
       schedule: parsed.data.schedule ?? undefined,
       noLog: parsed.data.noLog,
+      mcpDefault: parsed.data.mcpDefault,
       autoResolve: parsed.data.autoResolve,
       configManage: parsed.data.configManage,
       allowedConnections: parsed.data.allowedConnections,
@@ -116,7 +120,7 @@ gatewayKeyRoutes.post("/gateway-keys", authMiddleware, async (c) => {
 });
 
 // PATCH /v1/gateway-keys/:id — update a key
-gatewayKeyRoutes.patch("/gateway-keys/:id", authMiddleware, async (c) => {
+gatewayKeyRoutes.patch("/gateway-keys/:id", authMiddleware, requirePermission("keys.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
@@ -145,6 +149,7 @@ gatewayKeyRoutes.patch("/gateway-keys/:id", authMiddleware, async (c) => {
       days: z.array(z.number().int().min(0).max(6)),
     }).nullable().optional(),
     noLog: z.boolean().optional(),
+    mcpDefault: z.boolean().optional(),
     autoResolve: z.boolean().optional(),
     configManage: z.boolean().optional(),
     allowedConnections: z.union([z.literal("all"), z.array(z.string())]).optional(),
@@ -181,7 +186,7 @@ gatewayKeyRoutes.patch("/gateway-keys/:id", authMiddleware, async (c) => {
 });
 
 // DELETE /v1/gateway-keys/:id — delete a key
-gatewayKeyRoutes.delete("/gateway-keys/:id", authMiddleware, async (c) => {
+gatewayKeyRoutes.delete("/gateway-keys/:id", authMiddleware, requirePermission("keys.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
@@ -199,7 +204,7 @@ gatewayKeyRoutes.delete("/gateway-keys/:id", authMiddleware, async (c) => {
 });
 
 // POST /v1/gateway-keys/:id/rotate — rotate a key (generate new secret)
-gatewayKeyRoutes.post("/gateway-keys/:id/rotate", authMiddleware, async (c) => {
+gatewayKeyRoutes.post("/gateway-keys/:id/rotate", authMiddleware, requirePermission("keys.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 

@@ -1,0 +1,42 @@
+# Keep the build context small and stop host artifacts from clobbering the
+# dependencies installed inside the image (the Dockerfiles COPY . . after install).
+node_modules
+**/node_modules
+
+# Build output — rebuilt inside the image
+dist
+**/dist
+build
+**/build
+
+# VCS and tooling
+.git
+.gitignore
+.github
+
+# Local dev / session artifacts
+.tmp
+.bun-cache
+.home
+.agent-test
+browser-screenshots
+docs/superpowers
+
+# Environment files: secrets must come from the runtime environment, never the image
+.env
+.env.*
+!.env.example
+
+# Editor / OS noise
+.vscode
+.idea
+*.log
+Thumbs.db
+.DS_Store
+
+# Tests and scratch scripts (none are required to build)
+**/*.test.ts
+**/verify-*.ts
+**/check-*.ts
+**/extract-*.ts
+**/calibrate-*.ts

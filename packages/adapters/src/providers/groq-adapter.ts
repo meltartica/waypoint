@@ -1,4 +1,4 @@
-import Groq from "groq";
+import OpenAI from "openai";
 import type {
   ProviderAdapter,
   ChatRequest,
@@ -8,19 +8,32 @@ import type {
   TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
-import { fromOpenAIStreamChunk } from "../openai-compat.js";
+import { fromOpenAIStreamChunk , toOpenAIContent} from "../openai-compat.js";
+
+/**
+ * Groq's API is OpenAI-compatible, so this uses the OpenAI SDK against Groq's
+ * endpoint (same approach as the DeepSeek adapter).
+ *
+ * Note: the `groq` npm package is NOT this API's client — it is a tagged-template
+ * query library (groq 5.31.2 exports `groq as default`, used as a template tag),
+ * so `new Groq({apiKey})` could never have worked.
+ */
+const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
 export class GroqAdapter implements ProviderAdapter {
   name = "groq" as const;
   private counter = new TokenCounter();
 
   async chat(request: ChatRequest, account: Account): Promise<ChatResponse> {
-    const client = new Groq({ apiKey: account.apiKey ?? undefined });
+    const client = new OpenAI({
+      apiKey: account.apiKey ?? undefined,
+      baseURL: account.endpoint ?? GROQ_BASE_URL,
+    });
     const start = Date.now();
 
     const response = await client.chat.completions.create({
       model: request.model,
-      messages: request.messages.map((m) => ({ role: m.role as any, content: m.content })),
+      messages: request.messages.map((m) => ({ role: m.role as any, content: toOpenAIContent(m.content) })),
       max_tokens: request.maxTokens,
       temperature: request.temperature,
       stream: false,
@@ -45,11 +58,14 @@ export class GroqAdapter implements ProviderAdapter {
   }
 
   async *stream(request: ChatRequest, account: Account): AsyncGenerator<StreamChunk> {
-    const client = new Groq({ apiKey: account.apiKey ?? undefined });
+    const client = new OpenAI({
+      apiKey: account.apiKey ?? undefined,
+      baseURL: account.endpoint ?? GROQ_BASE_URL,
+    });
 
     const stream = await client.chat.completions.create({
       model: request.model,
-      messages: request.messages.map((m) => ({ role: m.role as any, content: m.content })),
+      messages: request.messages.map((m) => ({ role: m.role as any, content: toOpenAIContent(m.content) })),
       max_tokens: request.maxTokens,
       temperature: request.temperature,
       stream: true,

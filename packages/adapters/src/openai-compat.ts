@@ -1,10 +1,30 @@
-import type { ChatRequest, Message, StreamEvent, ToolCall, ToolChoice } from "@waypoint/types";
+import type { ChatRequest, Message, MessageContent, StreamEvent, ToolCall, ToolChoice } from "@waypoint/types";
 
 /**
  * Shared mapping for providers that speak the OpenAI Chat Completions wire
  * format (openai, deepseek, groq, mistral, opencode zen/go). They differ only in
  * auth and base URL, so the tool/message translation is identical.
  */
+
+/**
+ * Map a message body to OpenAI's content shape.
+ *
+ * A plain string passes through untouched — that is the overwhelmingly common
+ * case and stays byte-identical to before. Only a multimodal body becomes the
+ * parts array, and images use OpenAI's `image_url` form with an inline data URL
+ * because the gateway hands adapters bytes it already holds, never a hosted URL.
+ */
+export function toOpenAIContent(content: MessageContent) {
+  if (typeof content === "string") return content;
+  return content.map((part) =>
+    part.type === "text"
+      ? { type: "text" as const, text: part.text }
+      : {
+          type: "image_url" as const,
+          image_url: { url: `data:${part.mimeType};base64,${part.data}` },
+        },
+  );
+}
 
 /** OpenAI tool definitions: `{type:"function", function:{name, description, parameters}}`. */
 export function toOpenAITools(request: ChatRequest) {
@@ -56,7 +76,7 @@ export function toOpenAIMessages(messages: Message[]) {
       };
     }
 
-    return { role: m.role as "system" | "user" | "assistant", content: m.content };
+    return { role: m.role as "system" | "user" | "assistant", content: toOpenAIContent(m.content) };
   });
 }
 
@@ -112,6 +132,24 @@ export function fromOpenAIStreamChunk(chunk: any): StreamEvent[] {
 
   if (typeof delta?.content === "string" && delta.content.length > 0) {
     events.push({ type: "text", delta: delta.content });
+  }
+
+  /*
+   * Reasoning deltas, under every name in the wild.
+   *
+   * This is an OpenAI-*compatible* surface, and compatible implementations each
+   * invented their own field for chain-of-thought: DeepSeek uses
+   * `reasoning_content`, OpenRouter and several others use `reasoning`, and some
+   * emit `thinking`. None of them are in OpenAI's own schema, so all spellings
+   * are accepted rather than betting on one.
+   *
+   * Emitted as `reasoning`, never as `text` — the UI renders it in its own
+   * collapsible block, and mixing it into the answer would show the user a
+   * model's scratchpad as if it were the reply.
+   */
+  const reasoning = delta?.reasoning_content ?? delta?.reasoning ?? delta?.thinking;
+  if (typeof reasoning === "string" && reasoning.length > 0) {
+    events.push({ type: "reasoning", delta: reasoning });
   }
 
   if (Array.isArray(delta?.tool_calls)) {

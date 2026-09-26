@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
 import type { Message } from "@waypoint/types";
 
@@ -98,6 +99,21 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
 
   const userId = c.get("userId") as string;
 
+  // MCP opt-in + permission gate, in the Responses API's error envelope.
+  /*
+   * `mcpDefault` on the GatewayKey implies MCP for clients that cannot send this
+   * Waypoint-only field. An explicit `mcp: false` still wins, so a client can opt
+   * out per request; the permission check below is unaffected either way.
+   */
+  const keyImpliesMcp = c.get("mcpDefault") === true;
+  const wantsMcp =
+    body.mcp === true ||
+    (Array.isArray(body.mcp_servers) && body.mcp_servers.length > 0) ||
+    (keyImpliesMcp && body.mcp !== false);
+  if (wantsMcp && !may(c, "mcp.invoke")) {
+    return protocolError(c, "openai", "MCP tool invocation is not permitted for this account.", 403);
+  }
+
   // FunctionTool: `{type:"function", name, parameters, strict}`.
   const tools = Array.isArray(body.tools)
     ? body.tools
@@ -146,6 +162,8 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
               temperature: typeof body.temperature === "number" ? body.temperature : undefined,
               ...(tools?.length ? { tools } : {}),
               ...(body.tool_choice === "none" ? { toolChoice: "none" as const } : {}),
+              // Codex/Responses clients opt in with `mcp: true`; gated above.
+              ...(wantsMcp ? { mcp: true as const } : {}),
             })) {
               if (event.type === "text") {
                 text += event.delta;
@@ -156,6 +174,22 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
                     output_index: 0,
                     content_index: 0,
                     delta: event.delta,
+                  }),
+                );
+              } else if (event.type === "tool_result") {
+                /*
+                 * A tool the GATEWAY ran. The Responses API has no native
+                 * "already executed" item, so it is emitted as a gateway event
+                 * rather than a `function_call` — which would tell the client to
+                 * run it again.
+                 */
+                controller.enqueue(
+                  sse("response.waypoint_tool_result", {
+                    type: "response.waypoint_tool_result",
+                    tool_call_id: event.id,
+                    name: event.name,
+                    ok: event.ok,
+                    content: event.content,
                   }),
                 );
               } else if (event.type === "usage") {
@@ -208,7 +242,9 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
         headers: {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
-          Connection: "keep-alive",
+          // Hop-by-hop: setting it here made nginx report a premature upstream
+          // close on long streams. X-Accel-Buffering is the proxy-safe hint.
+          "X-Accel-Buffering": "no",
         },
       });
     }

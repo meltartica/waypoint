@@ -1,19 +1,23 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
+import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
-import { testModel } from "./providers.js";
+import { providerService } from "../services/provider.js";
 
 export const accountRoutes = new Hono();
 
 accountRoutes.use("*", authMiddleware);
 
-// List accounts
-accountRoutes.get("/", async (c) => {
-  const userId = c.get("userId") as string;
-
+/**
+ * Accounts are **instance-wide**: the provider credentials are shared
+ * infrastructure that every user routes through, so there is one pool rather
+ * than a set per user. Everyone authenticated may *read* the list (the quota
+ * page and provider cards need it); only operators and above may change it.
+ */
+accountRoutes.get("/", requirePermission("accounts.view"), async (c) => {
   const accounts = await prisma.account.findMany({
-    where: { userId },
+    where: {},
     select: {
       id: true,
       provider: true,
@@ -22,10 +26,15 @@ accountRoutes.get("/", async (c) => {
       nickname: true,
       priority: true,
       apiKey: true,
+      // Booleans only — the cookie itself is a credential and never leaves the API.
+      sessionCookie: true,
+      orgId: true,
       active: true,
       lastUsedAt: true,
       createdAt: true,
+      createdByUserId: true,
     },
+    orderBy: [{ provider: "asc" }, { priority: "asc" }],
   });
 
   // Mask API keys before sending
@@ -33,6 +42,8 @@ accountRoutes.get("/", async (c) => {
     ...a,
     apiKeyMasked: a.apiKey ? maskKey(a.apiKey) : null,
     apiKey: undefined,
+    hasSessionCookie: !!a.sessionCookie,
+    sessionCookie: undefined,
   }));
 
   return c.json({ success: true, data: masked });
@@ -43,6 +54,106 @@ function maskKey(key: string): string {
   return key.slice(0, 6) + "••••••••" + key.slice(-4);
 }
 
+/**
+ * Providers that authenticate with the **same upstream credential**.
+ *
+ * OpenCode Go and OpenCode Zen are two endpoints onto one OpenCode account: one
+ * sign-in must make both usable. They stay separate rows because each advertises
+ * a **different model list from a different base URL** and is synced on its own —
+ * only the credential is shared.
+ */
+const SHARED_CREDENTIAL_PROVIDERS: Record<string, string> = {
+  opencode_go: "opencode_zen",
+  opencode_zen: "opencode_go",
+};
+
+/**
+ * Copies credential fields onto the sibling provider's row.
+ *
+ * **Only ever touches the fields it is explicitly given.** An earlier version
+ * updated any matching row with whatever it received, which meant adding one
+ * endpoint could silently overwrite the other endpoint's live credentials with
+ * partial (or test) data. Two rules now prevent that:
+ *
+ *  1. `fields` must be non-empty, and only its own keys are written — a partial
+ *     edit can never blank a field it did not mention.
+ *  2. A credential write is **logged with a before/after fingerprint** so an
+ *     accidental overwrite is visible in the API log rather than silent.
+ *
+ * The sibling is scoped by provider only, because accounts are instance-wide.
+ */
+async function syncSiblingCredentials(
+  provider: string,
+  fields: Record<string, unknown>,
+  seed?: { createdByUserId?: string | null; nickname?: string | null; priority?: number },
+): Promise<{ provider: string; id: string; created: boolean } | null> {
+  const sibling = SHARED_CREDENTIAL_PROVIDERS[provider];
+  if (!sibling || Object.keys(fields).length === 0) return null;
+
+  const existing = await prisma.account.findFirst({
+    where: { provider: sibling },
+    orderBy: { createdAt: "asc" },
+  });
+
+  if (existing) {
+    // Never let a blank value replace a real credential: an empty string here
+    // means "the caller sent nothing useful", not "clear it". Explicit clearing
+    // goes through PATCH, which is a deliberate act.
+    const safe = Object.fromEntries(
+      Object.entries(fields).filter(([, value]) => value !== "" && value != null),
+    );
+    if (Object.keys(safe).length === 0) return { provider: sibling, id: existing.id, created: false };
+
+    console.info(
+      `[accounts] mirroring ${Object.keys(safe).join(", ")} from ${provider} onto existing ${sibling} ` +
+        `(${existing.id}); previous key fingerprint=${fingerprint(existing.apiKey)}`,
+    );
+    await prisma.account.update({ where: { id: existing.id }, data: safe });
+    return { provider: sibling, id: existing.id, created: false };
+  }
+
+  const created = await prisma.account.create({
+    data: {
+      createdByUserId: seed?.createdByUserId ?? null,
+      provider: sibling,
+      // Same nickname as the source so the pair reads as one account; the
+      // endpoint and model list stay this provider's own.
+      nickname: seed?.nickname ?? sibling,
+      priority: seed?.priority ?? 1,
+      ...fields,
+    },
+  });
+  return { provider: sibling, id: created.id, created: true };
+}
+
+/**
+ * A non-reversible short fingerprint of a credential, for logs.
+ *
+ * Enough to tell "this changed" from "this did not", without writing the secret
+ * anywhere it could be read back.
+ */
+function fingerprint(secret: string | null | undefined): string {
+  if (!secret) return "(none)";
+  let hash = 0;
+  for (let i = 0; i < secret.length; i++) hash = (hash * 31 + secret.charCodeAt(i)) | 0;
+  return `${(hash >>> 0).toString(16)}:${secret.length}`;
+}
+
+/** The credential fields that belong to the upstream account, not the endpoint. */
+function sharedCredentialFields(source: {
+  apiKey?: string | null;
+  sessionCookie?: string | null;
+  orgId?: string | null;
+}): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  // Truthy checks, not `!== undefined`: on create an absent value means "we were
+  // not given one", and must not overwrite a sibling that already has it.
+  if (source.apiKey) fields.apiKey = source.apiKey;
+  if (source.sessionCookie) fields.sessionCookie = source.sessionCookie;
+  if (source.orgId) fields.orgId = source.orgId;
+  return fields;
+}
+
 const createAccountSchema = z.object({
   provider: z.string().min(1),
   nickname: z.string().min(1),
@@ -51,10 +162,14 @@ const createAccountSchema = z.object({
   email: z.string().email().optional(),
   password: z.string().optional(),
   endpoint: z.string().optional(),
+  /** OpenCode console session cookie — see the update schema. */
+  sessionCookie: z.string().optional(),
+  /** OpenCode console organisation id (`wrk_…`) — see the update schema. */
+  orgId: z.string().optional(),
 });
 
 // Create account
-accountRoutes.post("/", async (c) => {
+accountRoutes.post("/", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const body = await c.req.json();
   const parsed = createAccountSchema.safeParse(body);
@@ -68,17 +183,31 @@ accountRoutes.post("/", async (c) => {
 
   const account = await prisma.account.create({
     data: {
-      userId,
+      // Provenance only — accounts are instance-wide, not owned.
+      createdByUserId: userId,
       provider: parsed.data.provider,
       nickname: parsed.data.nickname,
       priority: parsed.data.priority ?? 1,
       apiKey: parsed.data.apiKey,
       email: parsed.data.email,
       endpoint: parsed.data.endpoint,
+      sessionCookie: parsed.data.sessionCookie,
+      orgId: parsed.data.orgId,
     },
   });
 
-  return c.json({ success: true, data: { id: account.id, provider: account.provider } });
+  // One sign-in covers both endpoints of a shared-credential provider, so the
+  // sibling account appears without the operator adding it a second time.
+  const mirrored = await syncSiblingCredentials(account.provider, sharedCredentialFields(account), {
+    createdByUserId: userId,
+    nickname: account.nickname,
+    priority: account.priority,
+  });
+
+  return c.json({
+    success: true,
+    data: { id: account.id, provider: account.provider, mirrored },
+  });
 });
 
 // Bulk generate accounts — either a list of distinct accounts or a count + template
@@ -107,7 +236,7 @@ const bulkCreateSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-accountRoutes.post("/bulk", async (c) => {
+accountRoutes.post("/bulk", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const body = await c.req.json();
   const parsed = bulkCreateSchema.safeParse(body);
@@ -144,7 +273,7 @@ accountRoutes.post("/bulk", async (c) => {
     inputs.map((input) =>
       prisma.account.create({
         data: {
-          userId,
+          createdByUserId: userId,
           provider: input.provider,
           nickname: input.nickname,
           priority: input.priority ?? 1,
@@ -163,11 +292,11 @@ accountRoutes.post("/bulk", async (c) => {
 });
 
 // Delete account
-accountRoutes.delete("/:id", async (c) => {
+accountRoutes.delete("/:id", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
-  const account = await prisma.account.findFirst({ where: { id, userId } });
+  const account = await prisma.account.findFirst({ where: { id } });
   if (!account) {
     return c.json(
       { success: false, error: { code: "NOT_FOUND", message: "Account not found" } },
@@ -180,11 +309,11 @@ accountRoutes.delete("/:id", async (c) => {
 });
 
 // Toggle account active state
-accountRoutes.patch("/:id/toggle", async (c) => {
+accountRoutes.patch("/:id/toggle", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
-  const account = await prisma.account.findFirst({ where: { id, userId } });
+  const account = await prisma.account.findFirst({ where: { id } });
   if (!account) {
     return c.json(
       { success: false, error: { code: "NOT_FOUND", message: "Account not found" } },
@@ -200,15 +329,27 @@ accountRoutes.patch("/:id/toggle", async (c) => {
   return c.json({ success: true, data: { active: updated.active } });
 });
 
-// Update account (nickname, priority, endpoint, apiKey)
+// Update account (nickname, priority, endpoint, apiKey, sessionCookie)
 const updateAccountSchema = z.object({
   nickname: z.string().min(1),
   priority: z.number().int().min(1).optional(),
   endpoint: z.string().optional(),
   apiKey: z.string().optional(),
+  /**
+   * OpenCode's dashboard `auth` cookie. It is the only supported way to read
+   * OpenCode Go / Zen quota (no public usage API exists), so it is stored on the
+   * account the same way a web provider's session cookie is.
+   */
+  sessionCookie: z.string().optional(),
+  /**
+   * OpenCode console organisation id (`wrk_…`), sent as `x-org-id` on the quota
+   * call. Not derivable from the cookie (it is an encrypted sealed token), so it
+   * is collected alongside it.
+   */
+  orgId: z.string().optional(),
 });
 
-accountRoutes.patch("/:id", async (c) => {
+accountRoutes.patch("/:id", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
   const body = await c.req.json();
@@ -221,7 +362,7 @@ accountRoutes.patch("/:id", async (c) => {
     );
   }
 
-  const account = await prisma.account.findFirst({ where: { id, userId } });
+  const account = await prisma.account.findFirst({ where: { id } });
   if (!account) {
     return c.json(
       { success: false, error: { code: "NOT_FOUND", message: "Account not found" } },
@@ -236,18 +377,31 @@ accountRoutes.patch("/:id", async (c) => {
       priority: parsed.data.priority,
       endpoint: parsed.data.endpoint,
       apiKey: parsed.data.apiKey,
+      // `undefined` leaves the stored cookie untouched; an explicit "" clears it.
+      sessionCookie: parsed.data.sessionCookie,
+      orgId: parsed.data.orgId,
     },
   });
 
-  return c.json({ success: true, data: { id: updated.id } });
+  // Same "undefined means unchanged" rule on the sibling, but an explicit ""
+  // is a deliberate clear and must propagate — otherwise clearing the cookie on
+  // one endpoint leaves the other quoting a credential the operator revoked.
+  const siblingFields: Record<string, unknown> = {};
+  if (parsed.data.apiKey !== undefined) siblingFields.apiKey = parsed.data.apiKey;
+  if (parsed.data.sessionCookie !== undefined) siblingFields.sessionCookie = parsed.data.sessionCookie;
+  if (parsed.data.orgId !== undefined) siblingFields.orgId = parsed.data.orgId;
+
+  const mirrored = await syncSiblingCredentials(updated.provider, siblingFields);
+
+  return c.json({ success: true, data: { id: updated.id, mirrored } });
 });
 
 // Test account connection
-accountRoutes.post("/:id/test", async (c) => {
+accountRoutes.post("/:id/test", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
-  const account = await prisma.account.findFirst({ where: { id, userId } });
+  const account = await prisma.account.findFirst({ where: { id } });
   if (!account) {
     return c.json(
       { success: false, error: { code: "NOT_FOUND", message: "Account not found" } },
@@ -255,10 +409,12 @@ accountRoutes.post("/:id/test", async (c) => {
     );
   }
 
-  // Real test — make a minimal request to the provider with the stored key
+  // Real test — make a minimal request to the provider with the stored credential.
   try {
-    if (!account.apiKey) {
-      return c.json({ success: false, message: "No API key configured" });
+    // OAuth accounts (codex, github_copilot) hold an `accessToken` and no
+    // `apiKey`, so requiring a key here made every one of them untestable.
+    if (!account.apiKey && !account.accessToken) {
+      return c.json({ success: false, message: "No credential configured for this account" });
     }
 
     const model = (account.models as string[] | null)?.[0] ?? defaultModels[account.provider];
@@ -266,10 +422,10 @@ accountRoutes.post("/:id/test", async (c) => {
       return c.json({ success: false, message: `No model to test for ${account.provider}` });
     }
 
-    const result = await testModel(account.provider, model, account.apiKey, account.endpoint ?? undefined);
+    const result = await providerService.testAccount(account, model);
     return c.json({
       success: true,
-      message: `API key works — responded in ${result.latencyMs}ms`,
+      message: `Credential works — responded in ${result.latencyMs}ms`,
       data: result,
     });
   } catch (err: any) {

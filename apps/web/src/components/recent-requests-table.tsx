@@ -1,31 +1,14 @@
 "use client"
 
 import * as React from "react"
-import {
-  columnFilteringFeature,
-  columnVisibilityFeature,
-  createColumnHelper,
-  createFilteredRowModel,
-  createPaginatedRowModel,
-  createSortedRowModel,
-  FlexRender,
-  rowPaginationFeature,
-  rowSortingFeature,
-  tableFeatures,
-  useTable,
-  type ColumnVisibilityState,
-  type SortingState,
-} from "@tanstack/react-table"
-import {
-  IconChevronDown,
-  IconChevronLeft,
-  IconChevronRight,
-  IconChevronsLeft,
-  IconChevronsRight,
-  IconLayoutColumns,
-} from "@tabler/icons-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  createAppColumnHelper,
+  DataTable,
+  SortableHeader,
+} from "@/components/data-table"
+import { RequestDetailPanel } from "@/components/request-detail-panel"
 import {
   Drawer,
   DrawerClose,
@@ -36,28 +19,6 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer"
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Label } from "@/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
 import { providerLabels, providerLogos, toUrlName } from "@/pages/Providers"
 import {
   Empty,
@@ -68,31 +29,31 @@ import {
 } from "@/components/ui/empty"
 import { Inbox } from "lucide-react"
 
-const features = tableFeatures({
-  columnFilteringFeature,
-  columnVisibilityFeature,
-  rowPaginationFeature,
-  rowSortingFeature,
-  filteredRowModel: createFilteredRowModel(),
-  paginatedRowModel: createPaginatedRowModel(),
-  sortedRowModel: createSortedRowModel(),
-})
-
 export interface RecentRequest {
   id: string
   provider: string
   model: string
+  /** models.dev display name; null when the catalog does not know this model. */
+  name?: string | null
   inputTokens: number
   outputTokens: number
   cost: number
   /** True when no catalog price matched, so cost is 0 rather than an estimate. */
   unpriced?: boolean
   status: string
+  /** HTTP-style status: 200 on success, the upstream code on failure. */
+  statusCode?: number | null
+  /** Upstream error message, present only on failed rows. */
+  error?: string | null
   latencyMs: number
+  /** Time to first visible token, ms — streamed requests only. */
+  ttftMs?: number | null
+  /** Output tokens per second over the generation window; null when unknown. */
+  tokensPerSecond?: number | null
   timestamp: string
 }
 
-const columnHelper = createColumnHelper<typeof features, RecentRequest>()
+const columnHelper = createAppColumnHelper<RecentRequest>()
 
 function formatNumber(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
@@ -117,58 +78,41 @@ function ProviderCell({ provider }: { provider: string }) {
   )
 }
 
+/**
+ * Renders a request's HTTP-style status. Rows predating status codes fall back to
+ * the status string (the API derives a code for them, so this is a safety net).
+ */
+function StatusCodeBadge({ code, fallback }: { code?: number | null; fallback?: string }) {
+  if (code == null) return <Badge variant="outline">{fallback ?? "—"}</Badge>
+  return (
+    <Badge variant={code < 400 ? "default" : "destructive"} className="tabular-nums">
+      {code}
+    </Badge>
+  )
+}
+
 function RequestDrawer({ req }: { req: RecentRequest }) {
+  // Show the display name ("DeepSeek V4 Flash") rather than the routable id;
+  // fall back to the id when the catalog has no name for it.
+  const modelLabel = req.name ?? req.model
   return (
     <Drawer swipeDirection="right">
       <DrawerTrigger render={<Button variant="link" className="w-fit px-0 text-left text-foreground" />}>
-        {req.model}
+        {modelLabel}
       </DrawerTrigger>
-      <DrawerContent>
-        <DrawerHeader className="gap-1">
-          <DrawerTitle>{req.model}</DrawerTitle>
-          <DrawerDescription>
-            Request details from {providerLabels[toUrlName(req.provider)] ?? req.provider}
-          </DrawerDescription>
+      {/*
+        The shared drawer defaults to 24rem on sm+, which is too narrow for the
+        detail panel's label/value rows. Overriding the width custom property
+        rather than the component keeps other drawers unchanged.
+      */}
+      <DrawerContent className="sm:[--drawer-content-width:30rem]">
+        <DrawerHeader className="sr-only">
+          <DrawerTitle>{modelLabel}</DrawerTitle>
+          <DrawerDescription>Request detail</DrawerDescription>
         </DrawerHeader>
-        <div className="grid gap-3 px-4 text-sm">
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Status</span>
-            <Badge variant={req.status === "success" ? "default" : "destructive"}>
-              {req.status}
-            </Badge>
-          </div>
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Provider</span>
-            <span>{providerLabels[toUrlName(req.provider)] ?? req.provider}</span>
-          </div>
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Input Tokens</span>
-            <span className="tabular-nums">{formatNumber(req.inputTokens)}</span>
-          </div>
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Output Tokens</span>
-            <span className="tabular-nums">{formatNumber(req.outputTokens)}</span>
-          </div>
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Cost</span>
-            <span className="tabular-nums">
-              {req.unpriced ? (
-                <Badge variant="outline">unpriced</Badge>
-              ) : (
-                `$${req.cost.toFixed(4)}`
-              )}
-            </span>
-          </div>
-          <div className="flex justify-between border-b pb-2">
-            <span className="text-muted-foreground">Latency</span>
-            <span className="tabular-nums">{req.latencyMs}ms</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">Time</span>
-            <span className="tabular-nums">
-              {new Date(req.timestamp).toLocaleString()}
-            </span>
-          </div>
+        {/* The panel renders its own header (status, model, actions). */}
+        <div className="min-h-0 flex-1">
+          <RequestDetailPanel req={req} />
         </div>
         <DrawerFooter>
           <DrawerClose render={<Button variant="outline" />}>
@@ -182,19 +126,20 @@ function RequestDrawer({ req }: { req: RecentRequest }) {
 
 const columns = columnHelper.columns([
   columnHelper.accessor("provider", {
-    header: "Provider",
+    header: ({ column }) => <SortableHeader column={column} title="Provider" />,
     cell: ({ row }) => <ProviderCell provider={row.original.provider} />,
     enableHiding: false,
   }),
   columnHelper.accessor("model", {
-    header: "Model",
+    header: ({ column }) => <SortableHeader column={column} title="Model" />,
     cell: ({ row }) => <RequestDrawer req={row.original} />,
   }),
   columnHelper.accessor(
     (row) => row.inputTokens + row.outputTokens,
     {
       id: "tokens",
-      header: () => <div className="w-full text-right">Tokens</div>,
+        meta: { className: "w-[9%]" },
+      header: ({ column }) => <SortableHeader column={column} title="Tokens" align="right" />,
       cell: ({ row }) => (
         <div className="text-right tabular-nums">
           {formatNumber(row.original.inputTokens + row.original.outputTokens)}
@@ -203,23 +148,50 @@ const columns = columnHelper.columns([
     },
   ),
   columnHelper.accessor("latencyMs", {
-    header: () => <div className="w-full text-right">Latency</div>,
+    header: ({ column }) => <SortableHeader column={column} title="Duration" align="right" />,
     cell: ({ row }) => (
       <div className="text-right tabular-nums">{row.original.latencyMs}ms</div>
     ),
   }),
-  columnHelper.accessor("status", {
-    header: () => <div className="w-full text-right">Status</div>,
+  // Average output tokens/second across the whole request (see the API's
+  // analytics.tokensPerSecond). `-1` for unknown keeps sorting stable and places
+  // rows with no measurement (e.g. before the request finished) at one end.
+  columnHelper.accessor((row) => row.tokensPerSecond ?? -1, {
+    id: "speed",
+        meta: { className: "w-[9%]" },
+    header: ({ column }) => <SortableHeader column={column} title="Speed" align="right" />,
+    cell: ({ row }) => (
+      <div className="text-right tabular-nums">
+        {row.original.tokensPerSecond != null
+          ? `${row.original.tokensPerSecond.toFixed(0)} tok/s`
+          : "—"}
+      </div>
+    ),
+  }),
+  columnHelper.accessor("cost", {
+    header: ({ column }) => <SortableHeader column={column} title="Cost" align="right" />,
+    cell: ({ row }) => (
+      <div className="text-right tabular-nums">
+        {row.original.unpriced ? (
+          <Badge variant="outline">unpriced</Badge>
+        ) : (
+          `$${row.original.cost.toFixed(4)}`
+        )}
+      </div>
+    ),
+  }),
+  columnHelper.accessor((row) => row.statusCode ?? 0, {
+    id: "status",
+        meta: { className: "w-[8%]" },
+    header: ({ column }) => <SortableHeader column={column} title="Status" align="right" />,
     cell: ({ row }) => (
       <div className="text-right">
-        <Badge variant={row.original.status === "success" ? "default" : "destructive"}>
-          {row.original.status}
-        </Badge>
+        <StatusCodeBadge code={row.original.statusCode} fallback={row.original.status} />
       </div>
     ),
   }),
   columnHelper.accessor("timestamp", {
-    header: () => <div className="w-full text-right">Time</div>,
+    header: ({ column }) => <SortableHeader column={column} title="Time" align="right" />,
     cell: ({ row }) => (
       <div className="text-right whitespace-nowrap text-muted-foreground tabular-nums">
         {new Date(row.original.timestamp).toLocaleString(undefined, {
@@ -242,35 +214,6 @@ export function RecentRequestsDataTable({
   loading: boolean
   error: boolean
 }) {
-  const [columnVisibility, setColumnVisibility] =
-    React.useState<ColumnVisibilityState>({})
-  const [sorting, setSorting] = React.useState<SortingState>([])
-  const [pagination, setPagination] = React.useState({
-    pageIndex: 0,
-    pageSize: 10,
-  })
-
-  const table = useTable({
-    features,
-    data,
-    columns,
-    state: { sorting, columnVisibility, pagination },
-    getRowId: (row) => row.id,
-    onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
-    onPaginationChange: setPagination,
-  })
-
-  if (loading) {
-    return (
-      <div className="space-y-3 p-4">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <div key={i} className="h-8 w-full animate-pulse rounded-md bg-muted" />
-        ))}
-      </div>
-    )
-  }
-
   if (error) {
     return (
       <div className="p-8 text-center text-sm text-muted-foreground">
@@ -279,7 +222,7 @@ export function RecentRequestsDataTable({
     )
   }
 
-  if (data.length === 0) {
+  if (!loading && data.length === 0) {
     return (
       <Empty className="border-0">
         <EmptyHeader>
@@ -295,141 +238,22 @@ export function RecentRequestsDataTable({
     )
   }
 
+  /*
+   * Pagination and the column menu are enabled here and nowhere else: this is
+   * the one table long enough to need them. Everything else — sorting, the
+   * sticky header, the scroll cap, the loading skeleton — comes from the shared
+   * `DataTable`, which is where this table's original implementation now lives.
+   */
   return (
-    <div className="flex flex-col gap-4">
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <TableHeader className="sticky top-0 z-10 bg-muted">
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id} colSpan={header.colSpan}>
-                    {header.isPlaceholder ? null : (
-                      <FlexRender header={header} />
-                    )}
-                  </TableHead>
-                ))}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody>
-            {table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow key={row.id}>
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>
-                      <FlexRender cell={cell} />
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center">
-                  No results.
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </div>
-      <div className="flex items-center justify-end px-4">
-        <div className="flex w-full items-center gap-8 lg:w-fit">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm">
-                <IconLayoutColumns />
-                <span className="hidden lg:inline">Customize Columns</span>
-                <IconChevronDown />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              {table
-                .getAllColumns()
-                .filter(
-                  (column) =>
-                    typeof column.accessorFn !== "undefined" &&
-                    column.getCanHide(),
-                )
-                .map((column) => (
-                  <DropdownMenuCheckboxItem
-                    key={column.id}
-                    className="capitalize"
-                    checked={column.getIsVisible()}
-                    onCheckedChange={(value) => column.toggleVisibility(!!value)}
-                  >
-                    {column.id}
-                  </DropdownMenuCheckboxItem>
-                ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <div className="hidden items-center gap-2 lg:flex">
-            <Label htmlFor="rows-per-page" className="text-sm font-medium">
-              Rows per page
-            </Label>
-            <Select
-              value={`${table.state.pagination.pageSize}`}
-              onValueChange={(value) => table.setPageSize(Number(value))}
-            >
-              <SelectTrigger size="sm" className="w-20" id="rows-per-page">
-                <SelectValue placeholder={table.state.pagination.pageSize} />
-              </SelectTrigger>
-              <SelectContent side="top">
-                {[10, 20, 30, 40, 50].map((pageSize) => (
-                  <SelectItem key={pageSize} value={`${pageSize}`}>
-                    {pageSize}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex w-fit items-center justify-center text-sm font-medium">
-            Page {table.state.pagination.pageIndex + 1} of {table.getPageCount()}
-          </div>
-          <div className="ml-auto flex items-center gap-2 lg:ml-0">
-            <Button
-              variant="outline"
-              className="hidden size-8 lg:flex"
-              size="icon"
-              onClick={() => table.setPageIndex(0)}
-              disabled={!table.getCanPreviousPage()}
-            >
-              <span className="sr-only">Go to first page</span>
-              <IconChevronsLeft />
-            </Button>
-            <Button
-              variant="outline"
-              className="size-8"
-              size="icon"
-              onClick={() => table.previousPage()}
-              disabled={!table.getCanPreviousPage()}
-            >
-              <span className="sr-only">Go to previous page</span>
-              <IconChevronLeft />
-            </Button>
-            <Button
-              variant="outline"
-              className="size-8"
-              size="icon"
-              onClick={() => table.nextPage()}
-              disabled={!table.getCanNextPage()}
-            >
-              <span className="sr-only">Go to next page</span>
-              <IconChevronRight />
-            </Button>
-            <Button
-              variant="outline"
-              className="hidden size-8 lg:flex"
-              size="icon"
-              onClick={() => table.setPageIndex(table.getPageCount() - 1)}
-              disabled={!table.getCanNextPage()}
-            >
-              <span className="sr-only">Go to last page</span>
-              <IconChevronsRight />
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <DataTable
+      columns={columns}
+      data={data}
+      loading={loading}
+      emptyLabel="No requests."
+      getRowId={(row) => row.id}
+      pagination
+      columnToggle
+      initialPageSize={10}
+    />
   )
 }

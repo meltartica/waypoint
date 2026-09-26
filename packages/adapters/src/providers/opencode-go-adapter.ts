@@ -27,7 +27,7 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
       apiKey: account.apiKey ?? undefined,
       baseURL: account.endpoint ?? "https://opencode.ai/zen/go/v1",
       // Go needs a stable session id per conversation for routing + prompt caching.
-      defaultHeaders: opencodeHeaders(opencodeSessionId(request, account.userId)),
+      defaultHeaders: opencodeHeaders(opencodeSessionId(request, request.callerUserId ?? "")),
     });
     const start = Date.now();
 
@@ -69,7 +69,7 @@ export class OpenCodeGoAdapter implements ProviderAdapter {
     const client = new OpenAI({
       apiKey: account.apiKey ?? undefined,
       baseURL: account.endpoint ?? "https://opencode.ai/zen/go/v1",
-      defaultHeaders: opencodeHeaders(opencodeSessionId(request, account.userId)),
+      defaultHeaders: opencodeHeaders(opencodeSessionId(request, request.callerUserId ?? "")),
     });
 
     const tools = toOpenAITools(request);

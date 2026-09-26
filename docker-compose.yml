@@ -1,3 +1,14 @@
+# Waypoint — full stack: postgres, redis, api, web.
+#
+#   docker compose up -d --build
+#
+# Then:  http://localhost:3000        the dashboard
+#        http://localhost:3000/v1/models   OpenAI-compatible surface (proxied)
+#        http://localhost:3000/mcp/<slug>  MCP gateway (proxied)
+#
+# Everything is reachable through the web origin (port 3000) because nginx
+# proxies /api, /v1, /v1beta and /mcp to the api container. The api port is also
+# published for direct/admin access.
 services:
   postgres:
     image: postgres:16-alpine
@@ -10,7 +21,7 @@ services:
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U waypoint"]
+      test: ["CMD-SHELL", "pg_isready -U waypoint -d waypoint_db"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -25,6 +36,43 @@ services:
       timeout: 5s
       retries: 5
 
+  # Web search for the QuickChat toggle.
+  #
+  # Self-hosted rather than a hosted API or a scraped public engine, for three
+  # measured reasons: public SearXNG instances sit behind bot walls (baresearch.org
+  # answers "Making sure you're not a bot!" to every request), DuckDuckGo's HTML
+  # endpoint allows exactly ONE query per IP before returning a 202 challenge page
+  # that does not clear after 30s, and every commercial search API needs a key.
+  #
+  # Running it here means searches originate from THIS container's address, so
+  # none of those walls apply, there is no key to manage, no per-query cost, and
+  # no third party seeing what is searched.
+  searxng:
+    build:
+      context: ./docker/searxng
+      dockerfile: Dockerfile
+    environment:
+      # The JSON API is OFF by default and this is the only reason the gateway can
+      # parse results at all — without it every response is HTML.
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+    volumes:
+      # Named volume, like every other service here: SearXNG writes its generated
+      # secret key and caches at runtime, and those must not land in the repo. A
+      # host bind mount would also need Docker Desktop file sharing enabled for
+      # the project drive, which a fresh clone would not have.
+      - searxng_data:/etc/searxng
+    ports:
+      # Published so the endpoint can be inspected directly while debugging; the
+      # api reaches it over the compose network as searxng:8080.
+      - "8888:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
   api:
     build:
       context: .
@@ -36,14 +84,51 @@ services:
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-key-change-me}
+      # Same origin as the web service, so browser calls from :3000 are allowed.
       CORS_ORIGIN: http://localhost:3000
+      # How stale the models.dev price snapshot may get before the API refreshes
+      # it, in hours. The snapshot is what makes a model nameable, priceable and
+      # routable, so a stale one silently hides newly added models. Set 0 to
+      # disable the automatic refresh (and its outbound calls) entirely.
+      PRICES_SYNC_INTERVAL_HOURS: ${PRICES_SYNC_INTERVAL_HOURS:-24}
+      # Web search backend for the QuickChat toggle. Points at the compose-network
+      # address, not localhost, because the api runs in its own container.
+      SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
+      # Optional upgrade: when set, search uses Firecrawl instead of SearXNG.
+      # Absent by default, so the keyless local instance is the working default.
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
     ports:
+      # Published for direct API access; the dashboard reaches it over the
+      # compose network as api:3001, so this is optional.
       - "3001:3001"
+      # Codex sign-in. OpenAI's Codex OAuth client has exactly one registered
+      # callback — http://localhost:1455/auth/callback — so the api holds that
+      # port open for the duration of a sign-in and must be reachable on it from
+      # the browser's localhost. Without this mapping the browser cannot deliver
+      # the code and every attempt dies as `invalid_authorize_request`.
+      - "1455:1455"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # Not `service_healthy`: search is a feature, not a dependency. A SearXNG
+      # that is slow to start must not stop the gateway from serving chat.
+      searxng:
+        condition: service_started
+    healthcheck:
+      # bun is present in the image, so use fetch rather than curl/wget.
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
 
   web:
     build:
@@ -52,7 +137,9 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   postgres_data:
+  searxng_data:

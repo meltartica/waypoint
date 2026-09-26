@@ -1,12 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type {
-  ProviderAdapter,
-  ChatRequest,
-  ChatResponse,
-  Account,
-  StreamChunk,
-  TokenUsage,
-} from "@waypoint/types";
+import { contentToText, type ProviderAdapter, type ChatRequest, type ChatResponse, type Account, type StreamChunk, type TokenUsage } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
 import {
   fromAnthropicStopReason,
@@ -34,7 +27,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     const response = await client.messages.create({
       model: request.model,
       max_tokens: request.maxTokens ?? 4096,
-      system: systemMsg?.content,
+      system: systemMsg ? contentToText(systemMsg.content) : undefined,
       messages: toAnthropicMessages(conversationMsgs) as any,
       temperature: request.temperature,
       ...(tools ? { tools } : {}),
@@ -78,7 +71,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     const stream = client.messages.stream({
       model: request.model,
       max_tokens: request.maxTokens ?? 4096,
-      system: systemMsg?.content,
+      system: systemMsg ? contentToText(systemMsg.content) : undefined,
       messages: toAnthropicMessages(conversationMsgs) as any,
       temperature: request.temperature,
       ...(tools ? { tools } : {}),
@@ -111,6 +104,10 @@ export class AnthropicAdapter implements ProviderAdapter {
       if (event.type === "content_block_delta") {
         if (event.delta.type === "text_delta") {
           yield { id: "", events: [{ type: "text", delta: event.delta.text }] };
+        } else if (event.delta.type === "thinking_delta") {
+          // Extended thinking. Kept off the `text` channel so the scratchpad
+          // never reaches the assistant's visible reply.
+          yield { id: "", events: [{ type: "reasoning", delta: event.delta.thinking }] };
         } else if (event.delta.type === "input_json_delta") {
           yield {
             id: "",

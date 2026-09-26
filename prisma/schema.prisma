@@ -11,22 +11,183 @@ model User {
   name         String?
   email        String   @unique
   passwordHash String   @map("password_hash")
-  role         String   @default("user")
+  /**
+   * The role this user holds. A role carries the permissions; the user carries
+   * only the reference, so changing what a role means changes it for everyone
+   * holding it — which is the point of roles.
+   */
+  roleId       String   @map("role_id")
+  role         Role     @relation(fields: [roleId], references: [id])
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  accounts    Account[]
-  requests    Request[]
-  gatewayKeys GatewayKey[]
-  mcpServers  McpServer[]
+  requests        Request[]
+  gatewayKeys     GatewayKey[]
+  mcpServers      McpServer[]
+  /** Accounts this user added. Provenance only — accounts are not owned. */
+  accountsCreated Account[]    @relation("AccountCreatedBy")
+  conversations   Conversation[]
+  savedPrompts    SavedPrompt[]
 
   @@map("users")
 }
 
+/**
+ * A chat conversation.
+ *
+ * Persisted server-side rather than in the browser so a transcript survives a
+ * refresh, a different browser and a container restart — and so the same history
+ * is visible wherever the user signs in. Messages live in their own table rather
+ * than a JSON blob on this row: a long conversation is appended to constantly,
+ * and rewriting the whole blob on every turn would grow more expensive as the
+ * conversation got longer, which is precisely backwards.
+ */
+model Conversation {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /** Auto-derived from the first user message; renameable. */
+  title String @default("New chat")
+
+  /**
+   * Pinned conversations sort above everything in the history list, regardless of
+   * recency — the ones you return to should not sink as you start new ones.
+   */
+  pinned Boolean @default(false)
+
+  /**
+   * Per-conversation generation settings.
+   *
+   * Stored as nullable columns rather than a JSON blob so a future migration can
+   * add one without rewriting anything, and so "unset" is distinguishable from
+   * "set to the default value" — the client falls back to its own defaults only
+   * when these are null.
+   */
+  systemPrompt String?  @map("system_prompt")
+  temperature  Float?
+  maxTokens    Int?     @map("max_tokens")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  messages ConversationMessage[]
+
+  /**
+   * The history list sorts by `updatedAt` inside each date group, so this index
+   * is what keeps that list fast as conversations accumulate. Sorted DESC because
+   * the list always reads newest-first.
+   */
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("conversations")
+}
+
+/**
+ * One message in a conversation.
+ *
+ * `segments` holds the ordered thought / tool / text sequence exactly as the
+ * transcript rendered it, so reopening a conversation shows the real turn —
+ * including the reasoning and the tool calls that produced the answer. Storing
+ * only the final text would silently drop the context that made the answer make
+ * sense, and a tool-backed answer would look like a guess.
+ */
+model ConversationMessage {
+  id             String       @id @default(cuid())
+  conversationId String       @map("conversation_id")
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  role    String // "user" | "assistant"
+  /** User messages only: exactly what they typed. */
+  content String @default("")
+
+  /** Assistant only: the ordered `Segment[]` from the client. */
+  segments Json?
+
+  /**
+   * Files attached to a user turn.
+   *
+   * Only the NAME and size are stored. The extracted text was folded into the
+   * request that has already been answered, and keeping document contents in the
+   * database would mean retaining a copy of the user's file indefinitely for no
+   * functional gain — the transcript only needs to say a file was attached.
+   */
+  attachments Json?
+
+  /** Assistant-only metadata, for the footer line and the model badge. */
+  provider     String?
+  model        String?
+  tokens       Int?
+  latencyMs    Int?     @map("latency_ms")
+  outputTokens Int?     @map("output_tokens")
+  ttftMs       Int?     @map("ttft_ms")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([conversationId, createdAt])
+  @@map("conversation_messages")
+}
+
+/**
+ * A reusable prompt, insertable into the composer.
+ *
+ * `body` is the prompt text; `title` is what the picker shows. Kept per-user and
+ * deliberately plain — a saved prompt is a snippet, not a template engine, and
+ * adding variables would make the common case (paste a paragraph you reuse)
+ * worse to author.
+ */
+model SavedPrompt {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title String
+  body  String
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("saved_prompts")
+}
+
+/**
+ * A named set of permissions.
+ *
+ * `permissions` holds keys from the catalog in `@waypoint/types`
+ * (`packages/types/src/permissions.ts`), or the wildcard `*` for "everything,
+ * including permissions added later". Roles are freely creatable and editable;
+ * the three seeded ones are marked `system` and cannot be deleted, because the
+ * server's own checks and the first-run admin depend on `admin` existing.
+ */
+model Role {
+  id          String   @id @default(cuid())
+  /** Stable lowercase identifier, e.g. "operator". Unique. */
+  name        String   @unique
+  label       String
+  description String?
+  /** Permission keys, or ["*"]. Validated against the catalog on write. */
+  permissions String[]
+  /** Seeded roles: editable, but not deletable. */
+  system      Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users User[]
+
+  @@map("roles")
+}
+
 model Account {
-  id       String @id @default(cuid())
-  userId   String @map("user_id")
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id String @id @default(cuid())
+
+  /**
+   * Accounts are **instance-wide infrastructure**, not a user's property: the
+   * provider credentials are shared by everyone routing through the gateway, so
+   * each user does not bring their own. Nullable and audit-only — routing never
+   * filters on it.
+   */
+  createdByUserId String? @map("created_by_user_id")
+  createdBy       User?   @relation("AccountCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
 
   // Provider identifier
   provider String // "openai", "anthropic", "groq", "deepseek_web", etc.
@@ -48,6 +209,12 @@ model Account {
   sessionToken      String?   @db.Text @map("session_token")
   sessionExpiresAt  DateTime? @map("session_expires_at")
 
+  /// OpenCode console organisation id (`wrk_…`). The console's quota API is
+  /// addressed by organisation and requires it as the `x-org-id` header, and it
+  /// is NOT derivable from the session cookie — the cookie is a sealed Iron
+  /// token whose payload is encrypted, so the id has to be stored.
+  orgId             String?   @db.Text @map("org_id")
+
   // Metadata
   nickname        String?   @map("nickname")
   priority        Int       @default(0) @map("priority") // 1 = highest priority
@@ -59,8 +226,25 @@ model Account {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  @@index([userId, provider])
+  // Routing looks accounts up by provider and active state, never by owner.
+  @@index([provider, active])
   @@map("accounts")
+}
+
+/// A model the operator has switched off in the dashboard.
+///
+/// Rows are **disable markers**, not an enable list, so the default is
+/// everything on: a model that has never been touched has no row here and is
+/// advertised normally. Keyed by `(provider, model)` because one model id can be
+/// routable through several providers and they are disabled independently.
+model DisabledModel {
+  id        String   @id @default(cuid())
+  provider  String
+  model     String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([provider, model])
+  @@map("disabled_models")
 }
 
 model Request {
@@ -82,8 +266,35 @@ model Request {
   unpriced     Boolean  @default(false) // true when no catalog price matched
   latencyMs    Int      @map("latency_ms") // Response time
 
+  /// Time to first visible token, in ms. Only meaningful for streamed requests
+  /// (reasoning models can stay silent for 10-25s before any content), so it is
+  /// null for buffered calls and for rows written before this column existed.
+  ttftMs       Int?     @map("ttft_ms")
+
   status       String // "success", "failed", "rate_limited"
+  /// HTTP-style status for the row: 200 on success, otherwise the upstream
+  /// provider's status (400/401/429/5xx). Null on rows written before failures
+  /// were recorded; readers fall back to deriving it from `status`.
+  statusCode   Int?     @map("status_code")
   error        String?
+
+  // ─── Caller attribution ───────────────────────────────────────────
+  //
+  // Which credential made the call, and from where. All nullable: rows written
+  // before these columns existed, and callers who presented a dashboard JWT
+  // rather than a gateway key, legitimately have nothing here.
+  //
+  /// The `GatewayKey` used, when one was. Stored as a soft reference (no FK) so
+  /// deleting a key does not rewrite history — the prefix below stays readable.
+  gatewayKeyId     String? @map("gateway_key_id")
+  /// The key's display prefix (`sk_abc123...`), kept so the log still identifies
+  /// the credential after the key row is gone.
+  gatewayKeyPrefix String? @map("gateway_key_prefix")
+  /// Client User-Agent, e.g. `opencode/0.4.2`.
+  userAgent        String? @map("user_agent")
+  /// Client IP as seen through the proxy (nginx sets X-Real-IP / X-Forwarded-For,
+  /// so this is the real caller, not the proxy). Raw, not truncated.
+  clientIp         String? @map("client_ip")
 
   timestamp    DateTime @default(now())
 
@@ -170,6 +381,20 @@ model GatewayKey {
   autoResolve    Boolean   @default(false) @map("auto_resolve")
   configManage   Boolean   @default(false) @map("config_manage")
 
+  /// Let requests made with this key use MCP tools WITHOUT asking.
+  ///
+  /// The `mcp: true` request field is a Waypoint extension, so a stock
+  /// OpenAI-compatible client (DSH, OpenCode) has no way to send it. This makes
+  /// the capability reachable from those clients by attaching it to the
+  /// credential instead of the request.
+  ///
+  /// Defaults to false, and that default is deliberate: turning it on means the
+  /// MODEL can trigger every `invocable` MCP server on every request through
+  /// this key, with no per-conversation opt-in left. It does NOT bypass
+  /// `mcp.invoke` — that is still checked — so the effective gate becomes the
+  /// key's owner holding the permission plus the per-server switch.
+  mcpDefault     Boolean   @default(false) @map("mcp_default")
+
   // Connections
   allowedConnections Json  @default("\"all\"") @map("allowed_connections") // "all" or ["openai", "anthropic"]
 
@@ -211,6 +436,32 @@ model McpServer {
   url       String?
 
   enabled   Boolean  @default(true)
+
+  /// Whether a MODEL may call this server's tools during a chat request.
+  ///
+  /// Defaults to false, and that default is the security boundary. A registered
+  /// server is reachable by external MCP clients at /mcp/<slug> the moment it
+  /// exists — but letting a model choose to run it is a different act: for a
+  /// stdio server it means a model's decision spawns a local process with this
+  /// API's privileges. Existing servers therefore do NOT become model-callable
+  /// when this feature ships; an operator opts each one in deliberately.
+  invocable Boolean  @default(false)
+
+  // ─── Health ───────────────────────────────────────────────────────
+  //
+  // Last known reachability, refreshed when the dashboard loads (and on demand).
+  //
+  /// "ok" | "error". NULL means NEVER CHECKED — deliberately distinct from
+  /// "checked and failing", so the UI can show grey rather than claiming a
+  /// server works when nothing has tested it.
+  status        String?   @map("status")
+  /// Human-readable detail: the tool count when ok, the failure reason when not.
+  statusMessage String?   @map("status_message")
+  /// Tools the server advertised on the last successful check.
+  toolCount     Int?      @map("tool_count")
+  /// When the last check completed, for the staleness window.
+  lastCheckedAt DateTime? @map("last_checked_at")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 

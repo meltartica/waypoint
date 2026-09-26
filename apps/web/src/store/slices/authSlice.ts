@@ -1,6 +1,10 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
-interface AuthState {
+/**
+ * Exported so `store`'s inferred type can be named — an unexported type used by
+ * an exported variable triggers TS4023 in the barrel.
+ */
+export interface AuthState {
   accessToken: string | null;
   refreshToken: string | null;
   userId: string | null;

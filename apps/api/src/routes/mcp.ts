@@ -1,12 +1,15 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
+import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 import {
   callMcpServer,
+  checkServerHealth,
   initializeServer,
   listServerTools,
   PROTOCOL_VERSION,
+  STATUS_TTL_MS,
   type JsonRpcMessage,
   type McpServerRecord,
 } from "../services/mcp.js";
@@ -23,6 +26,7 @@ const toRecord = (row: any): McpServerRecord => ({
   env: row.env,
   url: row.url,
   enabled: row.enabled,
+  invocable: row.invocable,
 });
 
 /** Lowercase, url-safe, no leading/trailing dashes. */
@@ -41,6 +45,51 @@ const slugSchema = z
  *  - a JSON-RPC *request* gets 200 (JSON); a *notification/response* gets 202 with no body
  *  - GET returns 405 when server-initiated streams are unsupported (not an error)
  */
+/**
+ * Check every server, concurrently.
+ *
+ * **Registered BEFORE `POST /:slug`, and that ordering is load-bearing.** Hono
+ * dispatches to the first route matching a pattern, so with the wildcard first
+ * this path was treated as a slug named "check-all" and answered `406 Not
+ * Acceptable` by the public gateway handler — the dashboard endpoint never ran.
+ * Hono prefers a static segment over a param only when it is declared first, so
+ * moving this above `/:slug` is the fix, not a workaround.
+ *
+ * Bounded by `Promise.allSettled` so one hung server cannot block the rest or
+ * reject the batch — a status sweep that fails wholesale is useless precisely
+ * when something is broken.
+ */
+mcpRoutes.post("/check-all", authMiddleware, requirePermission("mcp.view"), async (c) => {
+  const userId = c.get("userId") as string;
+  const rows = await prisma.mcpServer.findMany({ where: { userId } });
+
+  const results = await Promise.allSettled(
+    rows.map(async (row) => {
+      const health = await checkServerHealth(toRecord(row));
+      await prisma.mcpServer.update({
+        where: { id: row.id },
+        data: {
+          status: health.ok ? "ok" : "error",
+          statusMessage: health.message,
+          toolCount: health.toolCount,
+          lastCheckedAt: new Date(),
+        },
+      });
+      return { id: row.id, slug: row.slug, ...health };
+    }),
+  );
+
+  return c.json({
+    success: true,
+    data: {
+      checked: results.length,
+      ok: results.filter((r) => r.status === "fulfilled" && r.value.ok).length,
+      failed: results.filter((r) => r.status === "fulfilled" && !r.value.ok).length,
+    },
+  });
+});
+
+/* ── Public MCP gateway (registered last: these wildcards match ANY slug) ── */
 mcpRoutes.post("/:slug", async (c) => {
   const slug = c.req.param("slug");
 
@@ -137,21 +186,74 @@ const serverSchema = z.object({
   env: z.record(z.string(), z.string()).optional(),
   url: z.string().url().optional(),
   enabled: z.boolean().default(true),
+  /*
+   * Whether a MODEL may call this server during a chat request.
+   *
+   * Defaults to false on create. Registration and model-invocation are separate
+   * decisions: a server added for an external MCP client must not silently
+   * become callable by a model, which for a stdio server means a model's choice
+   * spawns a local process with this API's privileges.
+   */
+  invocable: z.boolean().default(false),
 });
 
-mcpRoutes.get("/", authMiddleware, async (c) => {
+mcpRoutes.get("/", authMiddleware, requirePermission("mcp.view"), async (c) => {
   const userId = c.get("userId") as string;
   const servers = await prisma.mcpServer.findMany({
     where: { userId },
     orderBy: { createdAt: "asc" },
   });
+
+  /*
+   * Refresh stale health in the BACKGROUND and return immediately.
+   *
+   * Two reasons this is not awaited:
+   *
+   *  1. A stdio check spawns a process and can take seconds. Blocking the list on
+   *     it would make the MCP page as slow as its slowest server.
+   *  2. A hanging server would otherwise hang the page.
+   *
+   * The window matters: without it, every page load re-probes every server, so a
+   * dashboard left open on auto-refresh would spawn processes continuously.
+   * Stale results are reused until STATUS_TTL_MS passes.
+   */
+  const now = Date.now();
+  const stale = servers.filter(
+    (s) => !s.lastCheckedAt || now - s.lastCheckedAt.getTime() > STATUS_TTL_MS,
+  );
+
+  if (stale.length > 0) {
+    void Promise.allSettled(
+      stale.map(async (row) => {
+        const health = await checkServerHealth(toRecord(row));
+        await prisma.mcpServer.update({
+          where: { id: row.id },
+          data: {
+            status: health.ok ? "ok" : "error",
+            statusMessage: health.message,
+            toolCount: health.toolCount,
+            lastCheckedAt: new Date(),
+          },
+        });
+      }),
+    ).catch(() => {
+      // Best-effort: a failed sweep must never break the list.
+    });
+  }
+
   return c.json({
     success: true,
-    data: servers.map((s) => ({ ...s, endpoint: `/mcp/${s.slug}` })),
+    data: servers.map((s) => ({
+      ...s,
+      endpoint: `/mcp/${s.slug}`,
+      // Tell the client whether a fresh result is still coming, so it can poll
+      // once instead of guessing how long to wait.
+      stale: !s.lastCheckedAt || now - s.lastCheckedAt.getTime() > STATUS_TTL_MS,
+    })),
   });
 });
 
-mcpRoutes.post("/", authMiddleware, async (c) => {
+mcpRoutes.post("/", authMiddleware, requirePermission("mcp.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const parsed = serverSchema.safeParse(await c.req.json().catch(() => null));
 
@@ -186,7 +288,7 @@ mcpRoutes.post("/", authMiddleware, async (c) => {
   return c.json({ success: true, data: { ...created, endpoint: `/mcp/${created.slug}` } });
 });
 
-mcpRoutes.patch("/:id", authMiddleware, async (c) => {
+mcpRoutes.patch("/:id", authMiddleware, requirePermission("mcp.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
@@ -197,11 +299,34 @@ mcpRoutes.patch("/:id", authMiddleware, async (c) => {
 
   const body = await c.req.json().catch(() => ({}));
 
+  /*
+   * Validate what the CREATE path validates.
+   *
+   * PATCH previously checked only `slug`, so an edit could write a blank name or
+   * a transport the create schema rejects — the two paths disagreed on what a
+   * valid server is. Fields that are present are checked; absent ones are left
+   * alone, so a partial update stays partial.
+   */
+  const merged = {
+    name: typeof body.name === "string" ? body.name : existing.name,
+    slug: typeof body.slug === "string" ? body.slug : existing.slug,
+    transport: typeof body.transport === "string" ? body.transport : existing.transport,
+    command: typeof body.command === "string" ? body.command : existing.command,
+    url: typeof body.url === "string" ? body.url : existing.url,
+  };
+
+  const check = serverSchema.safeParse({
+    name: merged.name,
+    slug: merged.slug,
+    transport: merged.transport,
+    ...(merged.command ? { command: merged.command } : {}),
+    ...(merged.url ? { url: merged.url } : {}),
+  });
+  if (!check.success) {
+    return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: check.error.message } }, 400);
+  }
+
   if (typeof body.slug === "string" && body.slug !== existing.slug) {
-    const parsedSlug = slugSchema.safeParse(body.slug);
-    if (!parsedSlug.success) {
-      return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: parsedSlug.error.message } }, 400);
-    }
     const clash = await prisma.mcpServer.findUnique({ where: { slug: body.slug } });
     if (clash) {
       return c.json(
@@ -210,6 +335,22 @@ mcpRoutes.patch("/:id", authMiddleware, async (c) => {
       );
     }
   }
+
+  /*
+   * Changing the connection invalidates the stored health.
+   *
+   * A green status was earned by the OLD command/args/env/url, so keeping it
+   * would show "Reachable" for a configuration nothing has ever tested — the
+   * exact false confidence the status column exists to prevent. Cleared to null
+   * (rendered grey, "Not checked") and re-checked on the next page load.
+   *
+   * A rename or a toggle does NOT clear it: those cannot change reachability.
+   */
+  const connectionChanged =
+    (typeof body.command === "string" && body.command !== existing.command) ||
+    (Array.isArray(body.args) && JSON.stringify(body.args) !== JSON.stringify(existing.args)) ||
+    (body.env != null && JSON.stringify(body.env) !== JSON.stringify(existing.env)) ||
+    (typeof body.url === "string" && body.url !== existing.url);
 
   const updated = await prisma.mcpServer.update({
     where: { id },
@@ -221,13 +362,17 @@ mcpRoutes.patch("/:id", authMiddleware, async (c) => {
       ...(body.env && typeof body.env === "object" ? { env: body.env } : {}),
       ...(typeof body.url === "string" ? { url: body.url } : {}),
       ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+      ...(typeof body.invocable === "boolean" ? { invocable: body.invocable } : {}),
+      ...(connectionChanged
+        ? { status: null, statusMessage: null, toolCount: null, lastCheckedAt: null }
+        : {}),
     },
   });
 
   return c.json({ success: true, data: { ...updated, endpoint: `/mcp/${updated.slug}` } });
 });
 
-mcpRoutes.delete("/:id", authMiddleware, async (c) => {
+mcpRoutes.delete("/:id", authMiddleware, requirePermission("mcp.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
@@ -241,7 +386,7 @@ mcpRoutes.delete("/:id", authMiddleware, async (c) => {
 });
 
 // Probe a server: initialize + tools/list, for the dashboard.
-mcpRoutes.post("/:id/probe", authMiddleware, async (c) => {
+mcpRoutes.post("/:id/probe", authMiddleware, requirePermission("mcp.manage"), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");
 
@@ -252,9 +397,31 @@ mcpRoutes.post("/:id/probe", authMiddleware, async (c) => {
 
   try {
     const record = toRecord(row);
-    const init = await initializeServer(record);
-    const tools = await listServerTools(record);
-    return c.json({ success: true, data: { initialize: init.body, tools: tools.body } });
+    const health = await checkServerHealth(record);
+
+    // Persist so the table shows status without re-probing, and so a failure
+    // survives a page refresh instead of vanishing with the request.
+    const updated = await prisma.mcpServer.update({
+      where: { id },
+      data: {
+        status: health.ok ? "ok" : "error",
+        statusMessage: health.message,
+        toolCount: health.toolCount,
+        lastCheckedAt: new Date(),
+      },
+    });
+
+    // The raw handshake payload is still returned for the detail view; the
+    // caller needs it to see WHAT the server said, not just pass/fail.
+    return c.json({
+      success: true,
+      data: {
+        ok: health.ok,
+        message: health.message,
+        toolCount: health.toolCount,
+        server: { ...updated, endpoint: `/mcp/${updated.slug}` },
+      },
+    });
   } catch (err: any) {
     return c.json({ success: false, error: { code: "PROBE_FAILED", message: err?.message ?? "probe failed" } }, 502);
   }

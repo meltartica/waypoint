@@ -83,7 +83,12 @@ authRoutes.get("/me", authMiddleware, async (c) => {
   const userId = c.get("userId") as string;
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, name: true, email: true, role: true },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: { select: { id: true, name: true, label: true, permissions: true } },
+    },
   });
 
   if (!user) {
@@ -93,5 +98,17 @@ authRoutes.get("/me", authMiddleware, async (c) => {
     );
   }
 
-  return c.json({ success: true, data: user });
+  // Permissions travel with the profile so the dashboard can hide what it cannot
+  // do. This is a convenience, never the control: every route re-checks.
+  return c.json({
+    success: true,
+    data: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role?.name ?? "viewer",
+      roleLabel: user.role?.label ?? "Viewer",
+      permissions: user.role?.permissions ?? [],
+    },
+  });
 });

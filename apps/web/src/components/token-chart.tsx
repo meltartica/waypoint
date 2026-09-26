@@ -1,7 +1,6 @@
-import { Area, AreaChart, CartesianGrid, XAxis } from "recharts"
+import { Bar, BarChart, CartesianGrid, XAxis } from "recharts"
 import { BarChart3 } from "lucide-react"
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   ChartContainer,
@@ -25,18 +24,14 @@ export function TokenChart({
   loading: boolean
   data: Record<string, any>[]
   config: ChartConfig
-  series: { key: string; fillId: string }[]
+  /** One entry per bar series; the colour comes from `config[key]`. */
+  series: { key: string }[]
 }) {
   return (
     <Card className="@container/card">
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
-        <CardAction>
-          <Badge variant="outline">
-            <BarChart3 />
-          </Badge>
-        </CardAction>
       </CardHeader>
       <CardContent className="px-2 pt-4 sm:px-6 sm:pt-6">
         {loading ? (
@@ -50,15 +45,7 @@ export function TokenChart({
           </div>
         ) : (
           <ChartContainer config={config} className="aspect-auto h-[250px] w-full">
-            <AreaChart data={data} margin={{ left: 12, right: 12 }}>
-              <defs>
-                {series.map((s) => (
-                  <linearGradient key={s.fillId} id={s.fillId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={`var(--color-${s.key})`} stopOpacity={0.9} />
-                    <stop offset="95%" stopColor={`var(--color-${s.key})`} stopOpacity={0.1} />
-                  </linearGradient>
-                ))}
-              </defs>
+            <BarChart data={data} margin={{ left: 12, right: 12 }}>
               <CartesianGrid vertical={false} />
               <XAxis
                 dataKey="day"
@@ -67,17 +54,16 @@ export function TokenChart({
                 tickMargin={8}
                 minTickGap={32}
               />
-              <ChartTooltip cursor={false} content={<ChartTooltipContent indicator="dot" />} />
+              <ChartTooltip cursor={false} content={<ChartTooltipContent indicator="dashed" />} />
               {series.map((s) => (
-                <Area
+                <Bar
                   key={s.key}
                   dataKey={s.key}
-                  type="natural"
-                  fill={`url(#${s.fillId})`}
-                  stroke={`var(--color-${s.key})`}
+                  fill={`var(--color-${s.key})`}
+                  radius={4}
                 />
               ))}
-            </AreaChart>
+            </BarChart>
           </ChartContainer>
         )}
       </CardContent>

@@ -33,7 +33,14 @@ export const PROVIDER_MAP: Record<string, string | null> = {
   opencode_go: "opencode-go",
   github_copilot: "github-copilot",
   deepseek_web: null,
-  github_codex: null,
+  /**
+   * OpenAI Codex bills as OpenAI — it is not a GitHub product and its token is
+   * a ChatGPT credential, so its catalogue entry lives under `openai`. The
+   * Codex CLI sees bare ids (`gpt-5.3-codex`) while models.dev files the same
+   * models as `gpt-5.3-codex` under `openai`, so the exact-id lookup matches
+   * with no translation.
+   */
+  codex: "openai",
   custom: null,
 };
 
@@ -111,6 +118,11 @@ export async function syncPrices(): Promise<SyncReport> {
   })[] = [];
   let fetchedModels = 0;
   let skippedUnpriced = 0;
+  // Two Waypoint providers can share one catalog entry (OpenAI Codex bills as
+  // `openai`), and price rows are keyed `(modelsDevProvider, model)`, so a
+  // duplicate mapping would upsert the same rows twice. Keyed on the row's own
+  // provider so the second mapping is skipped rather than re-reported.
+  const emitted = new Set<string>();
 
   for (const [waypoint, modelsDev] of Object.entries(PROVIDER_MAP)) {
     if (!modelsDev) {
@@ -133,6 +145,12 @@ export async function syncPrices(): Promise<SyncReport> {
         skippedUnpriced++;
         continue;
       }
+      const key = `${modelsDev}:${modelId}`;
+      if (emitted.has(key)) {
+        count++;
+        continue;
+      }
+      emitted.add(key);
       rows.push({
         provider: modelsDev,
         model: modelId,
@@ -142,7 +160,8 @@ export async function syncPrices(): Promise<SyncReport> {
         cacheRead: cost.cache_read ?? 0,
         cacheWrite: cost.cache_write ?? 0,
         // Keep the complete catalog entry, minus nothing.
-        config: entry as unknown as Prisma.InputJsonValue,        source: "models.dev",
+        config: entry as unknown as Prisma.InputJsonValue,
+        source: "models.dev",
       });
       count++;
     }

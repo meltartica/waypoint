@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from "react"
 import { useParams, Link } from "react-router-dom"
-import { useAccounts, useDeleteAccount } from "@/hooks/useApi"
+import { useAccounts, useDeleteAccount, useMe, useSettings, useSyncPrices, useToggleModel, useUpdateSettings } from "@/hooks/useApi"
+import { useFillHeight } from "@/hooks/use-fill-height"
+import { hasPermission } from "@waypoint/types"
 import { providerLogos, providerLabels, toApiName } from "./Providers"
-import { ArrowLeft, Trash2, Key, Play, CheckCircle, XCircle, Loader2, RefreshCw, Download, Copy, Check } from "lucide-react"
+import { ArrowLeft, Trash2, Key, Play, CheckCircle, XCircle, Loader2, RefreshCw, Download, Copy, Check, X } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -191,7 +193,7 @@ const modelPrefixes: Record<string, string> = {
   deepseek: "",
   mistral: "",
   github_copilot: "",
-  github_codex: "",
+  codex: "",
   xiaomi_mimo: "mimo/",
   opencode_zen: "",
 }
@@ -201,7 +203,53 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
   const [details, setDetails] = useState<ModelDetail[]>([])
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
-  const [autoSync, setAutoSync] = useState(false)
+  const { data: settings } = useSettings()
+  const updateSettings = useUpdateSettings()
+  /**
+   * Auto-sync is a **persisted per-provider preference**, not component state:
+   * it used to be a local `useState` that nothing read, so the switch reset on
+   * every visit and did nothing in between.
+   */
+  const autoSyncProviders = (settings?.autoSyncProviders as string[] | undefined) ?? []
+  const autoSync = autoSyncProviders.includes(providerName)
+  /**
+   * Ids the last sync could not store, with the reason. Kept in state rather
+   * than only toasted: a count tells you something was dropped but not what, and
+   * the ids are what make it actionable (a price sync, or a real upstream gap).
+   */
+  const [skipped, setSkipped] = useState<{ id: string; reason: string }[]>([])
+  /** Age of the local models.dev snapshot, so a stale one can be named. */
+  const [snapshotAt, setSnapshotAt] = useState<string | null>(null)
+  const [refreshingPrices, setRefreshingPrices] = useState(false)
+  const syncPrices = useSyncPrices()
+  const { data: me } = useMe()
+  /** The remedy is only offered to someone the API would actually allow. */
+  const canRefreshPrices = hasPermission(me?.permissions ?? [], "prices.sync")
+  const canManageModels = hasPermission(me?.permissions ?? [], "models.manage")
+  const toggleModelMutation = useToggleModel()
+
+  /**
+   * Switches a model on or off gateway-wide.
+   *
+   * Patch the local `details` optimistically so the switch responds at once,
+   * then revert if the API refuses — the mutation's own cache handling targets
+   * the Models page's `model-catalog` query, which this page does not read.
+   */
+  const toggleModel = async (id: string, next: boolean) => {
+    const previous = details
+    setDetails((rows) =>
+      rows.map((r) => (r.id === id ? { ...r, enabled: next } : r)),
+    )
+    try {
+      await toggleModelMutation.mutateAsync({ provider: providerName, model: id, enabled: next })
+    } catch (err: any) {
+      setDetails(previous)
+      toast.error(err.response?.data?.error?.message ?? err.message)
+    }
+  }
+  // The list was pinned to a flat 400px; cap it at the space it sits in
+  // instead, so it uses a tall window and still scrolls in a short one.
+  const { ref: listRef, style: listStyle } = useFillHeight({ fill: 0.7, min: 240 })
 
   // Load saved models on mount
   useEffect(() => {
@@ -209,8 +257,10 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
       setLoading(true)
       try {
         const res = await api.get(`/providers/${providerName}/models`)
-        if (res.data.success && res.data.data?.length > 0) {
-          setModels(res.data.data)
+        if (res.data.success) {
+          // The API already filters out ids with no catalog name, so the list and
+          // the details array line up 1:1 and every card shows a real model.
+          setModels(res.data.data ?? [])
           setDetails(res.data.details ?? [])
         }
       } catch {
@@ -222,24 +272,72 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
     loadSaved()
   }, [providerName])
 
-  const syncModels = async () => {
+  /**
+   * `silent` is for the auto-sync run on page load: a toast every visit would
+   * be noise for something the user already opted into, whereas a manual click
+   * always deserves confirmation.
+   */
+  const syncModels = async (opts?: { silent?: boolean }) => {
     setSyncing(true)
     try {
       const res = await api.post(`/providers/${providerName}/models/sync`)
       if (res.data.success) {
         setModels(res.data.data)
-        toast.success(`Synced ${res.data.data.length} models`)
-      } else {
+        setSkipped(res.data.skippedModels ?? [])
+        setSnapshotAt(res.data.priceSnapshot?.syncedAt ?? null)
+        // The sync response carries ids only; reload so the cards get the
+        // catalog details (name, ctx/out) alongside them.
+        const saved = await api.get(`/providers/${providerName}/models`)
+        setDetails(saved.data.details ?? [])
+        if (!opts?.silent) {
+          toast.success(res.data.message ?? `Synced ${res.data.data.length} models`)
+        }
+      } else if (!opts?.silent) {
         toast.error(res.data.error?.message ?? "Failed to sync models")
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.error?.message ?? "Failed to sync models")
+      if (!opts?.silent) toast.error(err.response?.data?.error?.message ?? "Failed to sync models")
     } finally {
       setSyncing(false)
     }
   }
 
+  /** Flips auto-sync for **this provider only**, and persists it. */
+  const toggleAutoSync = (next: boolean) => {
+    const set = new Set(autoSyncProviders)
+    if (next) set.add(providerName)
+    else set.delete(providerName)
+    updateSettings.mutate(
+      { autoSyncProviders: [...set] },
+      { onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message) },
+    )
+    // Turning it on should act immediately rather than waiting for a reload.
+    if (next) void syncModels({ silent: true })
+  }
+
+  // Run auto-sync once per mount, after settings have loaded.
+  //
+  // It refreshes **every** visit, not only when the list is empty: "auto-sync"
+  // means the list stays current, and gating on an empty list would make it a
+  // one-time bootstrap that never picks up a newly entitled model. The ref
+  // guards against re-entry — `settings` arrives asynchronously and without it
+  // the effect would re-fire as state updates, syncing in a loop.
+  const autoSyncRan = useRef(false)
+  useEffect(() => {
+    if (autoSyncRan.current || !settings || !autoSync) return
+    autoSyncRan.current = true
+    void syncModels({ silent: true })
+  }, [settings, autoSync])
+
   const prefix = modelPrefixes[providerName] ?? ""
+
+  /**
+   * Skips split by cause. The two need opposite responses, so the panel must not
+   * present them as one number.
+   */
+  const NON_CHAT_REASON = "provider reports this is not a chat model"
+  const nonChatCount = skipped.filter((s) => s.reason === NON_CHAT_REASON).length
+  const catalogGapCount = skipped.length - nonChatCount
 
   return (
     <Card>
@@ -254,22 +352,119 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 text-sm">
               <span className="text-muted-foreground">Auto-sync</span>
-              <Switch checked={autoSync} onCheckedChange={setAutoSync} />
+              <Switch checked={autoSync} onCheckedChange={toggleAutoSync} />
             </div>
-            <Button variant="outline" size="sm" onClick={syncModels} disabled={syncing}>
+            <Button variant="outline" size="sm" onClick={() => syncModels()} disabled={syncing}>
               {syncing ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
             </Button>
           </div>
         </div>
       </CardHeader>
       <CardContent>
+        {/* Skipped ids, named, and explained by *reason*. The reasons need
+            different responses: a catalog gap is fixed by a price sync, while a
+            non-chat model (embedding, OCR, moderation, speech) is deliberately
+            excluded and no price sync will ever make it routable. Telling the
+            operator to refresh prices for the latter sends them down a dead end,
+            which is what a flat "N skipped" did. */}
+        {skipped.length > 0 && (
+          <div className="mb-3 rounded-md border border-dashed p-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">
+                  {skipped.length} model{skipped.length === 1 ? "" : "s"} skipped
+                  {nonChatCount > 0 && catalogGapCount === 0 && (
+                    <span className="font-normal text-muted-foreground"> — not chat models</span>
+                  )}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {catalogGapCount === 0 ? (
+                    <>
+                      The provider lists these but classifies them as something other than chat
+                      (embeddings, OCR, moderation or speech), so they are not advertised as
+                      routable models.
+                    </>
+                  ) : (
+                    <>
+                      {catalogGapCount === nonChatCount
+                        ? "The catalog has no usable entry for these ids, so they are neither advertised nor priced."
+                        : `${catalogGapCount} of these have no catalog entry, so they are neither advertised nor priced.`}
+                      {nonChatCount > 0 && (
+                        <> The other {nonChatCount} are not chat models and are excluded deliberately.</>
+                      )}
+                      {snapshotAt && (
+                        <>
+                          {" "}
+                          The local price snapshot is from{" "}
+                          <span title={snapshotAt}>{new Date(snapshotAt).toLocaleDateString()}</span>.
+                        </>
+                      )}{" "}
+                      {canRefreshPrices
+                        ? "Refreshing it pulls the latest models.dev catalog, which usually clears entries models.dev added since."
+                        : "Ask someone with the “Sync prices” permission to refresh it."}
+                    </>
+                  )}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {/* The remedy, one click, for whoever is allowed to run it. The
+                    model sync alone cannot fix a stale snapshot — and a price
+                    sync cannot fix a non-chat model, so it is not offered when
+                    that is the only reason. */}
+                {canRefreshPrices && catalogGapCount > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={refreshingPrices}
+                    onClick={async () => {
+                      setRefreshingPrices(true)
+                      try {
+                        await syncPrices.mutateAsync()
+                        // Prices changed, so the same ids may now be nameable.
+                        await syncModels({ silent: true })
+                        toast.success("Prices refreshed and models re-synced")
+                      } catch (err: any) {
+                        toast.error(err.response?.data?.error?.message ?? err.message)
+                      } finally {
+                        setRefreshingPrices(false)
+                      }
+                    }}
+                  >
+                    {refreshingPrices ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={14} />
+                    )}
+                    Refresh prices
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Dismiss skipped models"
+                  onClick={() => setSkipped([])}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+            <ul className="mt-2 space-y-1">
+              {skipped.map((s) => (
+                <li key={s.id} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                  <code className="font-mono text-foreground">{s.id}</code>
+                  <span className="text-muted-foreground">{s.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {models.length === 0 && !loading ? (
           <div className="text-center py-6 text-muted-foreground text-sm">
             <p>No models imported yet.</p>
             <p className="mt-1">Click import to fetch from {providerLabel} API.</p>
           </div>
         ) : (
-          <ScrollArea className="h-[400px] pr-3">
+          <ScrollArea ref={listRef} className="pr-3" viewportStyle={listStyle}>
             <div className="space-y-2">
               {models.map((model) => (
                 <ModelCard
@@ -278,6 +473,8 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
                   prefix={prefix}
                   providerName={providerName}
                   detail={details.find((d) => d.id === model)}
+                  canToggle={canManageModels}
+                  onToggle={toggleModel}
                 />
               ))}
             </div>
@@ -295,6 +492,13 @@ interface ModelDetail {
   context_length?: number
   max_output_tokens?: number
   pricing?: { prompt: number; completion: number; cache_read?: number; cache_write?: number }
+  /**
+   * Gateway-wide on/off state for this model, from the disable markers.
+   *
+   * Server-owned: this used to be local `useState(true)` that nothing read and
+   * nothing persisted, so the switch only changed its own opacity.
+   */
+  enabled?: boolean
 }
 
 function ModelCard({
@@ -302,16 +506,23 @@ function ModelCard({
   prefix,
   providerName,
   detail,
+  canToggle,
+  onToggle,
 }: {
   model: string
   prefix: string
   providerName: string
   detail?: ModelDetail
+  /** Requires `models.manage`; the switch is inert without it. */
+  canToggle: boolean
+  onToggle: (id: string, enabled: boolean) => void
 }) {
-  const [enabled, setEnabled] = useState(true)
   const [testState, setTestState] = useState<"idle" | "testing" | "success" | "error">("idle")
   const [copied, setCopied] = useState(false)
   const displayName = `${prefix}${model}`
+  // Server-owned, defaulting to on because `DisabledModel` stores markers: a
+  // model nobody has switched off has no row and is advertised normally.
+  const enabled = detail?.enabled !== false
 
   // Prefer the catalog's own limit, falling back to the alias spellings so the
   // displayed capacity matches what a client like DSH would resolve.
@@ -343,12 +554,29 @@ function ModelCard({
   return (
     <div className={`flex items-center justify-between rounded-lg border px-3 py-2 ${!enabled ? "opacity-50" : ""}`}>
       <div className="flex items-center gap-2 min-w-0">
-        <Switch checked={enabled} onCheckedChange={setEnabled} />
+        <Switch
+          checked={enabled}
+          onCheckedChange={(next) => onToggle(model, next)}
+          disabled={!canToggle}
+          title={
+            canToggle
+              ? enabled
+                ? "Enabled gateway-wide. Switch off to hide it from every client."
+                : "Disabled — it is not advertised by /v1/models or the pickers."
+              : "Needs the “Manage models” permission"
+          }
+          aria-label={`${enabled ? "Disable" : "Enable"} ${displayName}`}
+        />
         <div className="min-w-0">
-          <div className="font-mono text-sm truncate">{displayName}</div>
+          {/* Name leads, id follows. The name is what a person recognises; the
+              id is the routable string, kept adjacent and monospace because it
+              is what gets copied into a client config. */}
+          <div className="truncate text-sm font-medium">{detail?.name ?? displayName}</div>
           {(detail?.name || contextLimit || outputLimit) && (
             <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-              {detail?.name && <span>{detail.name}</span>}
+              <span className="font-mono truncate" title={displayName}>
+                {displayName}
+              </span>
               {contextLimit !== undefined && <span>{formatTokens(contextLimit)} ctx</span>}
               {outputLimit !== undefined && <span>{formatTokens(outputLimit)} out</span>}
             </div>

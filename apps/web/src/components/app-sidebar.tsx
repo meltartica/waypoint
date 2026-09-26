@@ -7,6 +7,7 @@ import { NavMain } from "@/components/nav-main"
 import { NavSecondary } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
 import { useMe } from "@/hooks/useApi"
+import { hasPermission } from "@waypoint/types"
 import {
   Sidebar,
   SidebarContent,
@@ -24,6 +25,9 @@ import {
   ZapIcon,
   MessagesSquareIcon,
   BlocksIcon,
+  GaugeIcon,
+  BoxesIcon,
+  UsersIcon,
 } from "lucide-react"
 
 const data = {
@@ -32,21 +36,42 @@ const data = {
       title: "Dashboard",
       url: "/",
       icon: <LayoutDashboardIcon />,
+      permission: "usage.view",
     },
     {
       title: "Providers",
       url: "/providers",
       icon: <ServerIcon />,
+      permission: "accounts.view",
     },
     {
-      title: "Quick Chat",
+      title: "Chat",
       url: "/chat",
       icon: <MessagesSquareIcon />,
+    },
+    {
+      title: "Models",
+      url: "/models",
+      icon: <BoxesIcon />,
+      permission: "models.view",
+    },
+    {
+      title: "Quota",
+      url: "/quota",
+      icon: <GaugeIcon />,
+      permission: "quota.view",
     },
     {
       title: "MCP Servers",
       url: "/mcp",
       icon: <BlocksIcon />,
+      permission: "mcp.view",
+    },
+    {
+      title: "Users",
+      url: "/users",
+      icon: <UsersIcon />,
+      permission: "users.view",
     },
   ],
   navSecondary: [
@@ -59,6 +84,7 @@ const data = {
       title: "API Keys",
       url: "/settings/keys",
       icon: <KeyIcon />,
+      permission: "keys.view",
     },
   ],
 }
@@ -70,6 +96,16 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     email: me?.email ?? "user@waypoint.dev",
     avatar: "",
   }
+
+  // Entries gated on a permission are simply not rendered, so the nav matches
+  // what the API will actually allow. This is presentation only — every route
+  // re-checks server-side, so hiding is a courtesy, not the control.
+  const navMain = data.navMain.filter(
+    (item) => !item.permission || hasPermission(me?.permissions ?? [], item.permission),
+  )
+  const navSecondary = data.navSecondary.filter(
+    (item) => !item.permission || hasPermission(me?.permissions ?? [], item.permission),
+  )
 
   return (
     <Sidebar collapsible="offcanvas" {...props}>
@@ -90,8 +126,8 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain items={data.navMain} />
-        <NavSecondary items={data.navSecondary} className="mt-auto" />
+        <NavMain items={navMain} />
+        <NavSecondary items={navSecondary} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>
         <NavUser user={user} />

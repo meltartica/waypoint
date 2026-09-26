@@ -49,8 +49,16 @@ interface EditAccountDialogProps {
     apiKeyMasked?: string
     nickname?: string
     priority?: number
+    /** Whether a dashboard cookie is already stored (the value never leaves the API). */
+    hasSessionCookie?: boolean
+    /** OpenCode console organisation id (`wrk_…`); not a secret. */
+    orgId?: string
   }
-  trigger?: React.ReactNode
+  /**
+   * A custom trigger element. Typed as ReactElement (not ReactNode) because
+   * base-ui's `render` prop requires an element, not arbitrary children.
+   */
+  trigger?: React.ReactElement
 }
 
 export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) {
@@ -61,6 +69,8 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
   const [apiKey, setApiKey] = useState("")
   const [email, setEmail] = useState(account.email ?? "")
   const [password, setPassword] = useState("")
+  const [sessionCookie, setSessionCookie] = useState("")
+  const [orgId, setOrgId] = useState(account.orgId ?? "")
   const [isSaving, setIsSaving] = useState(false)
 
   const hasEndpointDropdown = !!providerEndpoints[account.provider]
@@ -79,6 +89,8 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
         priority: parseInt(priority) || 1,
         endpoint: endpoint || undefined,
         apiKey: apiKey || undefined,
+        sessionCookie: sessionCookie || undefined,
+        orgId: orgId || undefined,
       })
 
       if (data.success) {
@@ -97,13 +109,16 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {trigger || (
-          <Button variant="ghost" size="icon" className="h-8 w-8">
-            <Settings2 size={14} />
-          </Button>
-        )}
-      </DialogTrigger>
+      {/* base-ui uses `render`, not asChild. */}
+      <DialogTrigger
+        render={
+          trigger ?? (
+            <Button variant="ghost" size="icon" className="h-8 w-8">
+              <Settings2 size={14} />
+            </Button>
+          )
+        }
+      />
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Edit Account</DialogTitle>
@@ -150,7 +165,7 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
           ) : hasEndpointDropdown ? (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint</label>
-              <Select value={endpoint} onValueChange={setEndpoint}>
+              <Select value={endpoint} onValueChange={(v) => v != null && setEndpoint(v)}>
                 <SelectTrigger>
                   <SelectValue placeholder="Select an endpoint" />
                 </SelectTrigger>
@@ -221,6 +236,52 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
               </div>
             </>
           ) : null}
+
+          {/* OpenCode quota — its console API needs both of these. */}
+          {(account.provider === "opencode_go" || account.provider === "opencode_zen") && (
+            <>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">
+                  Workspace ID{" "}
+                  <span className="text-muted-foreground">(for quota)</span>
+                </label>
+                <Input
+                  value={orgId}
+                  onChange={(e) => setOrgId(e.target.value)}
+                  placeholder="wrk_…"
+                  className="font-mono text-sm"
+                />
+                <p className="text-xs text-muted-foreground">
+                  The <code>x-org-id</code> header from the console request below. The quota API
+                  requires it and it cannot be read out of the cookie.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium">
+                  Session cookie{" "}
+                  <span className="text-muted-foreground">(for quota)</span>
+                </label>
+                <Input
+                  type="password"
+                  value={sessionCookie}
+                  onChange={(e) => setSessionCookie(e.target.value)}
+                  placeholder={
+                    account.hasSessionCookie
+                      ? "Cookie stored — paste to replace"
+                      : "auth=Fe26.2**…; __Host-console_session=st_…"
+                  }
+                />
+                <p className="text-xs text-muted-foreground">
+                  On opencode.ai open DevTools → Network, click the{" "}
+                  <code>/console/api/go/status</code> request, and copy its whole{" "}
+                  <strong>Cookie</strong> header (both <code>auth</code> and{" "}
+                  <code>__Host-console_session</code>) plus the <code>x-org-id</code> header. The{" "}
+                  <code>auth</code> cookie on its own is rejected — the console requires both.
+                </p>
+              </div>
+            </>
+          )}
 
           <Button type="submit" className="w-full" disabled={isSaving}>
             {isSaving ? "Saving..." : "Save Changes"}

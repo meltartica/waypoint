@@ -7,6 +7,7 @@ import type {
   TokenUsage,
 } from "@waypoint/types";
 import { TokenCounter } from "../token-counter.js";
+import { toOpenAIContent } from "../openai-compat.js";
 
 export class XiaomiMiMoAdapter implements ProviderAdapter {
   name = "xiaomi_mimo" as const;
@@ -21,7 +22,8 @@ export class XiaomiMiMoAdapter implements ProviderAdapter {
 
     const response = await client.chat.completions.create({
       model: request.model,
-      messages: request.messages.map((m) => ({ role: m.role as any, content: m.content })),
+      // OpenAI wire format, so image parts map straight through.
+      messages: request.messages.map((m) => ({ role: m.role as any, content: toOpenAIContent(m.content) })),
       max_tokens: request.maxTokens,
       temperature: request.temperature,
       stream: false,

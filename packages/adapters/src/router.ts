@@ -10,6 +10,23 @@ import type {
 } from "@waypoint/types";
 import { exponentialBackoff } from "@waypoint/utils";
 
+/**
+ * Best-effort HTTP status from a provider error.
+ *
+ * SDK errors (OpenAI/Anthropic/Groq…) carry the upstream status on `.status`;
+ * some carry `.statusCode`, and fetch-based ones nest it under `.response`. The
+ * router previously discarded the error entirely and threw a generic message, so
+ * a 400/429/500 from a provider was never recorded anywhere.
+ */
+export function upstreamStatus(err: unknown): number | null {
+  const e = err as any;
+  const candidates = [e?.status, e?.statusCode, e?.response?.status];
+  for (const c of candidates) {
+    if (typeof c === "number" && c >= 100 && c < 600) return c;
+  }
+  return null;
+}
+
 export class ProviderRouter {
   private adapters = new Map<ProviderName, ProviderAdapter>();
   // Round-robin cursor per priority level (in-memory; resets on restart)
@@ -33,6 +50,7 @@ export class ProviderRouter {
     chain: FallbackChain,
   ): Promise<{ response: ChatResponse; account: Account }> {
     const ordered = this.orderAccounts(accounts, chain);
+    let lastError: unknown = null;
 
     for (const account of ordered) {
       const adapter = this.adapters.get(account.provider);
@@ -45,13 +63,18 @@ export class ProviderRouter {
         );
         return { response, account };
       } catch (err) {
-        // Provider failed — try next in chain
+        // Provider failed — remember it so the caller can record the real status
+        // (a bare "exhausted" message throws away the 400/429/500 that mattered).
+        lastError = err;
         console.warn(`Provider ${account.provider} failed:`, err);
         continue;
       }
     }
 
-    throw new Error("All providers in fallback chain exhausted");
+    throw Object.assign(new Error("All providers in fallback chain exhausted"), {
+      cause: lastError ?? undefined,
+      status: upstreamStatus(lastError) ?? 502,
+    });
   }
 
   /**
@@ -66,6 +89,7 @@ export class ProviderRouter {
     chain: FallbackChain,
   ): AsyncGenerator<StreamChunk> {
     const ordered = this.orderAccounts(accounts, chain);
+    let lastError: unknown = null;
 
     for (const account of ordered) {
       const adapter = this.adapters.get(account.provider);
@@ -77,12 +101,16 @@ export class ProviderRouter {
         }
         return;
       } catch (err) {
+        lastError = err;
         console.warn(`Streaming from ${account.provider} failed:`, err);
         continue;
       }
     }
 
-    throw new Error("All providers exhausted for streaming");
+    throw Object.assign(new Error("All providers exhausted for streaming"), {
+      cause: lastError ?? undefined,
+      status: upstreamStatus(lastError) ?? 502,
+    });
   }
 
   private orderAccounts(accounts: Account[], chain: FallbackChain): Account[] {

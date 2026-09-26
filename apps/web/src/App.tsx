@@ -11,6 +11,9 @@ import Login from "./pages/Login"
 import Setup from "./pages/Setup"
 import Health from "./pages/Health"
 import Mcp from "./pages/Mcp"
+import Quota from "./pages/Quota"
+import Models from "./pages/Models"
+import Users from "./pages/Users"
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated)
@@ -37,8 +40,12 @@ export default function App() {
         <Route path="providers/:providerName" element={<ProviderDetail />} />
         <Route path="chat" element={<QuickChat />} />
         <Route path="mcp" element={<Mcp />} />
+        <Route path="quota" element={<Quota />} />
+        <Route path="models" element={<Models />} />
+        <Route path="users" element={<Users />} />
         <Route path="settings/keys" element={<GatewayKeys />} />
       </Route>
     </Routes>
   )
 }
+
