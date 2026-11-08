@@ -1,0 +1,34 @@
+# Run more than one api replica.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.scale.yml up -d --build
+#   curl -s localhost:3000/healthz   # repeat; `replica` changes per request
+#
+# This is a SEPARATE file rather than a profile, and it exists for one reason: the
+# base file publishes api's port 3001 (and 1455 for Codex sign-in) to the host, and
+# docker cannot bind the same host port for every replica - `--scale api=2` fails
+# with "address already in use" before anything starts. `!override` replaces the
+# port list rather than appending to it, which a profile cannot express.
+#
+# What still works at N replicas, and by what mechanism:
+#   - All host traffic goes through nginx (web:3000), which resolves `api` through
+#     Docker's DNS on every request (apps/web/nginx.conf), so it spreads across
+#     replicas instead of pinning the one it resolved at boot.
+#   - Each replica applies the schema at start (`prisma db push`). Concurrent
+#     pushes are safe here (idempotent DDL, same schema); set SKIP_DB_PUSH=1 on all
+#     but one if a deployment ever needs it strictly serialized.
+#   - Catalog-cache invalidations are broadcast over Redis, so a write served by
+#     one replica is seen by the others.
+#   - Concurrency caps and rate limits are PER REPLICA, so the effective limits
+#     multiply by the replica count. That is documented at their definitions.
+#
+# What is lost: direct host access to api:3001. Use the nginx origin, or
+# `docker compose run --rm --service-ports api` when a direct connection is needed.
+#
+# Codex sign-in also loses its 1455 mapping, because that port is held by whichever
+# replica is mid-flow and cannot be shared either. Run the base file when signing
+# in to Codex, or complete the flow before scaling.
+services:
+  api:
+    ports: !override []
+    deploy:
+      replicas: 3

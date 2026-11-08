@@ -3,6 +3,7 @@ import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 import { syncPrices } from "../services/pricing.js";
+import { invalidateModelCatalog } from "../services/model-catalog.js";
 
 export const pricesRoutes = new Hono();
 
@@ -14,6 +15,9 @@ pricesRoutes.use("*", authMiddleware);
 pricesRoutes.post("/sync", requirePermission("prices.sync"), async (c) => {
   try {
     const report = await syncPrices();
+    // Names, limits and pricing all come from the rows just rewritten, so the
+    // cached listing is now stale by definition.
+    invalidateModelCatalog();
     return c.json({ success: true, data: report });
   } catch (err: any) {
     return c.json(

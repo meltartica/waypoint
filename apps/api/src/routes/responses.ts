@@ -1,7 +1,11 @@
 import { Hono } from "hono";
-import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { requireCaller, protocolError, callerOf } from "../middleware/protocol-auth.js";
 import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
+import { guardedController } from "../services/stream-response.js";
+import { isGatewayPolicyError } from "../services/policy-error.js";
+import { lastUserText, personalPrompt } from "../services/prompt-personalization.js";
+import { recordQuickAnswerUse } from "./quick-answers.js";
 import type { Message } from "@waypoint/types";
 
 export const responsesRoutes = new Hono();
@@ -97,8 +101,6 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
     : Number.isInteger(body.max_tokens) ? body.max_tokens
     : undefined;
 
-  const userId = c.get("userId") as string;
-
   // MCP opt-in + permission gate, in the Responses API's error envelope.
   /*
    * `mcpDefault` on the GatewayKey implies MCP for clients that cannot send this
@@ -125,6 +127,113 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
         }))
     : undefined;
 
+  /*
+   * Personalization, for a Codex session.
+   *
+   * Same person, same stored context, a different protocol: the blocks this
+   * injects are assembled by the shared service rather than re-derived here, so a
+   * model cannot be told one thing through the dashboard and another through the
+   * CLI. A `direct` saved answer replaces the model call entirely.
+   */
+  const personal = await personalPrompt(c.get("userId") as string, lastUserText(messages), {
+    personalize: body.personalize !== false,
+  });
+
+  if (personal.system) {
+    /* Ahead of `instructions`: one describes the person, the other the task. */
+    messages.unshift({ role: "system", content: personal.system });
+  }
+
+  if (personal.direct) {
+    void recordQuickAnswerUse(personal.direct.id);
+    const answer = personal.direct.body;
+    const id = `resp_${Date.now()}`;
+    const created = Math.floor(Date.now() / 1000);
+
+    /* A `Response` whose output is one finished message, with zeroed usage: the
+     * reply exists, but no model produced it. */
+    const directResponse = {
+      id,
+      object: "response",
+      created_at: created,
+      status: "completed",
+      model: body.model,
+      output: [
+        {
+          id: `${id}_msg`,
+          type: "message",
+          status: "completed",
+          role: "assistant",
+          content: [{ type: "output_text", text: answer, annotations: [] }],
+        },
+      ],
+      output_text: answer,
+      temperature: typeof body.temperature === "number" ? body.temperature : 1,
+      tool_choice: body.tool_choice ?? "auto",
+      tools: Array.isArray(body.tools) ? body.tools : [],
+      max_output_tokens: maxTokens ?? null,
+      previous_response_id: body.previous_response_id ?? null,
+      reasoning: null,
+      service_tier: "default",
+      usage: {
+        input_tokens: 0,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens: 0,
+        output_tokens_details: { reasoning_tokens: 0 },
+        total_tokens: 0,
+      },
+    };
+
+    if (body.stream) {
+      const encoder = new TextEncoder();
+      const frame = (event: string, data: unknown) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      const stream = new ReadableStream({
+        start(controller) {
+          /* The same shape the streaming path already sends at creation: status
+           * in_progress with no output yet, so a client that reads this event
+           * does not treat an empty stream as a finished response. */
+          controller.enqueue(
+            frame("response.created", {
+              type: "response.created",
+              response: {
+                id,
+                object: "response",
+                created_at: created,
+                status: "in_progress",
+                model: body.model,
+                output: [],
+              },
+            }),
+          );
+          controller.enqueue(
+            frame("response.output_text.delta", {
+              type: "response.output_text.delta",
+              item_id: `${id}_msg`,
+              output_index: 0,
+              content_index: 0,
+              delta: answer,
+            }),
+          );
+          controller.enqueue(
+            frame("response.completed", { type: "response.completed", response: directResponse }),
+          );
+          controller.close();
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
+    return c.json(directResponse);
+  }
+
   try {
     // Streaming: named SSE events (response.created → output_text.delta →
     // response.completed).
@@ -136,7 +245,10 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
         encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
       const stream = new ReadableStream({
-        async start(controller) {
+        async start(raw) {
+          // A disconnected client is a cancelled stream; writing to it throws.
+          const controller = guardedController(raw, c.req.raw.signal);
+
           let text = "";
           let usage: any = null;
 
@@ -155,17 +267,40 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
               }),
             );
 
-            for await (const event of providerService.chatStream(userId, {
+            for await (const event of providerService.chatStream(callerOf(c), {
               model: body.model,
               messages,
               maxTokens,
               temperature: typeof body.temperature === "number" ? body.temperature : undefined,
+              signal: c.req.raw.signal,
               ...(tools?.length ? { tools } : {}),
               ...(body.tool_choice === "none" ? { toolChoice: "none" as const } : {}),
               // Codex/Responses clients opt in with `mcp: true`; gated above.
               ...(wantsMcp ? { mcp: true as const } : {}),
             })) {
-              if (event.type === "text") {
+              if (event.type === "reasoning") {
+                /*
+                 * Chain-of-thought, in the Responses event name a client already
+                 * knows. Codex and other Responses clients render
+                 * `response.reasoning_summary_text.delta` as the live "thinking"
+                 * output; this route simply never emitted it, so every reasoning
+                 * model appeared to hang until its first answer token.
+                 *
+                 * It is deliberately NOT folded into `output_text` — a summary is
+                 * not the answer, and Codex would then print the scratchpad as
+                 * the reply. `item_id` is stable so a client groups the deltas
+                 * into one reasoning item.
+                 */
+                controller.enqueue(
+                  sse("response.reasoning_summary_text.delta", {
+                    type: "response.reasoning_summary_text.delta",
+                    item_id: `rs_${id}`,
+                    output_index: 0,
+                    summary_index: 0,
+                    delta: event.delta,
+                  }),
+                );
+              } else if (event.type === "text") {
                 text += event.delta;
                 controller.enqueue(
                   sse("response.output_text.delta", {
@@ -261,12 +396,13 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
           ? requestedChoice
           : undefined;
 
-    const response = await providerService.chat(userId, {
+    const response = await providerService.chat(callerOf(c), {
       model: body.model,
       messages,
       maxTokens,
       temperature: typeof body.temperature === "number" ? body.temperature : undefined,
       topP: typeof body.top_p === "number" ? body.top_p : undefined,
+      signal: c.req.raw.signal,
       stream: false,
       ...(tools?.length ? { tools } : {}),
       ...(toolChoice ? { toolChoice } : {}),
@@ -332,6 +468,9 @@ responsesRoutes.post("/responses", requireCaller("openai"), async (c) => {
       },
     });
   } catch (err: any) {
+    if (isGatewayPolicyError(err)) {
+      return protocolError(c, "openai", err.message, err.status, { code: err.code });
+    }
     return protocolError(c, "openai", err?.message ?? "Upstream provider error.", 502);
   }
 });

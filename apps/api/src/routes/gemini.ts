@@ -1,8 +1,12 @@
 import { Hono } from "hono";
-import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { requireCaller, protocolError, callerOf } from "../middleware/protocol-auth.js";
 import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
+import { guardedController } from "../services/stream-response.js";
+import { isGatewayPolicyError } from "../services/policy-error.js";
 import { buildModelCatalog } from "../services/model-catalog.js";
+import { lastUserText, personalPrompt } from "../services/prompt-personalization.js";
+import { recordQuickAnswerUse } from "./quick-answers.js";
 import type { Message } from "@waypoint/types";
 
 export const geminiRoutes = new Hono();
@@ -109,10 +113,29 @@ async function parseRequest(c: any) {
         }))
     : undefined;
 
+  /*
+   * Personalization, for a Gemini client.
+   *
+   * Injected here rather than in the two callers because this is the single place
+   * the request becomes normalized messages, so `generateContent` and
+   * `streamGenerateContent` cannot disagree about what the model was told. The
+   * caller still owns the ENVELOPE: a `direct` saved answer is returned in
+   * Gemini's own shape, which only the route knows.
+   */
+  const personal = await personalPrompt(c.get("userId") as string, lastUserText(messages), {
+    personalize: body?.personalize !== false,
+  });
+
+  if (personal.system) {
+    /* Ahead of `systemInstruction`: one describes the person, the other the task. */
+    messages.unshift({ role: "system", content: personal.system });
+  }
+
   return {
     model,
     messages,
     tools,
+    personal,
     // MCP opt-in is a gateway extension read from the TOP LEVEL of the body —
     // Gemini's own schema has no such field, and putting it inside
     // `generationConfig` would look like a native option it is not.
@@ -124,13 +147,25 @@ async function parseRequest(c: any) {
       temperature: typeof cfg.temperature === "number" ? cfg.temperature : undefined,
       topP: typeof cfg.topP === "number" ? cfg.topP : undefined,
       stop: Array.isArray(cfg.stopSequences) ? cfg.stopSequences : undefined,
+      /*
+       * The caller's disconnect signal, carried on every ChatRequest this route
+       * builds (buffered and streaming alike).
+       *
+       * For a stream this is what makes the provider generator stop; for a
+       * buffered call the adapters still finish their in-flight HTTP request,
+       * because none of them take a signal, but the router stops retrying and
+       * stops failing over to other accounts the moment the client is gone.
+       * That is the difference between burning several upstream generations on
+       * a request nobody will read and burning one.
+       */
+      signal: c.req.raw.signal,
       ...(tools?.length ? { tools } : {}),
     },
   };
 }
 
-async function generate(c: any) {
-  const { model, messages, tools, request } = await parseRequest(c);
+async function generate(c: any, pre?: Awaited<ReturnType<typeof parseRequest>>) {
+  const { model, messages, tools, request } = pre ?? (await parseRequest(c));
 
   if (!model) {
     return protocolError(c, "gemini", "model is required.", 400);
@@ -139,10 +174,9 @@ async function generate(c: any) {
     return protocolError(c, "gemini", "contents must contain at least one entry.", 400);
   }
 
-  const userId = c.get("userId") as string;
   void tools;
 
-  const response = await providerService.chat(userId, { ...request, stream: false });
+  const response = await providerService.chat(callerOf(c), { ...request, stream: false });
 
   // A function call is a `functionCall` part; Gemini has no distinct finish
   // reason for it, so the candidate still reports STOP.
@@ -194,18 +228,60 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
   }
 
   try {
+    const parsed = await parseRequest(c);
+
+    /*
+     * A direct quick answer ends the turn here, in Gemini's own envelope.
+     *
+     * `direct` answers are stored text, so nothing is read and nothing is
+     * generated: the usage metadata says exactly that rather than reporting a
+     * model that never ran. The streaming form is one whole candidate per frame,
+     * which is the framing this protocol already uses.
+     */
+    if (parsed.personal.direct) {
+      void recordQuickAnswerUse(parsed.personal.direct.id);
+      const direct = {
+        candidates: [
+          {
+            content: { role: "model", parts: [{ text: parsed.personal.direct.body }] },
+            finishReason: "STOP",
+            index: 0,
+          },
+        ],
+        usageMetadata: { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 },
+        modelVersion: parsed.model,
+      };
+
+      if (!isStream) return c.json(direct);
+
+      const payload = new TextEncoder().encode(`data: ${JSON.stringify(direct)}\n\n`);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(payload);
+            controller.close();
+          },
+        }),
+        {
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+          },
+        },
+      );
+    }
+
     if (!isStream) {
-      return c.json(await generate(c));
+      return c.json(await generate(c, parsed));
     }
 
     // Streaming: Gemini emits whole candidate objects per SSE `data:` frame (it
     // does not send text deltas), so each chunk carries the new text only.
-    const { model, messages, request, wantsMcp: bodyWantsMcp } = await parseRequest(c);
+    const { model, messages, request, wantsMcp: bodyWantsMcp } = parsed;
     if (!model || messages.length === 0) {
       return protocolError(c, "gemini", "model and contents are required.", 400);
     }
-
-    const userId = c.get("userId") as string;
 
     /*
      * Fold in the GatewayKey default. `parseRequest` cannot see the Hono context
@@ -223,11 +299,31 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
     const encoder = new TextEncoder();
 
     const stream = new ReadableStream({
-      async start(controller) {
+      async start(raw) {
+        // A disconnected client is a cancelled stream; writing to it throws.
+        const controller = guardedController(raw, c.req.raw.signal);
+
         const frame = (obj: unknown) => encoder.encode(`data: ${JSON.stringify(obj)}\n\n`);
         try {
-          for await (const event of providerService.chatStream(userId, { ...request, ...(wantsMcp ? { mcp: true as const } : {}) })) {
-            if (event.type === "text") {
+          for await (const event of providerService.chatStream(callerOf(c), { ...request, ...(wantsMcp ? { mcp: true as const } : {}) })) {
+            if (event.type === "reasoning") {
+              /*
+               * Gemini marks a thinking part with `thought: true`, which is how
+               * its clients separate reasoning from the answer. This route only
+               * forwarded `text` parts, so a thinking model's whole reasoning
+               * phase was invisible to a Gemini CLI client.
+               */
+              controller.enqueue(
+                frame({
+                  candidates: [
+                    {
+                      content: { role: "model", parts: [{ text: event.delta, thought: true }] },
+                      index: 0,
+                    },
+                  ],
+                }),
+              );
+            } else if (event.type === "text") {
               controller.enqueue(
                 frame({
                   candidates: [
@@ -316,6 +412,9 @@ geminiRoutes.post("/models/:rest{.+}", requireCaller("gemini"), async (c) => {
       },
     });
   } catch (err: any) {
+    if (isGatewayPolicyError(err)) {
+      return protocolError(c, "gemini", err.message, err.status, { code: err.code });
+    }
     return protocolError(c, "gemini", err?.message ?? "Upstream provider error.", 502);
   }
 });

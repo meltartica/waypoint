@@ -63,6 +63,12 @@ export function UsageTable<T extends object>({
       initialSorting={
         defaultSortKey ? [{ id: defaultSortKey, desc: true }] : []
       }
+      /* Name plus five numeric columns. */
+      minWidth={700}
+      /* Required once the breakdown can exceed the page size — DataTable slices
+         rows regardless but only renders a pager when this is set. */
+      pagination
+      initialPageSize={25}
     />
   )
 }

@@ -19,6 +19,17 @@ declare module "hono" {
     /** Set by authMiddleware — the role's `name` ("admin", "operator", …). For display only. */
     role: string;
     /**
+     * Set by `authMiddleware` — the session row this request's token belongs to, or
+     * null when the token carries no `sessionId` claim (minted before session
+     * records existed, or the record could not be written).
+     *
+     * Read by `GET /account/sessions` to decide which row is "this device". Null
+     * must render as "none is current" rather than falling back to the newest row:
+     * a guess is wrong exactly when two sign-ins are close together, which is when
+     * the label matters.
+     */
+    sessionId?: string | null;
+    /**
      * Set by authMiddleware — the permission keys the user's role grants, or
      * `["*"]` for the wildcard. **Authorisation reads this, never `role`.**
      */
@@ -33,6 +44,56 @@ declare module "hono" {
      * defaulted — "not requested" and "requested off" are different states.
      */
     mcpDefault?: boolean;
+    /**
+     * Set by `requireCaller` for attribution on the `requests` row: which gateway
+     * key made the call. Null for a dashboard JWT, which has no key behind it.
+     *
+     * These are read through `callerOf(c)` rather than at each call site, so a
+     * route cannot forget one and write a silently NULL column.
+     */
+    gatewayKeyId?: string | null;
+    gatewayKeyPrefix?: string | null;
+    /**
+     * Set by `requireCaller` — the caller's address, for the request log only.
+     *
+     * Behind the compose stack this is nginx's `X-Real-IP`, so it is the real
+     * client. A caller that reaches the API port directly can set that header
+     * itself, so this is **evidence, not an authorisation input**.
+     */
+    clientIp?: string | null;
+    /** Set by `requireCaller` — the caller's `User-Agent`, for the request log. */
+    userAgent?: string | null;
+    /**
+     * Set by `requireCaller` from `GatewayKey.noLog`. `providerService` writes **no
+     * `requests` row at all** when this is true — the switch says "no log", not
+     * "a row with the interesting fields blanked".
+     */
+    noLog?: boolean;
+    /**
+     * Set by `requireCaller` from `GatewayKey.allowedConnections` - the providers
+     * this key may route to, or `"all"`. Enforced on the routing pool.
+     */
+    allowedConnections?: unknown;
+    /**
+     * Set by `requireCaller` from `GatewayKey.autoResolve` - prefer the provider a
+     * model id is native to when several can serve it.
+     */
+    autoResolve?: boolean;
+    /**
+     * Set by `requireCaller` from `GatewayKey.configManage` - this key may reach
+     * the configuration API surfaces, in addition to the owner's permission.
+     */
+    configManage?: boolean;
+    /**
+     * Set by equireCaller from the caller's USER row - the tenant whose account pool
+     * they may route through (T3-4b). Absent or null means every account.
+     */
+    tenantId?: string | null;
+    /**
+     * Set by `auditFrom` when a handler has described its own change, so
+     * `auditMutations` does not add a coarse duplicate for the same request.
+     */
+    audited?: boolean;
   }
 }
 

@@ -15,9 +15,34 @@ export interface ConversationSummary {
   id: string;
   title: string;
   pinned: boolean;
+  /** The folder this chat is filed under, or null for Unfiled. */
+  folderId: string | null;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
+  /**
+   * Present only on a search result: whether the term was found in the title or in a
+   * message, and for a message match a window of text around it.
+   *
+   * The reason a row matched has to come from the server, because the list only carries
+   * titles and a match deep inside a transcript is otherwise unexplainable.
+   */
+  matchedIn?: "title" | "message";
+  snippet?: string | null;
+}
+
+/**
+ * A user-made folder in the history sidebar.
+ *
+ * One chat belongs to at most one folder, so this is a plain grouping rather
+ * than a label set — see the schema comment for why.
+ */
+export interface ConversationFolder {
+  id: string;
+  name: string;
+  /** The user's own order; lower sorts first. */
+  position: number;
+  count: number;
 }
 
 /**
@@ -74,11 +99,21 @@ export interface OutgoingMessage {
 
 // ─── Conversations ─────────────────────────────────────────────────
 
-export function useConversations() {
+/**
+ * The conversation list, optionally filtered by a search term.
+ *
+ * The search runs on the SERVER, and the query key includes the term so results are cached
+ * per term. Filtering the already-loaded list in the browser would look identical for the
+ * 200 most recent chats and then silently fail for the old thread that searching is for.
+ */
+export function useConversations(search?: string) {
+  const term = (search ?? "").trim();
   return useQuery({
-    queryKey: ["conversations"],
+    queryKey: ["conversations", term],
     queryFn: () =>
-      api.get("/conversations").then((r) => r.data.data as ConversationSummary[]),
+      api
+        .get("/conversations", { params: term ? { search: term } : {} })
+        .then((r) => r.data.data as ConversationSummary[]),
     // Refetch on focus: a conversation opened in another tab should appear here
     // rather than the list going quietly stale.
     refetchOnWindowFocus: true,
@@ -117,6 +152,8 @@ export function useUpdateConversation() {
       systemPrompt?: string | null;
       temperature?: number | null;
       maxTokens?: number | null;
+      /** `null` unfiles the chat; omit to leave it where it is. */
+      folderId?: string | null;
     }) => api.patch(`/conversations/${id}`, patch).then((r) => r.data.data),
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey: ["conversations"] });
@@ -148,6 +185,57 @@ export function useAppendMessages() {
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey: ["conversations"] });
       qc.invalidateQueries({ queryKey: ["conversation", vars.id] });
+    },
+  });
+}
+
+// ─── Folders ───────────────────────────────────────────────────────
+
+export function useFolders() {
+  return useQuery({
+    queryKey: ["conversation-folders"],
+    queryFn: () =>
+      api.get("/conversations/folders").then((r) => r.data.data as ConversationFolder[]),
+  });
+}
+
+export function useCreateFolder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      api.post("/conversations/folders", { name }).then((r) => r.data.data as ConversationFolder),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["conversation-folders"] }),
+  });
+}
+
+export function useUpdateFolder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...patch }: { id: string; name?: string; position?: number }) =>
+      api.patch(`/conversations/folders/${id}`, patch).then((r) => r.data.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["conversation-folders"] }),
+  });
+}
+
+/**
+ * Delete a folder.
+ *
+ * The chats inside it are NOT deleted — the server nulls their `folderId`
+ * (`onDelete: SetNull`), so they reappear under Unfiled. The conversations list
+ * is invalidated too, because every chat that was in the folder now renders in a
+ * different section.
+ *
+ * A failed delete is surfaced by the caller rather than swallowed: the 409 on a
+ * duplicate name is the only expected error here, but a 404 means the folder was
+ * already gone in another tab and the sidebar is stale.
+ */
+export function useDeleteFolder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/conversations/folders/${id}`).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["conversation-folders"] });
+      qc.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
 }

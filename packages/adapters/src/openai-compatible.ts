@@ -1,0 +1,210 @@
+import OpenAI from "openai";
+import {
+  contentToText,
+  type ProviderAdapter,
+  type ProviderName,
+  type ChatRequest,
+  type ChatResponse,
+  type Account,
+  type StreamChunk,
+  type TokenUsage,
+} from "@waypoint/types";
+import { TokenCounter } from "./token-counter.js";
+import { withCustomHeaders } from "./provider-headers.js";
+import {
+  fromOpenAIFinishReason,
+  fromOpenAIStreamChunk,
+  fromOpenAIToolCalls,
+  toOpenAIContent,
+  toOpenAIMessages,
+  toOpenAIToolChoice,
+  toOpenAITools,
+} from "./openai-compat.js";
+
+/**
+ * One adapter implementation for every provider that speaks OpenAI's
+ * `/chat/completions` wire format.
+ *
+ * ## Why this exists
+ *
+ * Seven adapters used to be seven near-identical files (~24.6 KB) that differed
+ * only in three booleans and a base URL: `openai`, `deepseek`, `groq`,
+ * `mistral`, `xiaomi_mimo`, `opencode_zen`, `opencode_go`. Each carried its own
+ * copy of the request body, the usage mapping and the stream loop, so a fix to
+ * any of them (the `signal` pass-through, the cached-token mapping, the
+ * reasoning delta) had to be applied seven times and silently drifted when it
+ * was not.
+ *
+ * The three knobs below are the entire difference. Anything that needs more
+ * than a boolean keeps its own adapter: `anthropic` and `google` have different
+ * wire formats, `codex` needs four tool translations plus a `client_version`
+ * query parameter, and `deepseek_web` parses an undocumented web API.
+ */
+
+export interface OpenAICompatibleOptions {
+  /** The id this adapter registers as. */
+  name: ProviderName;
+  /**
+   * Base URL used when the account stores none. `null` means "let the SDK pick
+   * its own default", which is what `openai` does: the SDK already knows
+   * `api.openai.com` and hardcoding it would only drift from the SDK.
+   */
+  defaultEndpoint?: string | null;
+  /**
+   * Send `tools` / `tool_choice` and read `tool_calls` back.
+   *
+   * Off for providers whose function calling is unreliable or unsupported
+   * (Groq's older models, Xiaomi, Mistral): sending a `tools` array they do not
+   * understand earns a 400 instead of an answer.
+   */
+  tools?: boolean;
+  /**
+   * Send multimodal content parts as-is (`image_url`) instead of flattening
+   * them to text with `contentToText`.
+   *
+   * Off only for Mistral, which serves text and would reject an `image_url`
+   * part. Note the gateway also gates images on the *model's* capability, so
+   * this is a second line of defence rather than the primary one.
+   */
+  vision?: boolean;
+  /**
+   * Send `stream_options: { include_usage: true }` so the provider reports
+   * token usage on the final stream chunk.
+   *
+   * Off where the provider does not document the parameter (Mistral, Groq,
+   * Xiaomi): an unrecognised body field is a needless way to earn a 400, and
+   * `chatStream` still accounts for the request with its local estimate.
+   */
+  streamUsage?: boolean;
+  /**
+   * Per-request headers beyond the credential, merged under the account's own
+   * custom headers. OpenCode uses this to send a stable session id, which its
+   * router needs for prompt caching.
+   */
+  headers?: (request: ChatRequest, account: Account) => Record<string, string> | undefined;
+}
+
+export class OpenAICompatibleAdapter implements ProviderAdapter {
+  readonly name: ProviderName;
+  private readonly options: Required<Pick<OpenAICompatibleOptions, "tools" | "vision" | "streamUsage">> &
+    OpenAICompatibleOptions;
+  private readonly counter = new TokenCounter();
+
+  constructor(options: OpenAICompatibleOptions) {
+    this.name = options.name;
+    this.options = {
+      tools: false,
+      vision: true,
+      streamUsage: false,
+      ...options,
+    };
+  }
+
+  private client(request: ChatRequest, account: Account): OpenAI {
+    const extra = this.options.headers?.(request, account);
+    return new OpenAI({
+      apiKey: account.apiKey ?? undefined,
+      ...(account.endpoint ?? this.options.defaultEndpoint
+        ? { baseURL: account.endpoint ?? this.options.defaultEndpoint ?? undefined }
+        : {}),
+      // The PROVIDER's own headers win over the account's custom ones, which is
+      // the precedence `withCustomHeaders` documents: a custom header must never
+      // be able to shadow the session id this provider needs to route the call.
+      defaultHeaders: withCustomHeaders(extra, account),
+    });
+  }
+
+  /** The message array, flattened or multimodal depending on `vision`. */
+  private messages(request: ChatRequest) {
+    if (this.options.vision) return toOpenAIMessages(request.messages) as any;
+    // A provider without vision still needs role and text; `contentToText`
+    // turns a content-part array into its text, dropping images.
+    return request.messages.map((m) => ({ role: m.role, content: contentToText(m.content) }));
+  }
+
+  /** Tool fields, omitted entirely when the provider does not take them. */
+  private toolFields(request: ChatRequest) {
+    if (!this.options.tools) return {};
+    const tools = toOpenAITools(request);
+    const toolChoice = toOpenAIToolChoice(request.toolChoice);
+    return {
+      ...(tools ? { tools } : {}),
+      ...(toolChoice ? { tool_choice: toolChoice as any } : {}),
+    };
+  }
+
+  async chat(request: ChatRequest, account: Account): Promise<ChatResponse> {
+    const start = Date.now();
+
+    const response = await this.client(request, account).chat.completions.create(
+      {
+        model: request.model,
+        messages: this.messages(request),
+        max_tokens: request.maxTokens,
+        temperature: request.temperature,
+        top_p: request.topP,
+        stream: false,
+        ...this.toolFields(request),
+      },
+      // The caller's disconnect must cancel the upstream generation, not just
+      // stop us reading it. See `ChatRequest.signal`.
+      { signal: request.signal },
+    );
+
+    const choice = response.choices[0];
+    const usage: TokenUsage = {
+      inputTokens: response.usage?.prompt_tokens ?? 0,
+      outputTokens: response.usage?.completion_tokens ?? 0,
+      totalTokens: response.usage?.total_tokens ?? 0,
+      // Providers that cache prompt tokens report them as a SUBSET of
+      // `prompt_tokens`. Reporting is harmless where the field is absent (0)
+      // and where the provider does not bill cache separately: `pricing.ts`
+      // decides whether to subtract it, not this adapter.
+      cacheReadTokens: (response.usage as any)?.prompt_tokens_details?.cached_tokens ?? 0,
+      cacheWriteTokens: 0,
+    };
+
+    const toolCalls = this.options.tools
+      ? fromOpenAIToolCalls((choice.message as any)?.tool_calls)
+      : undefined;
+
+    return {
+      id: response.id,
+      provider: this.name,
+      model: response.model,
+      content: choice.message.content ?? "",
+      finishReason: fromOpenAIFinishReason(choice.finish_reason),
+      usage,
+      latencyMs: Date.now() - start,
+      ...(toolCalls ? { toolCalls } : {}),
+    };
+  }
+
+  async *stream(request: ChatRequest, account: Account): AsyncGenerator<StreamChunk> {
+    const stream = await this.client(request, account).chat.completions.create(
+      {
+        model: request.model,
+        messages: this.messages(request),
+        max_tokens: request.maxTokens,
+        temperature: request.temperature,
+        stream: true,
+        ...(this.options.streamUsage ? { stream_options: { include_usage: true } } : {}),
+        ...this.toolFields(request),
+      },
+      { signal: request.signal },
+    );
+
+    for await (const chunk of stream) {
+      const events = fromOpenAIStreamChunk(chunk);
+      if (events.length) yield { id: chunk.id, events };
+    }
+  }
+
+  countTokens(text: string): number {
+    return this.counter.countTokens(text);
+  }
+
+  async validateConfig(account: Account): Promise<boolean> {
+    return !!account.apiKey;
+  }
+}

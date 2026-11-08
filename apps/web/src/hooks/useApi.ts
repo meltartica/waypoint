@@ -1,10 +1,14 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import api from "../lib/api";
+import { setProviderCatalog, type ProviderCatalogRow } from "../lib/provider-catalog";
 
 // ─── Auth ───────────────────────────────────────────────────────────
 export function useLogin() {
   return useMutation({
-    mutationFn: (data: { email: string; password: string }) =>
+    // `code` is the second factor: the server answers TWO_FACTOR_REQUIRED to a
+    // password-only attempt on an account that has 2FA on, and the login form
+    // then resubmits the same credentials with it.
+    mutationFn: (data: { email: string; password: string; code?: string }) =>
       api.post("/auth/login", data).then((r) => r.data),
   });
 }
@@ -60,6 +64,66 @@ export function useUpdateSettings() {
   });
 }
 
+// ─── Spend caps ─────────────────────────────────────────────────────
+/**
+ * Spend caps that apply to the caller, with what has been spent against each.
+ *
+ * Evaluated by the same service the request path uses, so the dashboard cannot
+ * disagree with the thing that actually refuses traffic.
+ */
+export interface BudgetStatus {
+  scope: "key" | "user" | "instance";
+  id?: string;
+  label?: string;
+  limitUsd: number;
+  spentUsd: number;
+  fraction: number;
+  period: "day" | "month" | "total";
+  action: "warn" | "block";
+  periodStart: string;
+  resetsAt: string | null;
+  exceeded: boolean;
+}
+
+export interface BudgetPayload {
+  statuses: BudgetStatus[];
+  keys: BudgetStatus[];
+  cacheTtlMs: number;
+  periods: readonly string[];
+  actions: readonly string[];
+}
+
+export function useBudgets() {
+  return useQuery({
+    queryKey: ["budgets"],
+    queryFn: () => api.get("/budgets").then((r) => r.data.data as BudgetPayload),
+    // The cap itself can overshoot by this window, so showing a fresher number
+    // than the enforcement can produce would be a lie in the optimistic direction.
+    refetchInterval: 30 * 1000,
+  });
+}
+
+export function useUpdateInstanceBudget() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (budget: { limitUsd: number; period: string; action: string } | null) =>
+      api.put("/system/budget", budget).then((r) => r.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["budgets"] }),
+  });
+}
+
+export function useUpdateMyBudget() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (limits: { budget?: unknown; rateLimits?: unknown }) =>
+      api.put("/budgets/me", limits).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["budgets"] });
+      qc.invalidateQueries({ queryKey: ["users"] });
+    },
+  });
+}
+
 // ─── Pricing ────────────────────────────────────────────────────────
 /**
  * Refresh the models.dev pricing snapshot.
@@ -92,6 +156,12 @@ export interface RoleRow {
   isWildcard: boolean;
 }
 
+export interface UserQuota {
+  /** Null means no cap at all, which is different from a cap of zero (rejected). */
+  budget: { limitUsd: number; period: "day" | "month" | "total"; action: "warn" | "block" } | null;
+  rateLimits: { requests: number; window: string } | null;
+}
+
 export interface UserRow {
   id: string;
   name: string | null;
@@ -100,6 +170,27 @@ export interface UserRow {
   role: { id: string; name: string; label: string; isWildcard: boolean } | null;
   requestCount: number;
   gatewayKeyCount: number;
+  quota: UserQuota;
+  /** This calendar month, so a quota can be read against what it is bounding. */
+  monthUsage: { spentUsd: number; requests: number };
+}
+
+/**
+ * Set someone else's spend cap and request limit.
+ *
+ * Omitted fields are left unchanged and `null` clears them, so a dialog that edits
+ * one does not wipe the other.
+ */
+export function useUpdateUserQuota() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, quota }: { id: string; quota: { budget?: unknown; rateLimits?: unknown } }) =>
+      api.patch(`/users/${id}/quota`, quota).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["budgets"] });
+    },
+  });
 }
 
 export function useUsers() {
@@ -198,10 +289,24 @@ export function useRegister() {
 }
 
 // ─── Providers ──────────────────────────────────────────────────────
+/**
+ * The provider catalogue, which is also the dashboard's label and endpoint
+ * source.
+ *
+ * `select` feeds it into `lib/provider-catalog.ts` as a side effect of the
+ * query, so every surface that reads a provider label benefits from a page that
+ * already loaded the list, without each one having to fetch it. The catalogue
+ * is static for the life of a deployment, so it is cached for the session.
+ */
 export function useProviders() {
   return useQuery({
     queryKey: ["providers"],
     queryFn: () => api.get("/providers").then((r) => r.data.data),
+    staleTime: Infinity,
+    select: (rows: unknown): ProviderCatalogRow[] => {
+      setProviderCatalog(rows)
+      return (Array.isArray(rows) ? rows : []) as ProviderCatalogRow[]
+    },
   });
 }
 
@@ -243,6 +348,15 @@ export function useDeleteAccount() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete(`/accounts/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+export function useRenewOAuth() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { provider: string; accountId: string }) =>
+      api.post(`/oauth/${data.provider}/renew`, { accountId: data.accountId }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
   });
 }
@@ -389,9 +503,11 @@ export function useQuota() {
     queryFn: () =>
       api.get("/quota").then(
         (r) =>
-          (r.data.data ?? { accounts: [], usage: [] }) as {
+          (r.data.data ?? { accounts: [], usage: [], meteredProviders: [] }) as {
             accounts: AccountQuota[];
             usage: ProviderUsage[];
+            /** Providers whose meter this gateway can read, from the specs. */
+            meteredProviders: string[];
           },
       ),
     staleTime: 60 * 1000,
@@ -414,10 +530,22 @@ export interface GatewayKey {
   autoResolve: boolean;
   configManage: boolean;
   allowedConnections: "all" | string[];
+  /** Spend cap for calls made with this key. Absent means no cap at all. */
+  budget: { limitUsd: number; period: "day" | "month" | "total"; action: "warn" | "block" } | null;
   expiresAt: string | null;
   lastUsedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * The outgoing credential's prefix and the end of its grace window (T3-3).
+   *
+   * Present only between a rotation and the window closing. A non-null
+   * `previousKeyExpiresAt` in the future means the OLD key still works, which is a
+   * security state the page has to show rather than leave to the operator's memory.
+   */
+  previousKeyPrefix?: string | null;
+  previousKeyExpiresAt?: string | null;
+  rotatedAt?: string | null;
 }
 
 export interface CreateGatewayKeyInput {
@@ -431,6 +559,7 @@ export interface CreateGatewayKeyInput {
   autoResolve?: boolean;
   configManage?: boolean;
   allowedConnections?: "all" | string[];
+  budget?: { limitUsd: number; period: "day" | "month" | "total"; action: "warn" | "block" } | null;
   expiresAt?: string | null;
 }
 
@@ -492,8 +621,29 @@ export function useDeleteGatewayKey() {
 export function useRotateGatewayKey() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/v1/gateway-keys/${id}/rotate`).then((r) => r.data.data as GatewayKey & { key: string }),
+    /*
+     * `graceHours` is passed explicitly rather than left to the server default: the
+     * caller is making a security decision (the old credential keeps working for this
+     * long), and a default that silently applies is how someone ends up with a window
+     * they did not intend.
+     */
+    mutationFn: ({ id, graceHours }: { id: string; graceHours: number }) =>
+      api
+        .post(`/v1/gateway-keys/${id}/rotate`, { graceHours })
+        .then((r) => r.data.data as GatewayKey & { key: string; previousKeyValidUntil: string | null }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["gateway-keys"] });
+      qc.invalidateQueries({ queryKey: ["gateway-key-usage"] });
+    },
+  });
+}
+
+/** Close a rotation's grace window early (the old credential stops now), or extend it. */
+export function useSetKeyGrace() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, revoke, hours }: { id: string; revoke?: boolean; hours?: number }) =>
+      api.post(`/v1/gateway-keys/${id}/grace`, { revoke, hours }).then((r) => r.data.data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["gateway-keys"] }),
   });
 }

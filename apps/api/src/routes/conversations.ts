@@ -18,14 +18,60 @@ export const conversationRoutes = new Hono();
 conversationRoutes.use("*", authMiddleware);
 
 /**
- * Derive a title from the first user message.
+ * Questions that cannot title anything on their own.
+ *
+ * "hi" and "why?" are the whole message, so a title made from them says nothing
+ * about the thread. They are the cases where the model's own first line is the
+ * only text in the conversation that identifies it.
+ */
+const BARE_QUESTION = /^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|cool|help|test|why|what|how|who|when|where|\?+)[!.?\s]*$/i;
+
+/**
+ * Reduce a reply to the one line that can serve as a title.
+ *
+ * Markdown is stripped rather than escaped: a title reading "**Here** is the
+ * `answer`" is worse than the same words without the dressing, and the sidebar
+ * has no renderer for it. The gateway's own `[1]` citation chips go too, because
+ * a link number in a title is noise.
+ */
+function headline(text: string): string {
+  const flat = String(text ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[\d+\]/g, " ")
+    .replace(/^[#>\-*+\d.\s]+/gm, " ")
+    .replace(/[*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!flat) return "";
+
+  /* The first sentence, when it ends early enough to be a title. Otherwise the
+   * whole first block, which the length cut below trims properly. */
+  const stop = flat.search(/[.!?](\s|$)/);
+  if (stop > 0 && stop <= 60) return flat.slice(0, stop);
+  return flat;
+}
+
+/**
+ * Derive a title from the first turn: what the person asked, and what came back.
+ *
+ * The question is preferred, because it is the words the person will recognise in
+ * the sidebar. The reply is used only when the question cannot stand as a title —
+ * under three words, under a dozen characters, or a bare greeting — in which case
+ * the opening of the answer is the only text that names the topic.
  *
  * Trimmed at a word boundary rather than mid-word: a title ending "explain how
  * the gatewa" reads like a bug. Newlines collapse first, because a pasted
  * multi-line message would otherwise put a line break in the sidebar.
  */
-function titleFrom(text: string): string {
-  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+function titleFrom(userText: string, answerText?: string): string {
+  const asked = String(userText ?? "").replace(/\s+/g, " ").trim();
+  const words = asked.split(" ").filter(Boolean);
+  const thin = words.length < 3 || asked.length < 12 || BARE_QUESTION.test(asked);
+
+  const flat = (thin ? headline(answerText ?? "") || asked : asked).trim();
   if (!flat) return "New chat";
   if (flat.length <= 60) return flat;
 
@@ -39,6 +85,7 @@ function listItem(row: {
   id: string;
   title: string;
   pinned: boolean;
+  folderId: string | null;
   createdAt: Date;
   updatedAt: Date;
   _count?: { messages: number };
@@ -47,9 +94,25 @@ function listItem(row: {
     id: row.id,
     title: row.title,
     pinned: row.pinned,
+    folderId: row.folderId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     messageCount: row._count?.messages ?? 0,
+  };
+}
+
+/** Shape a folder row, with the count the sidebar shows beside its name. */
+function folderItem(row: {
+  id: string;
+  name: string;
+  position: number;
+  _count?: { conversations: number };
+}) {
+  return {
+    id: row.id,
+    name: row.name,
+    position: row.position,
+    count: row._count?.conversations ?? 0,
   };
 }
 
@@ -101,23 +164,221 @@ conversationRoutes.delete("/prompts/:promptId", async (c) => {
   return c.json({ success: true });
 });
 
+// ─── Folders ──────────────────────────────────────────────────────
+//
+// Registered BEFORE `/:id`, for exactly the reason the prompts above are: Hono
+// dispatches to the first matching pattern, so `GET /conversations/folders`
+// declared after `GET /:id` would be read as one conversation whose id is
+// "folders" — a 404 that looks like a missing row rather than a routing mistake.
+
+/** This user's folders, in the order they chose, each with its chat count. */
+conversationRoutes.get("/folders", async (c) => {
+  const userId = c.get("userId") as string;
+
+  const rows = await prisma.conversationFolder.findMany({
+    where: { userId },
+    // `position` is the user's order; `name` only breaks a tie so the list is
+    // stable rather than whatever the database happens to return.
+    orderBy: [{ position: "asc" }, { name: "asc" }],
+    include: { _count: { select: { conversations: true } } },
+  });
+
+  return c.json({ success: true, data: rows.map(folderItem) });
+});
+
+/** Create a folder. Appended to the end of the user's order. */
+conversationRoutes.post("/folders", async (c) => {
+  const userId = c.get("userId") as string;
+  const body = await c.req.json().catch(() => ({}));
+
+  const parsed = z.object({ name: z.string().trim().min(1).max(60) }).safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      400,
+    );
+  }
+
+  /*
+   * A duplicate name is a 409, not a silent suffix.
+   *
+   * Two folders called "work" cannot be told apart in the sidebar and cannot be
+   * chosen between when filing a chat, so the ambiguity is refused at the point
+   * the user can still fix it. `@@unique([userId, name])` is the real guard; this
+   * check only turns the database error into a useful message.
+   */
+  const existing = await prisma.conversationFolder.findFirst({
+    where: { userId, name: parsed.data.name },
+    select: { id: true },
+  });
+  if (existing) {
+    return c.json(
+      { success: false, error: { code: "DUPLICATE", message: `A folder called "${parsed.data.name}" already exists.` } },
+      409,
+    );
+  }
+
+  const last = await prisma.conversationFolder.findFirst({
+    where: { userId },
+    orderBy: { position: "desc" },
+    select: { position: true },
+  });
+
+  const folder = await prisma.conversationFolder.create({
+    data: { userId, name: parsed.data.name, position: (last?.position ?? -1) + 1 },
+    include: { _count: { select: { conversations: true } } },
+  });
+
+  return c.json({ success: true, data: folderItem(folder) }, 201);
+});
+
+/** Rename a folder or move it in the order. */
+conversationRoutes.patch("/folders/:folderId", async (c) => {
+  const userId = c.get("userId") as string;
+  const folderId = c.req.param("folderId");
+  const body = await c.req.json().catch(() => ({}));
+
+  const parsed = z
+    .object({
+      name: z.string().trim().min(1).max(60).optional(),
+      position: z.number().int().min(0).optional(),
+    })
+    .safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      400,
+    );
+  }
+
+  if (parsed.data.name) {
+    const clash = await prisma.conversationFolder.findFirst({
+      where: { userId, name: parsed.data.name, NOT: { id: folderId } },
+      select: { id: true },
+    });
+    if (clash) {
+      return c.json(
+        { success: false, error: { code: "DUPLICATE", message: `A folder called "${parsed.data.name}" already exists.` } },
+        409,
+      );
+    }
+  }
+
+  // `updateMany` so the ownership filter applies to the WRITE itself — a plain
+  // `update({ where: { id } })` would happily rename someone else's folder.
+  const result = await prisma.conversationFolder.updateMany({
+    where: { id: folderId, userId },
+    data: {
+      ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+      ...(parsed.data.position !== undefined ? { position: parsed.data.position } : {}),
+    },
+  });
+
+  if (result.count === 0) {
+    return c.json({ success: false, error: { code: "NOT_FOUND", message: "Folder not found." } }, 404);
+  }
+
+  const updated = await prisma.conversationFolder.findFirst({
+    where: { id: folderId, userId },
+    include: { _count: { select: { conversations: true } } },
+  });
+  return c.json({ success: true, data: updated ? folderItem(updated) : null });
+});
+
+/**
+ * Delete a folder.
+ *
+ * The conversations in it are **not** deleted: `Conversation.folder` is declared
+ * `onDelete: SetNull`, so they return to Unfiled. Deleting a folder is a filing
+ * decision, and destroying transcripts as a side effect of tidying up the
+ * sidebar would be indefensible.
+ */
+conversationRoutes.delete("/folders/:folderId", async (c) => {
+  const userId = c.get("userId") as string;
+  const folderId = c.req.param("folderId");
+
+  const result = await prisma.conversationFolder.deleteMany({ where: { id: folderId, userId } });
+  if (result.count === 0) {
+    return c.json({ success: false, error: { code: "NOT_FOUND", message: "Folder not found." } }, 404);
+  }
+  return c.json({ success: true });
+});
+
 // ─── Conversations ────────────────────────────────────────────────
 
 /** List this user's conversations, newest first, pinned first. */
 conversationRoutes.get("/", async (c) => {
   const userId = c.get("userId") as string;
+  /*
+   * `?search=` finds a thread by what was SAID in it, not only by its title (T3-6).
+   *
+   * Server-side rather than filtering the loaded list, because the list is capped at 200
+   * recent conversations: the whole point of searching is to reach the old thread that
+   * scrolling cannot, and a client-side filter would silently fail at exactly that.
+   *
+   * A message match returns the matching text as `snippet`, so the result explains WHY it
+   * matched. A title match returns no snippet rather than the first message, which would
+   * read as a match on the wrong thing.
+   */
+  const query = (c.req.query("search") ?? "").trim();
+  if (query.length > 200) {
+    return c.json({ success: false, error: { code: "INVALID_SEARCH", message: "That search is too long." } }, 400);
+  }
 
   const rows = await prisma.conversation.findMany({
-    where: { userId },
+    where: query
+      ? {
+          userId,
+          OR: [
+            { title: { contains: query, mode: "insensitive" } },
+            { messages: { some: { content: { contains: query, mode: "insensitive" } } } },
+          ],
+        }
+      : { userId },
     // Pinned first, then most-recently-used. `updatedAt` moves when a message is
     // appended, so this is "recently active", which is what a history list means.
     orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }],
-    include: { _count: { select: { messages: true } } },
+    include: {
+      _count: { select: { messages: true } },
+      // One matching message is enough to build the snippet. `take: 1` keeps the
+      // response proportional to the number of hits rather than to the transcript size.
+      ...(query
+        ? { messages: { where: { content: { contains: query, mode: "insensitive" } }, take: 1, select: { content: true, role: true } } }
+        : {}),
+    },
     take: 200,
   });
 
-  return c.json({ success: true, data: rows.map(listItem) });
+  return c.json({
+    success: true,
+    data: rows.map((row) => {
+      const item = listItem(row);
+      if (!query) return item;
+      const hit = (row as { messages?: { content: string; role: string }[] }).messages?.[0];
+      const titleHit = row.title.toLowerCase().includes(query.toLowerCase());
+      return {
+        ...item,
+        matchedIn: titleHit ? "title" : "message",
+        snippet: titleHit || !hit ? null : snippetAround(hit.content, query),
+      };
+    }),
+  });
 });
+
+/**
+ * A window of text around the match, with the match intact.
+ *
+ * Trimmed on both sides rather than from the start: a message-length snippet shows the
+ * opening of the conversation, which is usually not where the search term was, so the
+ * user cannot tell why the row matched.
+ */
+function snippetAround(content: string, query: string, width = 160): string {
+  const at = content.toLowerCase().indexOf(query.toLowerCase());
+  if (at < 0) return content.slice(0, width);
+  const start = Math.max(0, at - Math.floor((width - query.length) / 2));
+  const end = Math.min(content.length, start + width);
+  return `${start > 0 ? "\u2026" : ""}${content.slice(start, end).trim()}${end < content.length ? "\u2026" : ""}`;
+}
 
 /** Create a conversation. */
 conversationRoutes.post("/", async (c) => {
@@ -189,6 +450,12 @@ conversationRoutes.patch("/:id", async (c) => {
       systemPrompt: z.string().max(8000).nullable().optional(),
       temperature: z.number().min(0).max(2).nullable().optional(),
       maxTokens: z.number().int().positive().max(200_000).nullable().optional(),
+      /*
+       * `null` means "unfile it", `undefined` means "leave it where it is" — the
+       * same distinction the settings above rely on, and the reason a chat can be
+       * taken back OUT of a folder.
+       */
+      folderId: z.string().nullable().optional(),
     })
     .safeParse(body);
 
@@ -197,6 +464,33 @@ conversationRoutes.patch("/:id", async (c) => {
       { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
       400,
     );
+  }
+
+  /*
+   * The row is read first for two reasons.
+   *
+   * 1. A folder id from the request body is not trusted to be the caller's.
+   *    Without that check, filing a chat would only need a guessed folder id to
+   *    attach it to another user's folder: the `updateMany` filter protects the
+   *    CONVERSATION but says nothing about the folder it points at.
+   * 2. The write below has to preserve `updatedAt`, which means knowing it.
+   */
+  const existing = await prisma.conversation.findFirst({
+    where: { id, userId },
+    select: { updatedAt: true },
+  });
+  if (!existing) {
+    return c.json({ success: false, error: { code: "NOT_FOUND", message: "Conversation not found." } }, 404);
+  }
+
+  if (parsed.data.folderId) {
+    const folder = await prisma.conversationFolder.findFirst({
+      where: { id: parsed.data.folderId, userId },
+      select: { id: true },
+    });
+    if (!folder) {
+      return c.json({ success: false, error: { code: "NOT_FOUND", message: "Folder not found." } }, 404);
+    }
   }
 
   // `updateMany` so the ownership filter applies to the WRITE itself. A plain
@@ -209,6 +503,18 @@ conversationRoutes.patch("/:id", async (c) => {
       ...(parsed.data.systemPrompt !== undefined ? { systemPrompt: parsed.data.systemPrompt } : {}),
       ...(parsed.data.temperature !== undefined ? { temperature: parsed.data.temperature } : {}),
       ...(parsed.data.maxTokens !== undefined ? { maxTokens: parsed.data.maxTokens } : {}),
+      ...(parsed.data.folderId !== undefined ? { folderId: parsed.data.folderId } : {}),
+      /*
+       * Everything above is METADATA, not activity, so `updatedAt` is pinned to
+       * the value just read instead of being bumped by `@updatedAt`.
+       *
+       * The history list groups and sorts by `updatedAt`, so letting a rename, a
+       * pin or a filing touch it moved the chat into "Today" and made it look like
+       * the conversation had just happened. A folder is a drawer you put a chat
+       * in, not something the chat did. Only appending messages is activity, and
+       * that path (`POST /:id/messages`) is what moves `updatedAt`.
+       */
+      updatedAt: existing.updatedAt,
     },
   });
 
@@ -312,13 +618,16 @@ conversationRoutes.post("/:id/messages", async (c) => {
   });
 
   /*
-   * Title the conversation from its first user message, once.
+   * Title the conversation from its first turn, once.
    *
-   * Only when the title is still the placeholder AND this was the first turn, so
-   * a rename is never overwritten and a later message cannot retitle the thread
-   * out from under the user.
+   * The client sends the question AND the answer together, which is what makes a
+   * title from both possible without a second model call or a second request.
+   *
+   * Only when this was the first turn, so a rename is never overwritten and a
+   * later message cannot retitle the thread out from under the user.
    */
   const firstUser = parsed.data.messages.find((m) => m.role === "user");
+  const firstAnswer = parsed.data.messages.find((m) => m.role === "assistant");
   const shouldTitle = conversation._count.messages === 0 && firstUser?.content;
 
   const updated = await prisma.conversation.update({
@@ -326,7 +635,7 @@ conversationRoutes.post("/:id/messages", async (c) => {
     data: {
       // Touching `updatedAt` is what moves this conversation to the top of the
       // recency list; it happens implicitly via `@updatedAt`.
-      ...(shouldTitle ? { title: titleFrom(firstUser.content) } : {}),
+      ...(shouldTitle ? { title: titleFrom(firstUser.content, firstAnswer?.content) } : {}),
     },
     include: { _count: { select: { messages: true } } },
   });

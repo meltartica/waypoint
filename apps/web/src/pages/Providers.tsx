@@ -12,20 +12,13 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { providerLogos } from "@/lib/logos"
 export { providerLogos }
 
-export const providerLabels: Record<string, string> = {
-  openai: "OpenAI",
-  anthropic: "Anthropic",
-  google: "Google Gemini",
-  groq: "Groq",
-  deepseek: "DeepSeek API",
-  "deepseek-web": "DeepSeek Web",
-  mistral: "Mistral AI",
-  "github-copilot": "GitHub Copilot",
-  "codex": "OpenAI Codex",
-  "xiaomi-mimo": "Xiaomi MiMo",
-  "opencode-zen": "OpenCode Zen",
-  "opencode-go": "OpenCode Go",
-}
+/**
+ * Labels come from the catalogue the API serves (`GET /providers`), not from a
+ * local table: the same list already drives the endpoint pickers, and a second
+ * copy is how a provider ends up labelled with its raw id on one page and its
+ * proper name on another. `lib/provider-catalog.ts` holds the fallback.
+ */
+export { providerLabels } from "@/lib/provider-catalog"
 
 /** Convert provider name from API (underscores) to URL (hyphens) */
 export function toUrlName(name: string): string {
@@ -41,10 +34,19 @@ export default function Providers() {
   const { data: accounts, isLoading, isError } = useAccounts()
   const { data: providers } = useProviders()
 
-  const allProviders = (providers ?? []).map((p: any) => {
-    const account = (accounts ?? []).find((a: any) => a.provider === p.name)
-    return { ...p, account, urlName: toUrlName(p.name) }
-  })
+  /**
+   * `deepseek_web` is a routing target, not a provider the operator picks: it is
+   * reached by choosing "Web" under DeepSeek, which the add dialog translates
+   * into this id. Listing it here would offer a card whose Add Account button
+   * has nothing to ask for, so it is filtered out of both this page and the
+   * dialog's provider list.
+   */
+  const allProviders = (providers ?? [])
+    .filter((p: any) => p.name !== "deepseek_web")
+    .map((p: any) => {
+      const account = (accounts ?? []).find((a: any) => a.provider === p.name)
+      return { ...p, account, urlName: toUrlName(p.name) }
+    })
 
   // Measure the actual content width (sidebar included) and pick 1-5 columns
   // so cards stay ~280px+. ResizeObserver reacts to window and sidebar changes.
@@ -60,9 +62,26 @@ export default function Providers() {
     return () => ro.disconnect()
   }, [])
   const gridCols = ["grid-cols-1", "grid-cols-2", "grid-cols-3", "grid-cols-4", "grid-cols-5"][cols - 1]
+  const connected = allProviders.filter((p: any) => p.account).length
 
   return (
     <div ref={gridRef}>
+      {/* Routing lives in Settings: which account pays is an operating decision, not a
+          property of the provider list this page is about. */}
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+        <div className="max-w-3xl">
+          <h2 className="text-lg font-semibold">Providers</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Every provider Waypoint can route to. A filled dot marks one with a connected account.
+          </p>
+        </div>
+        {isLoading || isError ? null : (
+          <span className="text-xs text-muted-foreground">
+            {connected} of {allProviders.length} connected
+          </span>
+        )}
+      </div>
+
       {isError ? (
         <Card>
           <CardContent className="text-center py-12 text-muted-foreground">
@@ -86,7 +105,7 @@ export default function Providers() {
       ) : (
         <div className={`grid ${gridCols} gap-4`}>
           {allProviders.map((provider: any) => (
-            <Link key={provider.name} to={`/providers/${provider.urlName}`}>
+            <Link key={provider.name} to={`/console/providers/${provider.urlName}`}>
               <Card className="hover:border-primary/50 transition-colors cursor-pointer group">
                 <CardHeader className="flex flex-row items-center gap-3 space-y-0">
                   <img

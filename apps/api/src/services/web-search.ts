@@ -16,6 +16,7 @@
  * presence of `FIRECRAWL_API_KEY`. It is NOT required.
  */
 import { logger } from "@waypoint/utils";
+import { settingMs, settingNumber } from "./instance-settings.js";
 
 export interface SearchResult {
   title: string;
@@ -35,10 +36,10 @@ export interface SearchResponse {
 }
 
 /** Search is a latency-sensitive tool call, so it fails fast rather than hanging a turn. */
-const SEARCH_TIMEOUT_MS = 12_000;
+const SEARCH_TIMEOUT_MS = () => settingMs("webSearch.timeoutMs", 12_000);
 
 /** Enough to answer from, few enough to keep the context sane. */
-const MAX_RESULTS = 8;
+const MAX_RESULTS = () => settingNumber("webSearch.maxResults", 8);
 
 export function searchBackend(): "searxng" | "firecrawl" | null {
   if (process.env.FIRECRAWL_API_KEY) return "firecrawl";
@@ -63,7 +64,7 @@ function clean(text: unknown): string {
 /** One fetch with a hard deadline, so a slow engine cannot stall a chat turn. */
 async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS());
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
@@ -92,7 +93,7 @@ async function searchSearxng(query: string, limit: number): Promise<SearchResult
   const contentType = res.headers.get("content-type") ?? "";
   if (!contentType.includes("json")) {
     throw new Error(
-      "Search backend returned HTML, not JSON — the SearXNG instance has the JSON format disabled.",
+      "Search backend returned HTML, not JSON. The SearXNG instance has the JSON format disabled.",
     );
   }
 
@@ -145,7 +146,7 @@ async function searchFirecrawl(query: string, limit: number): Promise<SearchResu
  * not an exception that kills the whole turn. The user asked a question; losing
  * the answer because a search engine was slow is the worst outcome available.
  */
-export async function webSearch(rawQuery: string, limit = MAX_RESULTS): Promise<SearchResponse> {
+export async function webSearch(rawQuery: string, limit = MAX_RESULTS()): Promise<SearchResponse> {
   const query = String(rawQuery ?? "").trim();
   const backend = searchBackend();
 

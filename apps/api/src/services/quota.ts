@@ -1,4 +1,5 @@
 import { prisma } from "./prisma.js";
+import { PROVIDER_SPECS } from "@waypoint/adapters";
 
 /**
  * Per-account provider quota ("how much is left on this subscription").
@@ -75,15 +76,12 @@ const TIMEOUT_MS = 8_000;
  *     nothing to read, so it belongs here rather than producing a permanent
  *     "unavailable" card.
  */
-const NO_QUOTA_PROVIDERS = new Set([
-  "openai",
-  "anthropic",
-  "google",
-  "groq",
-  "deepseek",
-  "mistral",
-  "xiaomi_mimo",
-  "opencode_zen",
+export const NO_QUOTA_PROVIDERS = new Set<string>([  // Derived from the specs, so a provider with no meter is exempt by default
+  // instead of being forgotten and rendering a permanent "unavailable" card.
+  // `opencode_zen` is here because it is pay-as-you-go credit, not a metered
+  // subscription; `quota: "opencode_go"` is the one OpenCode endpoint with a
+  // published allowance.
+  ...PROVIDER_SPECS.filter((spec) => spec.quota === null).map((spec) => spec.id as string),
 ]);
 
 function clampPercent(value: number): number {
@@ -190,7 +188,7 @@ async function fetchCopilotQuota(
   });
 
   if (res.status === 401 || res.status === 403) {
-    throw new Error("GitHub token expired or lacks Copilot access — re-authorize the account.");
+    throw new Error("GitHub token expired or lacks Copilot access. Re-authorize the account.");
   }
   if (!res.ok) throw new Error(`GitHub returned ${res.status} ${res.statusText}`);
 
@@ -322,7 +320,7 @@ async function fetchCodexQuota(
   });
 
   if (res.status === 401 || res.status === 403) {
-    throw new Error("ChatGPT token expired or lacks Codex access — re-authorize the account.");
+    throw new Error("ChatGPT token expired or lacks Codex access. Re-authorize the account.");
   }
   if (!res.ok) throw new Error(`Codex usage endpoint returned ${res.status} ${res.statusText}`);
 
@@ -481,7 +479,7 @@ async function fetchOpenCodeQuota(account: {
   if (!account.orgId) {
     throw new Error(
       "No OpenCode workspace id stored. Copy the `x-org-id` header (`wrk_…`) from the same " +
-        "request and paste it in Edit Account — the console API requires it and it cannot be " +
+        "request and paste it in Edit Account. The console API requires it and it cannot be " +
         "read out of the cookie.",
     );
   }
@@ -511,7 +509,7 @@ async function fetchOpenCodeQuota(account: {
     // session cookie 401s exactly like an expired one, and the fix differs.
     throw new Error(
       hasConsoleSession(account.sessionCookie)
-        ? "OpenCode rejected the stored credentials (401) — the session has most likely expired. " +
+        ? "OpenCode rejected the stored credentials (401). The session has most likely expired. " +
             "Re-copy the whole Cookie header and the x-org-id from the console."
         : "OpenCode rejected the stored credentials (401). The `auth` cookie alone is not enough: " +
             "paste the **whole Cookie header**, which also carries `__Host-console_session`.",
@@ -525,7 +523,7 @@ async function fetchOpenCodeQuota(account: {
 
   if (Object.keys(meters).length === 0) {
     throw new Error(
-      "The OpenCode response carried no subscription meters — this account may have no active plan.",
+      "The OpenCode response carried no subscription meters, so this account may have no active plan.",
     );
   }
 
@@ -630,7 +628,7 @@ export async function getQuotas(_userId: string): Promise<AccountQuota[]> {
           status: "unavailable",
           reason:
             account.provider === "opencode_zen"
-              ? "OpenCode Zen is pay-as-you-go credit, not a metered subscription — there is nothing to read. See usage below."
+              ? "OpenCode Zen is pay-as-you-go credit, not a metered subscription, so there is nothing to read. See usage below."
               : "This provider bills against a balance and publishes no remaining-usage API. See usage below.",
           windows: [],
         };
@@ -777,3 +775,5 @@ export async function getProviderUsage(knownProviders: string[] = []): Promise<P
     (a, b) => b.cost - a.cost || b.requests - a.requests || a.provider.localeCompare(b.provider),
   );
 }
+
+

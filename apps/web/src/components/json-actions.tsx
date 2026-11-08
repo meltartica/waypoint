@@ -1,7 +1,7 @@
-import * as React from "react"
+﻿import * as React from "react"
 import { Check, Copy, Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 
 /**
  * Copy / download a JSON snapshot of `data`.
@@ -32,7 +32,7 @@ export function JsonActions({
     } catch {
       // Clipboard is unavailable over plain HTTP on some hosts, so say so rather
       // than appearing to succeed.
-      toast.error("Could not access the clipboard — try Download instead")
+      toast.error("Could not access the clipboard. Try Download instead")
     }
   }
 
@@ -62,3 +62,4 @@ export function JsonActions({
     </div>
   )
 }
+

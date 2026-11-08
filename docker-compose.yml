@@ -36,6 +36,69 @@ services:
       timeout: 5s
       retries: 5
 
+  # ─── Opt-in: connection pooling ────────────────────────────────────────────
+  #
+  #   docker compose --profile pooling up -d --build
+  #
+  # Off by default, and that default is what keeps the normal stack simple. It is
+  # a PROFILE rather than part of the base file because turning it on changes the
+  # database URL, and transaction-mode pooling is not transparently compatible
+  # with everything this app does.
+  #
+  # Why it exists: Postgres allocates one backend process per client connection,
+  # and its `max_connections` (100 by default) is a hard ceiling. Every api
+  # replica holds up to DATABASE_POOL_MAX connections of its own, so replicas x
+  # pool is what has to fit. PgBouncer multiplexes hundreds of client connections
+  # onto a handful of server connections, which is what lets replicas scale
+  # without touching Postgres.
+  #
+  # Transaction mode: a server connection is handed to a client only for the
+  # duration of a transaction. That is the mode that pools well and the mode that
+  # can break anything needing session state across statements. Two consequences
+  # this repo already handles, and one it does not:
+  #   - `prisma db push` is the risky one, because it applies DDL. The api
+  #     entrypoint pushes against DIRECT_DATABASE_URL (set below) so the schema is
+  #     applied straight to Postgres while the app talks through the pooler. That
+  #     removes the question rather than answering it: measured, a db push with
+  #     NOTHING to change succeeds through the pooler ("already in sync"), so a
+  #     DDL-applying push through it is untested and the direct URL is the safe
+  #     path. See docker-entrypoint.sh.
+  #   - Prisma's own connection ceiling is DATABASE_POOL_MAX; the pooler's
+  #     server-side ceiling is PGBOUNCER_POOL_SIZE.
+  #   - NOT handled: a long-running `LISTEN`/session-level advisory lock. Nothing
+  #     in this app uses either today.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p2
+    profiles: ["pooling"]
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: waypoint
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      DB_NAME: waypoint_db
+      POOL_MODE: transaction
+      # Client-side ceiling: how many connections the api replicas may open TO the
+      # pooler. Total across replicas should stay under this.
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-500}
+      # Server-side ceiling: how many real Postgres connections exist. This is the
+      # number that must fit inside Postgres's max_connections.
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_POOL_SIZE:-20}
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,options
+    ports:
+      # Published so a direct connection can be compared against the unpooled one
+      # while debugging. 6432 rather than 5432 so both can be open at once.
+      - "6432:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U waypoint -d waypoint_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   # Web search for the QuickChat toggle.
   #
   # Self-hosted rather than a hosted API or a scraped public engine, for three
@@ -73,17 +136,152 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # ─── Cap: the proof-of-work human check on the login form ──────────────────
+  #
+  # trycap.dev's server, self-hosted. It exists so the sign-in form cannot be
+  # hammered: each attempt has to solve a small proof-of-work first, which is
+  # cheap for one browser and expensive for a script.
+  #
+  # The widget itself is bundled into the web app (the `cap-widget` npm package),
+  # so `ENABLE_ASSETS_SERVER` is off - nothing needs Cap to serve JavaScript. The
+  # browser still has to REACH this container to fetch a challenge, which is why
+  # nginx proxies `/cap/` here rather than the browser calling a second origin.
+  #
+  # No published port: nginx and the api both reach it as `cap:3000` over the
+  # compose network. Publish it only to look at Cap's own dashboard.
+  #
+  # Keys are created ONCE, in that dashboard, and copied into .env. There is no
+  # bootstrap here on purpose: a site key generated on every boot would invalidate
+  # every token and every cached challenge each time the stack restarted.
+  cap:
+    image: tiago2/cap:latest
+    environment:
+      # The dashboard password. Cap refuses to boot with one shorter than 12
+      # characters, so this cannot be left empty - it is the one required setting.
+      ADMIN_KEY: ${CAP_ADMIN_KEY:-cap-admin-key-change-me-please}
+      # Its own Redis, not the app's: Cap stores short-lived challenge state and
+      # deletes keys on read, so sharing a database with the gateway would put
+      # two unrelated key spaces in one instance for no benefit.
+      REDIS_URL: redis://cap-redis:6379
+      # The solver's WebAssembly, served from HERE rather than from jsdelivr.
+      #
+      # The widget bundles its JavaScript (it is an npm dependency of the web app)
+      # but downloads the WASM at runtime, and its default is a public CDN. On a
+      # login page that would mean a third party sees every sign-in attempt and
+      # that the form stops working the moment the CDN is blocked - so the asset
+      # server is on, nginx proxies /cap/assets/, and the widget is pointed at it.
+      #
+      # Versions are PINNED. `latest` makes Cap re-resolve the asset on every boot
+      # and warns in its log; a pinned pair also means a widget upgrade is a
+      # deliberate change to this file rather than something that happens overnight.
+      ENABLE_ASSETS_SERVER: "true"
+      WIDGET_VERSION: "0.1.58"
+      WASM_VERSION: "0.0.8"
+      # Cap checks the challenge's Origin against this. The browser always talks
+      # to :3000, because nginx proxies /cap/ from the same origin.
+      CORS_ORIGIN: http://localhost:3000
+      # Behind nginx, so the client address is in X-Forwarded-For. Without this
+      # every request would appear to come from the proxy and the per-IP rate
+      # limit would throttle the whole world as one client.
+      RATELIMIT_IP_HEADER: X-Forwarded-For
+    expose:
+      - "3000"
+    depends_on:
+      cap-redis:
+        condition: service_healthy
+    healthcheck:
+      # `/health` PINGs Redis and answers 503 when it cannot, so this is a real
+      # readiness check rather than "the process is up".
+      #
+      # bun rather than wget/curl: the image has neither (it is a Bun image with
+      # only the runtime in it), and the same fetch one-liner is what the api's own
+      # healthcheck uses.
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  cap-redis:
+    image: redis:7-alpine
+    # Persisted, unlike the gateway's own Redis.
+    #
+    # This started as `--save "" --appendonly no` on the reasoning that everything Cap keeps
+    # here is a challenge that expires in minutes. That was wrong: Cap also stores its SITE
+    # KEYS here (`key:<siteKey>` and the `keys` set), and a site key is long-lived
+    # configuration, not request state. With no persistence, recreating this container wiped
+    # the key and every sign-in started failing with `POST /cap/<key>/challenge` 404 and
+    # "Invalid site key or secret" - a login page that breaks on `docker compose up` is a much
+    # worse trade than a few hundred kilobytes of append-only file.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - cap_redis_data:/data
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   api:
+    # Named explicitly so `worker`, `oauth` and `migrate` can run THIS image instead
+    # of each building an identical 1.9 GB copy of it. One definition, four roles.
+    image: waypoint-api:latest
     build:
       context: .
       dockerfile: apps/api/Dockerfile
-    environment:
+    # Anchored so `worker` and `oauth` inherit it instead of restating forty
+    # variables three times. A second copy is how one of them ends up with a stale
+    # JWT_SECRET or a missing PERSONALIZATION_KEY, and the symptom would be a
+    # worker that cannot decrypt the prompts it is supposed to run.
+    environment: &api-env
       NODE_ENV: production
       PORT: 3001
-      DATABASE_URL: postgresql://waypoint:${POSTGRES_PASSWORD:-changeme}@postgres:5432/waypoint_db
+      # NOT `${DATABASE_URL}`: the host `.env` holds the DEV url
+      # (localhost:5432), and interpolating it here pointed the container at
+      # itself. These two are compose-scoped names for the same reason - the
+      # in-container url and the host-dev url are different strings for different
+      # places, and sharing one variable silently conflates them.
+      #
+      # Override them from .env only for the `pooling` profile:
+      #   WAYPOINT_DATABASE_URL=postgresql://waypoint:changeme@pgbouncer:5432/waypoint_db
+      #   WAYPOINT_DIRECT_DATABASE_URL=postgresql://waypoint:changeme@postgres:5432/waypoint_db
+      DATABASE_URL: ${WAYPOINT_DATABASE_URL:-postgresql://waypoint:${POSTGRES_PASSWORD:-changeme}@postgres:5432/waypoint_db}
+      # Used ONLY by `prisma db push` in the entrypoint. Set it when DATABASE_URL
+      # goes through a transaction-mode pooler, because db push cannot run there.
+      # Empty by default, in which case push uses DATABASE_URL.
+      DIRECT_DATABASE_URL: ${WAYPOINT_DIRECT_DATABASE_URL:-}
+      # Ceiling on Postgres connections THIS process holds. Must stay well under
+      # the server's max_connections divided by the replica count; set
+      # DIRECT_DATABASE_URL and use the `pooling` profile to decouple the two.
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      # Concurrent generations one replica accepts before answering 429 with
+      # Retry-After. Concurrency, not request rate: a stream holds an upstream
+      # connection and a provider account for as long as the model is thinking.
+      GATEWAY_MAX_INFLIGHT: ${GATEWAY_MAX_INFLIGHT:-256}
+      # Largest request body accepted, in MB. Bodies carry base64 attachments.
+      # nginx enforces the same limit at the edge (client_max_body_size).
+      GATEWAY_MAX_BODY_MB: ${GATEWAY_MAX_BODY_MB:-25}
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      # No default on purpose: a fallback would be a signing key published in this
+      # file. The API refuses to boot without a real one, so a stack that forgot to
+      # set it fails at start instead of issuing forgeable sessions.
+      JWT_SECRET: ${JWT_SECRET:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev-key-change-me}
+      # Key for personalization data at rest (custom instructions, memories,
+      # quick answers, knowledge, skills, task prompts). Falls back to
+      # ENCRYPTION_KEY only so an existing install keeps working; a deployment
+      # that cares about the data should set this to its own 32 random bytes.
+      PERSONALIZATION_KEY: ${PERSONALIZATION_KEY:-}
       # Same origin as the web service, so browser calls from :3000 are allowed.
       CORS_ORIGIN: http://localhost:3000
       # How stale the models.dev price snapshot may get before the API refreshes
@@ -91,23 +289,67 @@ services:
       # routable, so a stale one silently hides newly added models. Set 0 to
       # disable the automatic refresh (and its outbound calls) entirely.
       PRICES_SYNC_INTERVAL_HOURS: ${PRICES_SYNC_INTERVAL_HOURS:-24}
+      # The prompt cache (T2-6). Keyed on the normalised request, so only an identical
+      # request can ever be served from it.
+      PROMPT_CACHE: ${PROMPT_CACHE:-on}
+      PROMPT_CACHE_TTL_MS: ${PROMPT_CACHE_TTL_MS:-3600000}
+      PROMPT_CACHE_MAX_ENTRIES: ${PROMPT_CACHE_MAX_ENTRIES:-2000}
+      PROMPT_CACHE_SWEEP_MINUTES: ${PROMPT_CACHE_SWEEP_MINUTES:-30}
+      # SSO (T3-4). Absent issuer/client id means the SSO button is not offered at all.
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-http://localhost:3000/api/auth/oidc/callback}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
+      OIDC_BUTTON_LABEL: ${OIDC_BUTTON_LABEL:-}
+      OIDC_ROLE_CLAIM: ${OIDC_ROLE_CLAIM:-groups}
+      OIDC_ROLE_MAP: ${OIDC_ROLE_MAP:-}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-viewer}
+      OIDC_AUTO_CREATE: ${OIDC_AUTO_CREATE:-true}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_ALLOWED_GROUPS: ${OIDC_ALLOWED_GROUPS:-}
+      OIDC_SWEEP_MINUTES: ${OIDC_SWEEP_MINUTES:-15}
       # Web search backend for the QuickChat toggle. Points at the compose-network
       # address, not localhost, because the api runs in its own container.
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
+      # Human check on the login form (Cap). BOTH keys are needed to switch it on;
+      # with either missing the login route behaves exactly as it did before, so a
+      # half-configured captcha is not a locked door.
+      #
+      # The site key is public (it is in the widget markup); the secret is a
+      # credential and stays here rather than in instance-settings, which the
+      # dashboard can read and write.
+      CAP_SITE_KEY: ${CAP_SITE_KEY:-}
+      CAP_SECRET_KEY: ${CAP_SECRET_KEY:-}
+      # Where the API reaches Cap. A compose service name, NOT the browser's path:
+      # the browser uses /cap/ through nginx, and only this process calls siteverify.
+      CAP_ENDPOINT: ${CAP_ENDPOINT:-http://cap:3000}
       # Optional upgrade: when set, search uses Firecrawl instead of SearXNG.
       # Absent by default, so the keyless local instance is the working default.
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
-    ports:
-      # Published for direct API access; the dashboard reaches it over the
-      # compose network as api:3001, so this is optional.
-      - "3001:3001"
-      # Codex sign-in. OpenAI's Codex OAuth client has exactly one registered
-      # callback — http://localhost:1455/auth/callback — so the api holds that
-      # port open for the duration of a sign-in and must be reachable on it from
-      # the browser's localhost. Without this mapping the browser cannot deliver
-      # the code and every attempt dies as `invalid_authorize_request`.
-      - "1455:1455"
+      # ── What this process is for ──────────────────────────────────
+      # `api` serves requests only. The timers that act on the world (due tasks,
+      # the price snapshot, credential warnings, the two sweeps) belong to the
+      # `worker` service, because each of them is a charge or a delivery that must
+      # happen once rather than once per replica. See apps/api/src/services/roles.ts.
+      WAYPOINT_ROLE: api
+      # `migrate` applies the schema before this container starts. Without this flag
+      # every replica would run `db push --accept-data-loss` on boot, so `--scale
+      # api=3` would be three processes racing to alter the same tables.
+      SKIP_DB_PUSH: "1"
+    # No published port: nginx reaches this over the compose network as api:3001,
+    # and a published port is what makes `--scale api=N` fail with "port is already
+    # allocated". Direct access to the API from the host is the `oauth` service's
+    # 3001, which is also the only container that can hold :1455.
+    expose:
+      - "3001"
     depends_on:
+      # Nothing starts against a schema nobody has applied. `service_completed_
+      # successfully` waits for a one-shot container to exit 0, which is exactly the
+      # ordering a schema change needs: the code that expects the new column must not
+      # be able to start before the column exists.
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -116,19 +358,143 @@ services:
       # that is slow to start must not stop the gateway from serving chat.
       searxng:
         condition: service_started
+      # Same reasoning, but stricter for the opposite reason: a Cap that is not yet
+      # answering makes the login route answer 503, and that is a visible failure of
+      # the one page an operator would use to notice. Healthy is cheap here because
+      # its own healthcheck is a Redis PING.
+      cap:
+        condition: service_healthy
+    # Let a rolling start not kill in-flight streams outright: SIGTERM stops accepting,
+    # and the entrypoint's flush (request log, audit) runs before the process exits.
+    stop_grace_period: 30s
     healthcheck:
       # bun is present in the image, so use fetch rather than curl/wget.
+      #
+      # `/healthz`, not `/health`: this runs every 15s and must not touch the
+      # database, write a row, or read the 90-day history. `/health` is the
+      # dashboard's history endpoint and samples at most once per 5 minutes.
       test:
         [
           "CMD",
           "bun",
           "-e",
-          "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+          "fetch('http://127.0.0.1:3001/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
         ]
       interval: 15s
       timeout: 10s
       retries: 5
       start_period: 20s
+
+  # ── One-shot: apply the schema, then exit ─────────────────────────────
+  #
+  # This exists so that "who runs DDL" has one answer. Before it, every api container
+  # ran `prisma db push --accept-data-loss` on boot, which made `--scale api=N` N
+  # processes altering the same tables concurrently, and made a rolling restart a
+  # window where the old and new containers pushed different schemas at each other.
+  #
+  # `--accept-data-loss` stays because there are still no committed migrations (the
+  # directory is gitignored) and a dropped column would otherwise block the push. It
+  # is confined to this one container that runs once and exits, which at least means
+  # the destructive flag is not sitting in a long-lived process's boot path.
+  migrate:
+    image: waypoint-api:latest
+    environment:
+      <<: *api-env
+      MIGRATE_ONLY: "1"
+      # The anchor sets SKIP_DB_PUSH=1 for the long-lived services. This container is
+      # the one that DOES the push, so the inherited value has to be undone here -
+      # otherwise it would skip the schema and exit 0, which every `depends_on`
+      # would happily read as "the schema is ready".
+      SKIP_DB_PUSH: "0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # ── The timers ───────────────────────────────────────────────────────
+  #
+  # Single by design. Each loop here is a charge, a delivery or a delete that must
+  # happen once; each also takes a Redis lease, so a second worker is safe rather
+  # than a duplicate-charge bug, but the intended shape is one.
+  #
+  # It is the same image and the same provider path as `api` on purpose: a scheduled
+  # task has to be routed, budgeted, charged and logged exactly like a request its
+  # owner made, and a second implementation beside the first would drift.
+  worker:
+    image: waypoint-api:latest
+    command: ["bun", "run", "apps/api/dist/worker.js"]
+    environment:
+      <<: *api-env
+      WAYPOINT_ROLE: worker
+      # `PORT` is inherited and unused here; the worker's only listener is this one.
+      WORKER_PORT: 3003
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3003/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  # ── The pinned process: host ports + the Codex callback ──────────────
+  #
+  # Two things cannot be replicated, so they get their own single container:
+  #
+  #  1. `1455`. OpenAI's Codex OAuth client has exactly one registered callback,
+  #     http://localhost:1455/auth/callback, so whoever serves `/oauth/codex/*` must
+  #     own that port AND must be the process holding the pending sign-in. That is a
+  #     module-level Map in services/codex-loopback.ts, not database state, so moving
+  #     only the listener to another container would answer "Sign-in expired" on every
+  #     attempt. Keeping the route and the port in one process is what makes it work;
+  #     nginx routes `/api/oauth/` here for that reason.
+  #  2. `3001` published for direct access from the host. A published port pins a
+  #     service to one replica, so it lives here rather than on `api`, which is what
+  #     leaves `api` free to be scaled.
+  oauth:
+    image: waypoint-api:latest
+    environment:
+      <<: *api-env
+      WAYPOINT_ROLE: api
+      # Pinned rather than defaulted: this container is the only one that may hold it.
+      CODEX_LOOPBACK_PORT: 1455
+    ports:
+      - "3001:3001"
+      - "1455:1455"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3001/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
 
   web:
     build:
@@ -143,3 +509,6 @@ services:
 volumes:
   postgres_data:
   searxng_data:
+  # Cap's site keys live here; see the comment on the cap-redis service.
+  cap_redis_data:
+

@@ -3,6 +3,9 @@ import { Prisma } from "@prisma/client";
 import {
   CODEX_CLIENT_VERSION,
   oauthManager,
+  providerSpec,
+  PROVIDER_SPECS,
+  toCatalogEntry,
   withClientVersion,
 } from "@waypoint/adapters";
 import { authMiddleware } from "../middleware/auth.js";
@@ -32,19 +35,10 @@ providerRoutes.use("*", authMiddleware);
 
 // List available providers
 providerRoutes.get("/", requirePermission("accounts.view"), async (c) => {
-  const providers = [
-    { name: "openai", label: "OpenAI", type: "api_key", modelsUrl: "https://api.openai.com/v1/models" },
-    { name: "anthropic", label: "Anthropic", type: "api_key", modelsUrl: "https://api.anthropic.com/v1/models" },
-    { name: "google", label: "Google Gemini", type: "api_key", modelsUrl: "https://generativelanguage.googleapis.com/v1/models" },
-    { name: "groq", label: "Groq", type: "api_key", modelsUrl: "https://api.groq.com/openai/v1/models" },
-    { name: "deepseek", label: "DeepSeek", type: "api_key", modelsUrl: "https://api.deepseek.com/v1/models" },
-    { name: "mistral", label: "Mistral AI", type: "api_key", modelsUrl: "https://api.mistral.ai/v1/models" },
-    { name: "github_copilot", label: "GitHub Copilot", type: "oauth" },
-    { name: "codex", label: "OpenAI Codex", type: "oauth" },
-    { name: "xiaomi_mimo", label: "Xiaomi MiMo", type: "api_key", modelsUrl: "https://api.xiaomimimo.com/v1/models" },
-    { name: "opencode_zen", label: "OpenCode Zen", type: "api_key" },
-    { name: "opencode_go", label: "OpenCode Go", type: "api_key" },
-  ];
+  // Derived from the provider specs. The dashboard's label, logo key and
+  // endpoint table used to be three separate hand-maintained copies of this
+  // list; serving it from one source is what lets them stop drifting.
+  const providers = PROVIDER_SPECS.map(toCatalogEntry);
 
   return c.json({ success: true, data: providers });
 });
@@ -440,17 +434,17 @@ providerRoutes.post("/:provider/models/test", requirePermission("accounts.manage
   }
 });
 
-const defaultEndpoints: Record<string, string> = {
-  openai: "https://api.openai.com/v1",
-  anthropic: "https://api.anthropic.com/v1",
-  google: "https://generativelanguage.googleapis.com/v1beta/interactions",
-  deepseek: "https://api.deepseek.com/v1",
-  groq: "https://api.groq.com/openai/v1",
-  mistral: "https://api.mistral.ai/v1",
-  xiaomi_mimo: "https://api.xiaomimimo.com/v1",
-  opencode_zen: "https://opencode.ai/zen/v1",
-  opencode_go: "https://opencode.ai/zen/go/v1",
-};
+/**
+ * Where a provider's catalogue lives when the account stores no endpoint.
+ *
+ * Read from the spec rather than a second local table: the catalogue URL and
+ * the inference base genuinely differ for Xiaomi (`api.xiaomimimo.com` for
+ * models, `api.xiaomi.com` for chat), so one "default endpoint" cannot serve
+ * both and the duplicate table silently encoded that difference.
+ */
+function catalogUrlFor(provider: string): string | null {
+  return providerSpec(provider)?.modelsUrl ?? null;
+}
 
 /**
  * The account shape model discovery needs. It takes the whole account rather
@@ -556,32 +550,33 @@ async function fetchModelsFromProvider(account: ModelSourceAccount): Promise<Fet
   const { provider } = account;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const apiKey = account.apiKey ?? undefined;
-  const base = account.endpoint || defaultEndpoints[provider];
   let url = "";
 
+  // The three common discovery dialects are DATA on the provider spec, so a
+  // provider that uses one needs no code here. An account endpoint overrides
+  // the catalogue base, because a mirror or a gateway in front of the provider
+  // serves its own `/models`.
+  const spec = providerSpec(provider);
+  const catalog = catalogUrlFor(provider);
+  const discovery = spec?.discovery;
+  if (discovery?.kind === "bearer" || discovery?.kind === "x-api-key") {
+    const base = account.endpoint ?? catalog;
+    if (!base) throw new Error(`No endpoint configured for ${provider}`);
+    url = account.endpoint ? `${account.endpoint}${discovery.path ?? "/models"}` : base;
+  } else if (discovery?.kind === "query-key") {
+    const base = account.endpoint ?? catalog;
+    if (!base) throw new Error(`No endpoint configured for ${provider}`);
+    url = `${base}?key=${apiKey ?? ""}`;
+  }
+
+  if (discovery?.kind === "bearer") {
+    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  } else if (discovery?.kind === "x-api-key") {
+    if (apiKey) headers["x-api-key"] = apiKey;
+    if (discovery.version) headers["anthropic-version"] = discovery.version;
+  }
+
   switch (provider) {
-    case "openai":
-    case "deepseek":
-    case "groq":
-    case "mistral":
-    case "xiaomi_mimo":
-    case "opencode_zen":
-    case "opencode_go": {
-      if (!base) throw new Error(`No endpoint configured for ${provider}`);
-      url = `${base}/models`;
-      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-      break;
-    }
-    case "anthropic": {
-      url = "https://api.anthropic.com/v1/models";
-      if (apiKey) headers["x-api-key"] = apiKey;
-      headers["anthropic-version"] = "2023-06-01";
-      break;
-    }
-    case "google": {
-      url = `https://generativelanguage.googleapis.com/v1/models?key=${apiKey ?? ""}`;
-      break;
-    }
     case "github_copilot": {
       // The per-account catalogue lives on the Copilot API and requires the
       // short-lived Copilot token — the GitHub token from sign-in is not
@@ -623,7 +618,10 @@ async function fetchModelsFromProvider(account: ModelSourceAccount): Promise<Fet
       break;
     }
     default:
-      throw new Error(`Model fetching not supported for ${provider}`);
+      // The spec's `discovery` dialect already resolved a URL for the three
+      // common shapes; only a provider with no readable catalogue reaches this.
+      if (!url) throw new Error(`Model fetching not supported for ${provider}`);
+      break;
   }
 
   const res = await fetch(url, { headers });

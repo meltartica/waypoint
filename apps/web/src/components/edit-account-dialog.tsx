@@ -18,27 +18,8 @@ import {
 } from "@/components/ui/select"
 import { Settings2 } from "lucide-react"
 import api from "@/lib/api"
-import { toast } from "sonner"
-
-const providerEndpoints: Record<string, { label: string; url: string }[]> = {
-  openai: [{ label: "OpenAI", url: "https://api.openai.com/v1" }],
-  anthropic: [{ label: "Anthropic", url: "https://api.anthropic.com/v1" }],
-  mistral: [{ label: "Mistral", url: "https://api.mistral.ai/v1" }],
-  google: [{ label: "Gemini", url: "https://generativelanguage.googleapis.com/v1beta/interactions" }],
-  groq: [{ label: "Groq", url: "https://api.groq.com/openai/v1" }],
-  opencode_zen: [{ label: "OpenCode Zen", url: "https://opencode.ai/zen/v1" }],
-  opencode_go: [{ label: "OpenCode Go", url: "https://opencode.ai/zen/go/v1" }],
-  deepseek: [
-    { label: "API", url: "api" },
-    { label: "Web", url: "web" },
-  ],
-  xiaomi_mimo: [
-    { label: "API", url: "https://api.xiaomimimo.com/v1" },
-    { label: "Token Plan (Singapore)", url: "https://token-plan-sgp.xiaomimimo.com/v1" },
-    { label: "Token Plan (China)", url: "https://token-plan-cn.xiaomimimo.com/v1" },
-    { label: "Token Plan (Europe)", url: "https://token-plan-ams.xiaomimimo.com/v1" },
-  ],
-}
+import { toast } from "@/lib/notify"
+import { providerEndpointsFor } from "@/lib/provider-catalog"
 
 interface EditAccountDialogProps {
   account: {
@@ -73,7 +54,8 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
   const [orgId, setOrgId] = useState(account.orgId ?? "")
   const [isSaving, setIsSaving] = useState(false)
 
-  const hasEndpointDropdown = !!providerEndpoints[account.provider]
+  const endpoints = providerEndpointsFor(account.provider)
+  const hasEndpointDropdown = endpoints.length > 1
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -140,24 +122,26 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
             <label className="text-sm font-medium">Priority</label>
             <Input
               type="number"
-              min={1}
+              min={0}
               max={100}
               value={priority}
               onChange={(e) => setPriority(e.target.value)}
-              placeholder="1"
+              placeholder="0"
             />
             <p className="text-xs text-muted-foreground">
-              1 = most important, higher numbers = lower priority.
+              Lower numbers are tried first, and an account that was never given one counts as 0.
+              Only the Account priority routing strategy uses this; the other strategies ignore it.
+              Accounts sharing a number are used in turn.
             </p>
           </div>
 
           {/* Endpoint — read-only for single fixed URL */}
-          {providerEndpoints[account.provider]?.length === 1 ? (
+          {endpoints.length === 1 ? (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint</label>
               <Input
                 type="url"
-                value={endpoint || providerEndpoints[account.provider][0].url}
+                value={endpoint || endpoints[0].url}
                 disabled
                 className="bg-muted text-muted-foreground"
               />
@@ -170,7 +154,7 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
                   <SelectValue placeholder="Select an endpoint" />
                 </SelectTrigger>
                 <SelectContent>
-                  {providerEndpoints[account.provider].map((ep) => (
+                  {endpoints.map((ep) => (
                     <SelectItem key={ep.url} value={ep.url}>
                       {ep.label}
                     </SelectItem>
@@ -268,7 +252,7 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
                   onChange={(e) => setSessionCookie(e.target.value)}
                   placeholder={
                     account.hasSessionCookie
-                      ? "Cookie stored — paste to replace"
+                      ? "Cookie stored, paste to replace"
                       : "auth=Fe26.2**…; __Host-console_session=st_…"
                   }
                 />
@@ -277,7 +261,7 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
                   <code>/console/api/go/status</code> request, and copy its whole{" "}
                   <strong>Cookie</strong> header (both <code>auth</code> and{" "}
                   <code>__Host-console_session</code>) plus the <code>x-org-id</code> header. The{" "}
-                  <code>auth</code> cookie on its own is rejected — the console requires both.
+                  <code>auth</code> cookie on its own is rejected; the console requires both.
                 </p>
               </div>
             </>
@@ -291,3 +275,4 @@ export function EditAccountDialog({ account, trigger }: EditAccountDialogProps) 
     </Dialog>
   )
 }
+

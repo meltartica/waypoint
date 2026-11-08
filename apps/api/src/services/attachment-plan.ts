@@ -90,12 +90,22 @@ export async function describeImage(
     provider: string;
     model: string;
     messages: any[];
+    /**
+     * The caller's abort signal, forwarded to the vision call.
+     *
+     * This is gateway overhead on the caller's behalf, so it must stop when the
+     * caller does — otherwise a user who cancels a request with an image attached
+     * still pays for the description that was being generated for it.
+     */
+    signal?: AbortSignal;
   }) => Promise<{ text: string }>,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   try {
     const result = await callAdapter({
       provider: visionModel.provider,
       model: visionModel.model,
+      signal,
       messages: [
         {
           role: "user",

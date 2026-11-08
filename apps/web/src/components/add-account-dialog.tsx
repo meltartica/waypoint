@@ -29,41 +29,23 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Check, ChevronsUpDown, Copy, Plus, Upload } from "lucide-react"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 import { providerLabels, toUrlName } from "@/pages/Providers"
+import {
+  initialEndpointFor,
+  providerEndpointsFor,
+} from "@/lib/provider-catalog"
 import { providerLogos } from "@/lib/logos"
 import { cn } from "@/lib/utils"
 import api from "@/lib/api"
 
-const providerEndpoints: Record<string, { label: string; url: string }[]> = {
-  openai: [{ label: "OpenAI", url: "https://api.openai.com/v1" }],
-  anthropic: [{ label: "Anthropic", url: "https://api.anthropic.com/v1" }],
-  mistral: [{ label: "Mistral", url: "https://api.mistral.ai/v1" }],
-  google: [{ label: "Gemini", url: "https://generativelanguage.googleapis.com/v1beta/interactions" }],
-  groq: [{ label: "Groq", url: "https://api.groq.com/openai/v1" }],
-  opencode_zen: [{ label: "OpenCode Zen", url: "https://opencode.ai/zen/v1" }],
-  opencode_go: [{ label: "OpenCode Go", url: "https://opencode.ai/zen/go/v1" }],
-  deepseek: [
-    { label: "API", url: "api" },
-    { label: "Web", url: "web" },
-  ],
-  xiaomi_mimo: [
-    { label: "API", url: "https://api.xiaomimimo.com/v1" },
-    { label: "Token Plan (Singapore)", url: "https://token-plan-sgp.xiaomimimo.com/v1" },
-    { label: "Token Plan (China)", url: "https://token-plan-cn.xiaomimimo.com/v1" },
-    { label: "Token Plan (Europe)", url: "https://token-plan-ams.xiaomimimo.com/v1" },
-  ],
-}
-
-const defaultEndpoints: Record<string, string> = {
-  openai: "https://api.openai.com/v1",
-  anthropic: "https://api.anthropic.com/v1",
-  mistral: "https://api.mistral.ai/v1",
-  google: "https://generativelanguage.googleapis.com/v1beta/interactions",
-  groq: "https://api.groq.com/openai/v1",
-  opencode_zen: "https://opencode.ai/zen/v1",
-  opencode_go: "https://opencode.ai/zen/go/v1",
-}
+/**
+ * Endpoints and labels come from the provider catalogue (`GET /providers`), not
+ * from a local table. This dialog used to carry its own `providerEndpoints` and
+ * `defaultEndpoints` copies, `edit-account-dialog.tsx` carried a third, and
+ * adding a provider meant editing all of them — which is exactly how a provider
+ * ends up selectable in one dialog and invisible in another.
+ */
 
 /**
  * GitHub's device flow, driven from the dialog.
@@ -143,7 +125,7 @@ function OAuthDeviceFlow({ provider, onDone }: { provider: string; onDone: () =>
       {status === "idle" || status === "starting" ? (
         <>
           <p className="text-sm text-muted-foreground">
-            Signed in through GitHub in a browser tab — no token to paste.
+            Signed in through GitHub in a browser tab, so there is no token to paste.
           </p>
           <Button type="button" onClick={start} disabled={status === "starting"} className="w-full">
             {status === "starting" ? "Starting…" : "Connect GitHub Copilot"}
@@ -449,6 +431,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
   const selectedProvider = (providers ?? []).find((p: any) => p.name === provider)
   const filteredProviders = (providers ?? []).filter((p: any) => p.name !== "deepseek_web")
   const urlName = toUrlName(provider)
+  const endpoints = providerEndpointsFor(provider)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -590,7 +573,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
                   // base-ui may emit null when cleared; the state is a plain string.
                   if (v == null) return;
                   setProvider(v);
-                  setEndpoint(defaultEndpoints[v] ?? "");
+                  setEndpoint(initialEndpointFor(v));
                 }}
               >
                 <SelectTrigger>
@@ -600,7 +583,11 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
                   {filteredProviders.map((p: any) => (
                     <SelectItem key={p.name} value={p.name}>
                       <span className="flex items-center gap-2">
-                        <img src={providerLogos[p.name]} alt="" className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert" />
+                        {/* `providerLogos` is keyed by URL slug, and `p.name` arrives
+                            with underscores, so the lookup needs `toUrlName` or every
+                            multi-word provider (opencode_zen, github_copilot, ...)
+                            renders a broken image. */}
+                        <img src={providerLogos[toUrlName(p.name)]} alt="" className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert" />
                         {p.label}
                       </span>
                     </SelectItem>
@@ -627,12 +614,12 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           )}
 
           {/* Endpoint for providers with a single fixed URL — read-only */}
-          {providerEndpoints[provider]?.length === 1 && provider !== "deepseek" && (
+          {endpoints.length === 1 && provider !== "deepseek" && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint</label>
               <Input
                 type="url"
-                value={endpoint || providerEndpoints[provider][0].url}
+                value={endpoint || endpoints[0].url}
                 disabled
                 className="bg-muted text-muted-foreground"
               />
@@ -640,7 +627,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           )}
 
           {/* Endpoint selector for providers with multiple endpoints */}
-          {providerEndpoints[provider]?.length > 1 && provider !== "deepseek" && (
+          {endpoints.length > 1 && provider !== "deepseek" && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint</label>
               <Select value={endpoint} onValueChange={(v) => v != null && setEndpoint(v)}>
@@ -648,7 +635,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
                   <SelectValue placeholder="Select an endpoint" />
                 </SelectTrigger>
                 <SelectContent>
-                  {providerEndpoints[provider].map((ep) => (
+                  {endpoints.map((ep) => (
                     <SelectItem key={ep.url} value={ep.url}>
                       {ep.label}
                     </SelectItem>
@@ -659,7 +646,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           )}
 
           {/* Custom URL for providers without predefined endpoints */}
-          {!providerEndpoints[provider] && selectedProvider?.type !== "oauth" && provider !== "deepseek" && (
+          {endpoints.length === 0 && selectedProvider?.type !== "oauth" && provider !== "deepseek" && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint <span className="text-muted-foreground">(optional)</span></label>
               <Input
@@ -750,3 +737,4 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
     </Dialog>
   )
 }
+

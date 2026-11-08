@@ -3,6 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "author": {
+    "name": "meltartica",
+    "email": "hi@wincs.dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/meltartica/waypoint.git"
+  },
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -15,6 +23,8 @@
     "build:api": "bun run --filter @waypoint/api build",
     "build:web": "bun run --filter @waypoint/web build",
     "lint": "bun run --filter '*' lint",
+    "test": "bun test apps/api/tests apps/web/tests",
+    "verify": "bun run lint && bun run test",
     "db:generate": "bunx prisma generate",
     "db:push": "bunx prisma db push",
     "db:migrate": "bunx prisma migrate dev",
@@ -31,6 +41,7 @@
     "typescript": "^6.0.3"
   },
   "dependencies": {
+    "@lobehub/icons": "^5.22.0",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "pg": "^8.21.0"

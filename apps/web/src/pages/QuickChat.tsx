@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { useAccounts } from "@/hooks/useApi"
+import { buildCitationIndex, type CitationIndex } from "@/lib/citations"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -77,10 +78,11 @@ import {
   useUpdateConversation,
   type OutgoingMessage,
 } from "@/hooks/useConversations"
-import { ChatHistory } from "@/components/chat-history"
+import { useConversationSelection, setActiveConversation } from "@/lib/conversation-selection"
+import { useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 import api from "@/lib/api"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 
 /**
  * One item in an assistant turn, in the order it happened.
@@ -265,7 +267,7 @@ const PREVIEW_LENGTH = 180
  * nonsensical ~1857 tok/s before it was corrected. Time-to-first-token is
  * reported separately instead.
  *
- * Returns undefined rather than 0 so a missing value renders as "—", not as a
+ * Returns undefined rather than 0 so a missing value renders as "-", not as a
  * real measurement of zero.
  */
 function tokensPerSecond(outputTokens: number | undefined, latencyMs: number): number | undefined {
@@ -302,13 +304,18 @@ function UserBubble({ msg }: { msg: Message }) {
  * That is the whole reason this is a component rather than a mapped list inside
  * a single `<Collapsible>` — the previous version had one shared state for every
  * tool call in the turn.
+ *
+ * Closed by default, for finished and in-flight rows alike. The row's label
+ * carries everything needed to scan a turn (which tool ran, whether it failed,
+ * how long it thought), and reasoning plus tool payloads are process rather than
+ * answer, so they open on request instead of by default. Nothing expands itself
+ * as a new turn arrives, which is what made a long transcript jump.
  */
 function MarkerRow({
   icon,
   label,
   live,
   tone,
-  expanded,
   children,
 }: {
   icon: React.ReactNode
@@ -316,28 +323,14 @@ function MarkerRow({
   live?: boolean
   /** Paints the label red for a failed tool call. */
   tone?: "destructive"
-  /**
-   * Whether this row belongs to the NEWEST turn, which renders fully open.
-   *
-   * The transcript reads as one expanded, inspectable turn plus a compact history
-   * of everything before it. Nothing is hidden while you are reading it; the
-   * moment a newer message arrives this turn folds away, so the page stays
-   * scannable instead of growing one long wall per reply.
-   */
-  expanded: boolean
   children: React.ReactNode
 }) {
   /*
-   * `manual` is an explicit toggle and wins over the automatic default — someone
-   * who opens a finished thought keeps it open while they read, and someone who
-   * closes the live one is not overruled on the next delta.
-   *
-   * Deliberately NOT reset when `expanded` flips: the collapse-on-supersede is
-   * the default, not an override of the reader. Reopening an old row and then
-   * asking a question must not slam it shut under them.
+   * `manual` is an explicit toggle and wins over the default, so a reader who
+   * opens a finished thought keeps it open while they read.
    */
   const [manual, setManual] = useState<boolean | null>(null)
-  const open = manual ?? (expanded || !!live)
+  const open = manual ?? false
 
   return (
     <Collapsible open={open} onOpenChange={setManual} className="w-fit max-w-full">
@@ -366,20 +359,12 @@ function MarkerRow({
 /**
  * The model's reasoning.
  *
- * Open in the newest turn, so a chain of thought can be read without a click and
- * streams visibly as it arrives. Folded away in older turns, where it is
- * scratchpad rather than answer.
+ * Folded away by default like every other marker: the row announces that it
+ * thought (and for how long) while the reasoning itself stays one click away.
  */
-function ThoughtMarker({
-  seg,
-  expanded,
-}: {
-  seg: Extract<Segment, { kind: "thought" }>
-  expanded: boolean
-}) {
+function ThoughtMarker({ seg }: { seg: Extract<Segment, { kind: "thought" }> }) {
   return (
     <MarkerRow
-      expanded={expanded}
       icon={<Brain className="size-3.5 shrink-0" />}
       live={seg.live}
       label={
@@ -406,19 +391,16 @@ function ThoughtMarker({
  * Label is `Tool Call · <name>` so the row is scannable without expanding, and
  * a green/red dot reports the outcome at a glance — a failed call is the single
  * most useful thing to see without clicking.
+ *
+ * The label and both payload blocks use the same type as a thought row: mono was
+ * only ever applied here, which made one turn's process rows look like two
+ * different kinds of thing.
  */
-function ToolCallMarker({
-  seg,
-  expanded,
-}: {
-  seg: Extract<Segment, { kind: "tool" }>
-  expanded: boolean
-}) {
+function ToolCallMarker({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
   const pending = seg.ok === undefined
 
   return (
     <MarkerRow
-      expanded={expanded}
       icon={
         <span className="flex size-3.5 shrink-0 items-center justify-center">
           {pending ? (
@@ -432,7 +414,7 @@ function ToolCallMarker({
       }
       tone={seg.ok === false ? "destructive" : undefined}
       label={
-        <span className="font-mono">
+        <span>
           Tool Call <span className="text-muted-foreground/60">·</span> {seg.name}
         </span>
       }
@@ -443,7 +425,9 @@ function ToolCallMarker({
             <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
               Arguments
             </div>
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
+            {/* Tailwind's preflight puts `pre` in the mono family; these two carry
+                prose and JSON, and the thought row above them is set in the UI font. */}
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 text-xs leading-relaxed font-sans">
               {prettyJson(seg.args)}
             </pre>
           </div>
@@ -457,7 +441,7 @@ function ToolCallMarker({
               Raw text: tool output is JSON, file contents or command output, and
               reflowing it would destroy its structure.
             */}
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs leading-relaxed font-sans text-muted-foreground">
               {seg.content.slice(0, 4000)}
               {seg.content.length > 4000 ? "\n… truncated for display" : ""}
             </pre>
@@ -486,7 +470,15 @@ function prettyJson(raw: string): string {
  * The newest turn shows the whole answer; older turns clamp to a preview so a
  * long reply does not dominate a transcript you have already read past.
  */
-function TextBubble({ text, expanded }: { text: string; expanded: boolean }) {
+function TextBubble({
+  text,
+  expanded,
+  citations,
+}: {
+  text: string
+  expanded: boolean
+  citations?: CitationIndex
+}) {
   // Same manual-wins rule as `MarkerRow`: a deliberate "Show more" sticks.
   const [manual, setManual] = useState<boolean | null>(null)
   const open = manual ?? expanded
@@ -498,10 +490,10 @@ function TextBubble({ text, expanded }: { text: string; expanded: boolean }) {
         <Collapsible open={open} onOpenChange={setManual}>
           {/* Markdown for model output, clamped only while collapsed. */}
           {open || !isLong ? (
-            <Markdown content={text} />
+            <Markdown content={text} citations={citations} />
           ) : (
             <div className="line-clamp-5">
-              <Markdown content={text} />
+              <Markdown content={text} citations={citations} />
             </div>
           )}
           {isLong ? (
@@ -525,10 +517,9 @@ function TextBubble({ text, expanded }: { text: string; expanded: boolean }) {
  * not the reply, and putting them in the same container as the answer made them
  * read as part of it.
  *
- * `expanded` is true only for the NEWEST turn, so the reply you are reading is
- * fully open — thoughts, tool calls and the whole answer — and every earlier
- * turn collapses to its headers. A new message therefore folds the previous turn
- * automatically, which keeps the transcript scannable as it grows.
+ * `expanded` applies to the ANSWER only: the newest reply renders in full and
+ * older ones clamp to a preview, while process rows are collapsed by default
+ * everywhere (see `MarkerRow`).
  */
 function AssistantTurn({
   msg,
@@ -541,12 +532,27 @@ function AssistantTurn({
 }) {
   const segments = msg.segments ?? []
 
+  /*
+   * The turn's citation lookup, built from its own tool results.
+   *
+   * `web_search` answers with a numbered list of sources, and the reply cites
+   * them as `[1]`, `[2]`; without this the numbers are dead text. Keyed on
+   * `segments` so it is built once per turn rather than once per streamed delta.
+   */
+  const citations = useMemo(
+    () =>
+      buildCitationIndex(
+        segments.flatMap((seg) => (seg.kind === "tool" && seg.content ? [seg.content] : [])),
+      ),
+    [segments],
+  )
+
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5">
       {segments.map((seg) => {
-        if (seg.kind === "thought") return <ThoughtMarker key={seg.key} seg={seg} expanded={expanded} />
-        if (seg.kind === "tool") return <ToolCallMarker key={seg.key} seg={seg} expanded={expanded} />
-        return <TextBubble key={seg.key} text={seg.text} expanded={expanded} />
+        if (seg.kind === "thought") return <ThoughtMarker key={seg.key} seg={seg} />
+        if (seg.kind === "tool") return <ToolCallMarker key={seg.key} seg={seg} />
+        return <TextBubble key={seg.key} text={seg.text} expanded={expanded} citations={citations} />
       })}
       {/*
         Before the first segment exists there is nothing to show, so an explicit
@@ -583,12 +589,27 @@ export default function QuickChat() {
     "waypoint.quickchat.conversation",
     null,
   )
+  /*
+   * The sidebar owns the CLICK, the page owns the conversation.
+   *
+   * `ChatHistory` moved out of this page and into the chat sidebar, so selecting
+   * a thread now happens outside the component that loads it. The id therefore
+   * lives in a small shared store (`lib/conversation-selection.ts`) that both
+   * subscribe to; `setConversationId` still mirrors it into localStorage so a
+   * reload reopens the same thread.
+   *
+   * `revision` is what makes "New conversation" work from an already-empty page:
+   * the id is null either way, so only the counter can tell the page that a
+   * deliberate reset happened. Without it, clicking New after New would leave the
+   * composer holding the previous draft.
+   */
+  const { activeId: selectedId, revision: selectionRevision } = useConversationSelection()
+  const { toggleSidebar } = useSidebar()
   const { data: conversation } = useConversation(conversationId)
   const createConversation = useCreateConversation()
   const appendMessages = useAppendMessages()
   const { data: prompts } = useSavedPrompts()
   const createPrompt = useCreatePrompt()
-  const [showHistory, setShowHistory] = usePersistedFlag("waypoint.quickchat.history", true)
   const [settingsOpen, setSettingsOpen] = useState(false)
   /** The `/help` overlay. */
   const [showHelp, setShowHelp] = useState(false)
@@ -657,8 +678,7 @@ export default function QuickChat() {
       setModels([])
       setModelNames({})
       return
-    }
-    const loadModels = async () => {
+    }    const loadModels = async () => {
       try {
         const res = await api.get(`/providers/${provider}/models`)
         if (res.data.success) {
@@ -698,6 +718,29 @@ export default function QuickChat() {
   const modelLabel = (id: string) => modelNames[id] ?? id
 
   /*
+   * Follow the sidebar's selection.
+   *
+   * Skipped on the very first run: `selectionRevision` starts at 0 with a null
+   * id, and applying that would wipe the conversation restored from localStorage
+   * before the user has touched anything. From the first click onward, the store
+   * is the intent and the persisted id follows it — including `null`, which is
+   * "start a new conversation" and therefore also clears the composer draft and
+   * any staged files, since they belonged to the thread being left.
+   */
+  const lastSelectionRef = useRef(0)
+  useEffect(() => {
+    if (selectionRevision === lastSelectionRef.current) return
+    lastSelectionRef.current = selectionRevision
+
+    setConversationId(selectedId)
+    if (selectedId === null) {
+      setInput("")
+      setPendingFiles([])
+      setMessages([])
+    }
+  }, [selectionRevision, selectedId, setConversationId])
+
+  /*
    * Hydrate the transcript from the stored conversation.
    *
    * Runs whenever the loaded conversation changes — switching threads, or a
@@ -729,17 +772,21 @@ export default function QuickChat() {
     )
   }, [conversation])
 
-  /** Start a fresh conversation. Nothing is created until the first message. */
+  /*
+   * Start a fresh conversation. Nothing is created until the first message.
+   *
+   * Routed through the shared store rather than set locally: the sidebar is the
+   * other reader of "which conversation is open", and a page-only reset would
+   * leave its active row highlighted on the thread you just left.
+   */
   const startNewConversation = () => {
-    setConversationId(null)
-    setMessages([])
-    setInput("")
+    setActiveConversation(null)
   }
 
   /** Switch to a stored conversation. */
   const openConversation = (id: string) => {
     if (id === conversationId) return
-    setConversationId(id)
+    setActiveConversation(id)
     // Cleared immediately so the previous thread's messages cannot flash while
     // the new one loads.
     setMessages([])
@@ -771,7 +818,12 @@ export default function QuickChat() {
         setSettingsOpen(true)
         return true
       case "history":
-        setShowHistory((v) => !v)
+        /*
+         * The history is the app sidebar now, so this toggles THAT rather than a
+         * panel inside the page. Same shortcut, same meaning ("show or hide the
+         * conversation list"), one implementation of the sidebar.
+         */
+        toggleSidebar()
         return true
       case "model":
         // Focus rather than pick: the user still chooses, this only saves a click.
@@ -1203,27 +1255,15 @@ export default function QuickChat() {
      * wrapper padding), and being 8-16px wrong put a scrollbar back on the page.
      * The layout knows its own height — inherit it instead of recomputing it.
      */
-    <div className="flex h-full min-h-0 gap-3">
-      {/*
-        History sidebar.
-
-        Collapsible and persisted, because a chat page spends most of its time in
-        the conversation and the list should get out of the way when unused — but
-        that choice belongs to the user, not to a fixed width.
-      */}
-      {showHistory && (
-        <div className="hidden w-56 shrink-0 flex-col border-e pe-3 md:flex">
-          <ChatHistory
-            activeId={conversationId}
-            onSelect={openConversation}
-            onNew={startNewConversation}
-          />
-        </div>
-      )}
-
-      {/* The conversation column. Still a bounded flex column with the composer
-          pinned to its bottom — only now a child of a row rather than the page. */}
-      <div className="flex h-full min-h-0 flex-1 flex-col">
+    /*
+     * The conversation column only. The history was a `ResizablePanel` here, and
+     * it is now the app sidebar (`components/chat-sidebar.tsx`), so chat owns one
+     * column instead of a split. That removes the drag arithmetic along with the
+     * panel: the sidebar already has its own width and its own collapse control,
+     * and keeping a second, page-local notion of "how wide is the history" would
+     * be two answers to one question.
+     */
+    <div className="flex h-full min-h-0 flex-col">
       {messages.length === 0 ? (
         // flex-1 is load-bearing: without it this cannot absorb the free space
         // and the composer below ends up mid-page instead of at the bottom.
@@ -1364,7 +1404,17 @@ export default function QuickChat() {
               looked correct while the content was short: as the message list grew
               the page scrolled and carried the composer with it. As a sibling it
               stays put because the scroller above absorbs the overflow. */}
-          <form onSubmit={handleSubmit} className="shrink-0 pt-3">
+          {/*
+            `@container/composer` makes the form its own query host.
+
+            The composer's breakpoints must follow the width of the CHAT COLUMN,
+            not the viewport: the same 900px window leaves the column ~440px with
+            the history panel open and ~680px with it closed, so a viewport
+            breakpoint would size the controls for a width they do not have. The
+            container sits on the form (not the column) so the message list keeps
+            its own layout untouched.
+          */}
+          <form onSubmit={handleSubmit} className="@container/composer shrink-0 pt-3">
             {/*
               Staged-file chips, above the input.
 
@@ -1423,8 +1473,21 @@ export default function QuickChat() {
                  */
                 disabled={isStreaming}
               />
-              <InputGroupAddon align="block-end" className="justify-end">
-                <InputGroupText>{input.length}/4000</InputGroupText>
+              {/*
+                The control row wraps instead of overflowing.
+
+                Every child here used to be a fixed-width or `shrink-0` item, so
+                at a narrow column the run grew wider than the group; because the
+                row is right-aligned the excess came out on the LEFT, which is why
+                Tools was the control that got clipped. Now the row wraps, the two
+                pickers carry `flex-1` with a `min-w-28` floor so they truncate
+                rather than push, and the secondary labels (counter, "Tools",
+                "Search", "Send") drop out below `@lg/@2xl` of composer width.
+              */}
+              <InputGroupAddon align="block-end" className="flex-wrap justify-end gap-1.5">
+                {/* The count is the least useful thing in the row, so it is the
+                    first to go when the composer is narrow. */}
+                <InputGroupText className="hidden @lg/composer:flex">{input.length}/4000</InputGroupText>
                 {/*
                   MCP opt-in for this conversation.
 
@@ -1440,14 +1503,18 @@ export default function QuickChat() {
                   className="h-7 gap-1.5 px-2 text-xs"
                   onClick={() => setUseMcp((v) => !v)}
                   aria-pressed={useMcp}
+                  aria-label="Tools"
                   title={
                     useMcp
-                      ? "MCP tools enabled — the model may run registered servers"
+                      ? "MCP tools enabled. The model may run registered servers"
                       : "Let the model call registered MCP tools"
                   }
                 >
                   <Wrench className="size-3.5" />
-                  Tools
+                  {/* Below 42rem of composer width the label is dropped; the glyph,
+                      the tooltip and the aria-label still say which switch this
+                      is, and the icon never stretches or clips the row. */}
+                  <span className="hidden @2xl/composer:inline">Tools</span>
                 </Button>
                 {/*
                   Web search, beside Tools.
@@ -1464,16 +1531,24 @@ export default function QuickChat() {
                   className="h-7 gap-1.5 px-2 text-xs"
                   onClick={() => setUseSearch((v) => !v)}
                   aria-pressed={useSearch}
+                  aria-label="Search"
                   title={
                     useSearch
-                      ? "Web search enabled — the model may search the web"
+                      ? "Web search enabled. The model may search the web"
                       : "Let the model search the web"
                   }
                 >
                   <Globe className="size-3.5" />
-                  Search
+                  <span className="hidden @2xl/composer:inline">Search</span>
                 </Button>
-                <div ref={providerAnchor}>
+                {/*
+                  The provider wrapper is the flex item, not the combobox.
+
+                  `min-w-28` is a floor rather than `min-w-0`: below that the two
+                  pickers stop shrinking and the row wraps, so the placeholder
+                  ("Provider") stays readable instead of collapsing to a sliver.
+                */}
+                <div ref={providerAnchor} className="min-w-28 max-w-40 flex-1">
                   <Combobox
                     items={activeAccounts.map((account: any) => account.provider)}
                     value={provider}
@@ -1481,7 +1556,7 @@ export default function QuickChat() {
                     itemToStringLabel={(id) => providerLabels[toUrlName(String(id))] ?? String(id)}
                     autoHighlight
                   >
-                    <ComboboxInput placeholder="Provider" className="w-40">
+                    <ComboboxInput placeholder="Provider" className="w-full">
                       {provider && (() => {
                         const urlName = toUrlName(provider)
                         const logo = providerLogos[urlName]
@@ -1530,7 +1605,13 @@ export default function QuickChat() {
                   // list while the selected value stays the id sent to the API.
                   itemToStringLabel={modelLabel}
                 >
-                  <ComboboxInput placeholder={models.length === 0 ? "No models" : "Model"} className="w-44" />
+                  {/*
+                    Same floor/cap as the provider picker. `flex-1` gives it a
+                    zero basis, so its `min-w-28` (not `w-44`) is what decides how
+                    the row breaks; `max-w-44` keeps it at its old width when there
+                    is room.
+                  */}
+                  <ComboboxInput placeholder={models.length === 0 ? "No models" : "Model"} className="min-w-28 max-w-44 flex-1" />
                   <ComboboxContent className="w-72">
                     <ComboboxEmpty>No models found.</ComboboxEmpty>
                     <ComboboxList>
@@ -1543,73 +1624,83 @@ export default function QuickChat() {
                   </ComboboxContent>
                 </Combobox>
                 {/*
-                  Attachments.
+                  Actions, kept together as one group.
 
-                  A hidden `<input type="file">` driven by a button, which is the
-                  only reliable way to style a file picker and the only way to
-                  clear its value (so picking the SAME file twice still fires).
+                  `shrink-0` here is deliberate: the pickers to its left shrink and
+                  wrap, but Send must never be squeezed, because a half-drawn Send
+                  button is worse than a second row.
                 */}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept=".pdf,.docx,.txt,.md,.json,.csv,.html,.htm,.png,.jpg,.jpeg,.gif,.webp,application/pdf,image/*,text/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const picked = Array.from(e.target.files ?? [])
-                    // Reset immediately so re-picking the same file re-fires change.
-                    e.target.value = ""
-                    if (picked.length === 0) return
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {/*
+                    Attachments.
 
-                    const added: PendingFile[] = []
-                    for (const file of picked) {
-                      if (file.size > MAX_FILE_BYTES) {
-                        toast.error(`"${file.name}" is ${formatBytes(file.size)}; the limit is 20 MB.`)
-                        continue
+                    A hidden `<input type="file">` driven by a button, which is the
+                    only reliable way to style a file picker and the only way to
+                    clear its value (so picking the SAME file twice still fires).
+                  */}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.docx,.txt,.md,.json,.csv,.html,.htm,.png,.jpg,.jpeg,.gif,.webp,application/pdf,image/*,text/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const picked = Array.from(e.target.files ?? [])
+                      // Reset immediately so re-picking the same file re-fires change.
+                      e.target.value = ""
+                      if (picked.length === 0) return
+
+                      const added: PendingFile[] = []
+                      for (const file of picked) {
+                        if (file.size > MAX_FILE_BYTES) {
+                          toast.error(`"${file.name}" is ${formatBytes(file.size)}; the limit is 20 MB.`)
+                          continue
+                        }
+                        try {
+                          added.push({
+                            id: `file-${Date.now()}-${file.name}`,
+                            name: file.name,
+                            size: file.size,
+                            data: await readAsBase64(file),
+                          })
+                        } catch (err: any) {
+                          toast.error(err?.message ?? `Could not read "${file.name}".`)
+                        }
                       }
-                      try {
-                        added.push({
-                          id: `file-${Date.now()}-${file.name}`,
-                          name: file.name,
-                          size: file.size,
-                          data: await readAsBase64(file),
-                        })
-                      } catch (err: any) {
-                        toast.error(err?.message ?? `Could not read "${file.name}".`)
-                      }
+                      if (added.length) setPendingFiles((prev) => [...prev, ...added])
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Attach files (PDF, DOCX, images, text)"
+                  >
+                    <Paperclip className="size-4" />
+                    <span className="sr-only">Attach files</span>
+                  </Button>
+                  <InputGroupButton
+                    type="submit"
+                    variant="default"
+                    size="sm"
+                    aria-label="Send"
+                    /*
+                     * Enabled for a slash command with no provider chosen, since
+                     * commands are handled locally and never reach a model. A plain
+                     * message still requires a provider — `handleSubmit` enforces it.
+                     */
+                    disabled={
+                      isStreaming ||
+                      (!parseSlash(input) &&
+                        (!input.trim() && pendingFiles.length === 0 ? true : !provider || !model))
                     }
-                    if (added.length) setPendingFiles((prev) => [...prev, ...added])
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach files (PDF, DOCX, images, text)"
-                >
-                  <Paperclip className="size-4" />
-                  <span className="sr-only">Attach files</span>
-                </Button>
-                <InputGroupButton
-                  type="submit"
-                  variant="default"
-                  size="sm"
-                  /*
-                   * Enabled for a slash command with no provider chosen, since
-                   * commands are handled locally and never reach a model. A plain
-                   * message still requires a provider — `handleSubmit` enforces it.
-                   */
-                  disabled={
-                    isStreaming ||
-                    (!parseSlash(input) &&
-                      (!input.trim() && pendingFiles.length === 0 ? true : !provider || !model))
-                  }
-                >
-                  <Send className="h-4 w-4" />
-                  Send
-                </InputGroupButton>
+                  >
+                    <Send className="h-4 w-4" />
+                    <span className="hidden @2xl/composer:inline">Send</span>
+                  </InputGroupButton>
+                </div>
               </InputGroupAddon>
             </InputGroup>
           </form>
@@ -1628,7 +1719,9 @@ export default function QuickChat() {
             Outside the form also keeps its button from ever acting as a submit,
             which is the correct behaviour for a menu trigger regardless.
           */}
-          <div className="mt-1 flex justify-end">
+          {/* `pr-2.5` matches the control row's own `px-2.5`, so the trigger lines
+              up under Send instead of hanging off the composer's right edge. */}
+          <div className="mt-1 flex justify-end pr-2.5">
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" className="h-7 px-2" />}>
                 <Plus className="size-4" />
@@ -1666,10 +1759,10 @@ export default function QuickChat() {
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     className="gap-2 text-xs"
-                    onClick={() => setShowHistory((v) => !v)}
+                    onClick={() => toggleSidebar()}
                   >
                     <HistoryIcon className="size-3.5" />
-                    {showHistory ? "Hide history" : "Show history"}
+                    Toggle history
                     <DropdownMenuShortcut>/history</DropdownMenuShortcut>
                   </DropdownMenuItem>
                   <DropdownMenuItem className="gap-2 text-xs" onClick={() => setSettingsOpen(true)}>
@@ -1730,7 +1823,7 @@ export default function QuickChat() {
             <DialogHeader>
               <DialogTitle>Commands</DialogTitle>
               <DialogDescription>
-                Type these into the composer. They run locally — they are controls, not messages
+                Type these into the composer. They run locally. They are controls, not messages
                 sent to the model.
               </DialogDescription>
             </DialogHeader>
@@ -1771,7 +1864,6 @@ export default function QuickChat() {
           conversationId={conversationId}
           conversation={conversation ?? null}
         />
-      </div>
     </div>
   )
 }

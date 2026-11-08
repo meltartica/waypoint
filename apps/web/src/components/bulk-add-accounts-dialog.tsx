@@ -1,4 +1,4 @@
-import { useState } from "react"
+﻿import { useState } from "react"
 import { useBulkCreateAccounts } from "@/hooks/useApi"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Layers } from "lucide-react"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 import { providerLabels } from "@/pages/Providers"
 
 interface BulkAddAccountsDialogProps {
@@ -89,7 +89,7 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
         <DialogHeader>
           <DialogTitle>Bulk Add {label} Accounts</DialogTitle>
           <DialogDescription>
-            Add many accounts at once. Each account is a separate quota bucket — requests rotate across them round-robin.
+            Add many accounts at once. Each account is a separate quota bucket; requests rotate across them round-robin.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -132,7 +132,7 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
                   placeholder="sk-... (shared across all accounts)"
                 />
                 <p className="text-xs text-muted-foreground">
-                  Leave empty to create accounts without keys — fill them in later.
+                  Leave empty to create accounts without keys and fill them in later.
                 </p>
               </div>
             </>

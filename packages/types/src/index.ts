@@ -24,8 +24,18 @@ export type ProviderName =
   | "codex"
   | "xiaomi_mimo"
   | "opencode_zen"
-  | "opencode_go"
-  | "custom";
+  | "opencode_go";
+
+/**
+ * `custom` used to sit in this union and had **no adapter**: nothing constructed
+ * it, nothing registered it, and `ProviderRouter` skips an unregistered provider
+ * with `if (!adapter) continue`. So an account created with it failed the way an
+ * exhausted fallback chain fails, which reads as "every provider is down" rather
+ * than "this id cannot route". Removed rather than implemented, because a
+ * bring-your-own-endpoint provider is what `account.endpoint` already does on
+ * every api-key provider; a second name for it only created a way to pick the
+ * one id that routes nothing.
+ */
 
 // ─── Tools ─────────────────────────────────────────────────────────
 /** A tool the model may call. `parameters` is a JSON Schema object. */
@@ -144,6 +154,23 @@ export interface ChatRequest {
    * owned by a user.
    */
   callerUserId?: string;
+  /**
+   * The CALLER's connection. Aborts when the client hangs up, so a disconnected
+   * coding agent stops costing an upstream generation.
+   *
+   * Threaded from the route (`c.req.raw.signal`) down to the router, which has to
+   * treat an abort as a cancellation rather than as a provider failure: without
+   * that distinction, a client hitting Stop made the gateway retry the same
+   * attempt with backoff and then fail over to the next account, so the work the
+   * caller was cancelling got multiplied.
+   *
+   * Streaming cancellation needs no per-adapter plumbing: the consumer simply
+   * stops iterating, which closes every generator in the chain. The OpenAI SDK
+   * aborts its own fetch on `break` (`if (!done) controller.abort()` in its
+   * Stream iterator), and closing a `for await` over a `fetch` body cancels the
+   * body in the fetch-based adapters.
+   */
+  signal?: AbortSignal;
 }
 
 // ─── Chat Response (normalized) ────────────────────────────────────
@@ -272,6 +299,14 @@ export interface Account {
   // Metadata
   nickname?: string | null;
   endpoint?: string | null;
+  /**
+   * Extra headers for every upstream call to this provider.
+   *
+   * Applied by the **caller's** `ProviderConfig` overlay, not stored on the
+   * account: accounts are instance-wide infrastructure, so a per-user override
+   * has to be resolved per request or one user would redirect everyone.
+   */
+  customHeaders?: Record<string, string> | null;
 }
 
 export interface CreateAccountInput {

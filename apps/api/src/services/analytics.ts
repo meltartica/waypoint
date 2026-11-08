@@ -56,7 +56,32 @@ export interface UserRow extends UsageAggregate {
 export interface AnalyticsPayload {
   range: Range;
   since: string;
-  totals: { cost: number; requests: number; tokens: number; unpriced: number };
+  totals: {
+    cost: number;
+    requests: number;
+    tokens: number;
+    unpriced: number;
+    /**
+     * Provider cache tokens, summed over the range.
+     *
+     * Reported separately from `tokens` because they are not extra tokens: they
+     * are prompt tokens the provider served from its cache, which is why they are
+     * cheaper. Adding them to `tokens` would double-count on the OpenAI family.
+     */
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    /**
+     * Cache reads as a share of prompt tokens: `cacheRead / (input + cacheRead)`.
+     *
+     * **Direction of the bias, so the number is not over-read:** for providers
+     * whose reported `input_tokens` already contains cached tokens (the OpenAI
+     * family, per `CACHE_INSIDE_INPUT`), this understates the share, because the
+     * denominator double-counts the cached part. For Anthropic-style providers,
+     * whose input excludes cache reads, it is exact. It is a trend indicator, not
+     * an accounting figure.
+     */
+    cacheReadShare: number;
+  };
   series: SeriesPoint[];
   byModel: ModelRow[];
   byUser?: UserRow[];
@@ -159,6 +184,8 @@ export async function getAnalytics(opts: {
     : [];
   const nameIndex = new Map(named.map((n) => [`${n.provider}:${n.model}`, n.name]));
 
+  const promptTokens = totalsAgg.input + totalsAgg.cacheRead;
+
   const payload: AnalyticsPayload = {
     range,
     since: since.toISOString(),
@@ -167,6 +194,9 @@ export async function getAnalytics(opts: {
       requests: totalsAgg.requests,
       tokens: totalsAgg.input + totalsAgg.output,
       unpriced: unpricedCount,
+      cacheReadTokens: totalsAgg.cacheRead,
+      cacheWriteTokens: totalsAgg.cacheWrite,
+      cacheReadShare: promptTokens > 0 ? totalsAgg.cacheRead / promptTokens : 0,
     },
     series,
     byModel: modelRows.map((row) => {
@@ -248,6 +278,15 @@ export async function getRequestsPage(opts: {
      * stored code, so it is derived from `status` rather than left blank.
      */
     statusCode: number | null;
+    /**
+     * Which credential made the call, and from where. Null for a dashboard JWT
+     * (no key behind it) and for rows written before these were recorded.
+     *
+     * `gatewayKeyPrefix` is the display prefix (`sk_abc123…`), never the key.
+     */
+    gatewayKeyPrefix: string | null;
+    clientIp: string | null;
+    userAgent: string | null;
     timestamp: Date;
   }[];
   total: number;
@@ -279,6 +318,9 @@ export async function getRequestsPage(opts: {
         status: true,
         statusCode: true,
         error: true,
+        gatewayKeyPrefix: true,
+        clientIp: true,
+        userAgent: true,
         timestamp: true,
       },
     }),

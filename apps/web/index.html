@@ -3,7 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Waypoint — LLM Gateway</title>
+    <!--
+      Static fallback only. `Layout` sets "<page> - Waypoint" once a route has
+      resolved, so this is what shows during the initial load and on routes that
+      render outside the shell (Login).
+    -->
+    <title>Waypoint</title>
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <style>
       /* First-paint background before CSS loads (prevents white/dark flash) */

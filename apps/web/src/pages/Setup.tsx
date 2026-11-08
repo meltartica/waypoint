@@ -1,4 +1,4 @@
-import { useState } from "react"
+﻿import { useState } from "react"
 import { useNavigate, Navigate } from "react-router-dom"
 import { useDispatch } from "react-redux"
 import { setTokens } from "@/store/slices/authSlice"
@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Zap } from "lucide-react"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 
 export default function Setup() {
   const dispatch = useDispatch()

@@ -1,5 +1,6 @@
-import { Prisma } from "@prisma/client";
+﻿import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
+import { PROVIDER_SPECS } from "@waypoint/adapters";
 
 /**
  * Model pricing from models.dev (https://models.dev/api.json).
@@ -20,29 +21,46 @@ const CATALOG_URL = "https://models.dev/api.json";
  * Exported so /v1/models and usage aggregation can map a request's provider to
  * the catalog entry holding its display name.
  */
-export const PROVIDER_MAP: Record<string, string | null> = {
-  openai: "openai",
-  anthropic: "anthropic",
-  google: "google",
-  mistral: "mistral",
-  groq: "groq",
-  deepseek: "deepseek",
-  xiaomi_mimo: "xiaomi",
-  // Waypoint's "zen" endpoint is models.dev's `opencode`; its "go" endpoint is `opencode-go`.
-  opencode_zen: "opencode",
-  opencode_go: "opencode-go",
-  github_copilot: "github-copilot",
-  deepseek_web: null,
-  /**
-   * OpenAI Codex bills as OpenAI — it is not a GitHub product and its token is
-   * a ChatGPT credential, so its catalogue entry lives under `openai`. The
-   * Codex CLI sees bare ids (`gpt-5.3-codex`) while models.dev files the same
-   * models as `gpt-5.3-codex` under `openai`, so the exact-id lookup matches
-   * with no translation.
-   */
-  codex: "openai",
-  custom: null,
-};
+export const PROVIDER_MAP: Record<string, string | null> = Object.fromEntries(
+  PROVIDER_SPECS.map((spec) => [spec.id, spec.modelsDevId]),
+);
+
+/**
+ * Derived, not hand-maintained. `codex` and `openai` both bill as models.dev's
+ * `openai`, so the reverse index is many-to-one and must be a
+ * `Map<string, string[]>`: an inverted object keeps only whichever came last,
+ * which once made a model served by the real OpenAI account resolve to Codex,
+ * the one provider that could not serve it.
+ */
+
+
+/**
+ * models.dev provider id -> EVERY Waypoint provider that bills through it.
+ *
+ * A `Map<string, string[]>` and not the obvious single-value reverse map, because
+ * the mapping is **many-to-one**: both `openai` and `codex` bill as models.dev's
+ * `openai`. An inverted object keeps only whichever came last in `PROVIDER_MAP`, so
+ * a lookup for an OpenAI-priced model answered `codex` and silently hid the real
+ * OpenAI account, so a model served by the real `openai` account resolved to the one
+ * provider that could not serve it.
+ */
+export const WAYPOINT_PROVIDERS_BY_MODELS_DEV: Map<string, string[]> = (() => {
+  const map = new Map<string, string[]>();
+  for (const [waypoint, modelsDev] of Object.entries(PROVIDER_MAP)) {
+    // `custom` and `deepseek_web` map to null: they have no catalog entry, so they
+    // cannot be reached by a catalog lookup.
+    if (!modelsDev) continue;
+    const list = map.get(modelsDev) ?? [];
+    list.push(waypoint);
+    map.set(modelsDev, list);
+  }
+  return map;
+})();
+
+/** Every Waypoint provider a models.dev provider id can belong to. */
+export function waypointProvidersFor(modelsDevProvider: string): string[] {
+  return WAYPOINT_PROVIDERS_BY_MODELS_DEV.get(modelsDevProvider) ?? [modelsDevProvider];
+}
 
 /**
  * Providers whose reported input tokens ALREADY include cached tokens (OpenAI
@@ -265,3 +283,5 @@ export function computeCost(
 
   return { cost, unpriced: false };
 }
+
+

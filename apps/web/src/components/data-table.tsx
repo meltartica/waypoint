@@ -196,6 +196,23 @@ export interface DataTableProps<TData extends RowData> {
    * up taller than the box it was given — see the `fill` doc on the component.
    */
   fill?: boolean
+  /**
+   * Floor for the table's width, in px. Below it the table scrolls sideways.
+   *
+   * Percentage column widths have no minimum, so `table-fixed` honours them all
+   * the way down: measured at a 390px viewport, the price columns in `/models`
+   * were **32px** wide with their contents overflowing — numbers and headers
+   * spilling into each other, which reads as the columns "colliding".
+   *
+   * A floor turns that into a horizontal scroll, which is the honest presentation
+   * for a table that genuinely has more columns than a phone can show. The
+   * alternative — hiding columns — loses data the page exists to present.
+   *
+   * Deliberately per-table rather than one global number: `/quota` has six numeric
+   * columns, `/models` has eight of mixed width, and a single value would either
+   * force scrolling where nothing overflows or leave a wide table still crushed.
+   */
+  minWidth?: number
 }
 
 export function DataTable<TData extends RowData>({
@@ -225,9 +242,26 @@ export function DataTable<TData extends RowData>({
    * fine in isolation and broken on the page.
    */
   fill = false,
+  minWidth,
 }: DataTableProps<TData>) {
   const [sorting, setSorting] = React.useState<SortingState>(initialSorting)
   const [columnVisibility, setColumnVisibility] = React.useState<ColumnVisibilityState>({})
+  /*
+   * Pagination state is passed only when a pager is rendered.
+   *
+   * That is not enough to stop the slicing. The pagination feature is registered
+   * on every table here (`appFeatures`), and its default page size is ten, so a
+   * caller that omits `pagination` still renders ten rows — with no pager and no
+   * way to reach the rest. Every list that can exceed ten rows must therefore
+   * pass `pagination` and its own `initialPageSize`; the callers carry notes
+   * saying so because this has been rediscovered more than once. `Compare` was
+   * the one that had not, and it showed ten of a 91-model catalogue.
+   *
+   * The real fix would be to register `rowPaginationFeature` only for tables
+   * that opt in, so the two cannot disagree at all; that is a change to the
+   * shared feature set, not to one call site, and it is not needed to make any
+   * current page correct.
+   */
   const [pageState, setPageState] = React.useState({ pageIndex: 0, pageSize: initialPageSize })
   // Grow with the rows up to the space left in the window, then scroll.
   const { ref, style } = useFillHeight()
@@ -235,7 +269,11 @@ export function DataTable<TData extends RowData>({
   const table = useAppTable({
     data,
     columns,
-    state: { sorting, columnVisibility, pagination: pageState },
+    state: {
+      sorting,
+      columnVisibility,
+      ...(pagination ? { pagination: pageState } : {}),
+    },
     ...(getRowId ? { getRowId } : {}),
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
@@ -286,8 +324,14 @@ export function DataTable<TData extends RowData>({
         viewportStyle={fill ? undefined : style}
       >
         {/* Horizontal scrolling belongs to the scroll area, so the table's own
-            wrapper must not scroll internally. */}
-        <Table className="table-fixed" containerClassName="overflow-visible">
+            wrapper must not scroll internally.
+            `minWidth` floors the table so narrow screens scroll instead of
+            crushing the columns — see the prop's doc comment. */}
+        <Table
+          className="table-fixed"
+          containerClassName="overflow-visible"
+          style={minWidth ? { minWidth: `${minWidth}px` } : undefined}
+        >
           <TableHeader className="sticky top-0 z-10 bg-muted">
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id}>

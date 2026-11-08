@@ -1,88 +1,63 @@
-import { useState } from "react"
-import { useNavigate, Navigate } from "react-router-dom"
+import { useEffect } from "react"
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { useDispatch } from "react-redux"
 import { setTokens } from "@/store/slices/authSlice"
-import { useLogin, useSetupStatus } from "@/hooks/useApi"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Zap } from "lucide-react"
-import { toast } from "sonner"
+import { useSetupStatus } from "@/hooks/useApi"
+import { LoginForm } from "@/components/login-form"
+import { toast } from "@/lib/notify"
+import api from "@/lib/api"
 
+/**
+ * The sign-in page, in the shape the `login-05` block ships: one centred column, no card.
+ *
+ * The two things that belong to the PAGE rather than the form live here - the first-run
+ * redirect and the SSO ticket exchange - because the form is a presentation component and
+ * neither is about the fields it draws.
+ */
 export default function Login() {
   const dispatch = useDispatch()
   const navigate = useNavigate()
-  const login = useLogin()
   const { data: setup } = useSetupStatus()
+  const [params] = useSearchParams()
 
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
+  /*
+   * Two things can arrive on this URL from the SSO callback, and neither is a token:
+   * a `ticket` to exchange, or an `ssoError` to explain. The ticket is single-use and
+   * expires in a minute, so a refresh after a successful exchange simply says so rather
+   * than signing in twice.
+   */
+  useEffect(() => {
+    const ticket = params.get("ticket")
+    const error = params.get("ssoError")
+    if (error) {
+      toast.error(error)
+      return
+    }
+    if (!ticket) return
+    api
+      .post("/auth/oidc/exchange", { ticket })
+      .then((r) => {
+        dispatch(setTokens(r.data.data))
+        toast.success("Signed in with SSO")
+        navigate(params.get("redirect") || "/")
+      })
+      .catch((err) =>
+        toast.error(err.response?.data?.error?.message ?? "That sign-in link has expired. Try again."),
+      )
+    // Runs once per ticket; the dependency is the ticket itself, not the router object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.get("ticket")])
 
-  // No account yet — the setup screen owns first-run registration.
+  // No account yet - the setup screen owns first-run registration.
   if (setup && setup.needsSetup) {
     return <Navigate to="/setup" replace />
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    login.mutate(
-      { email, password },
-      {
-        onSuccess: (data) => {
-          if (data.success) {
-            dispatch(setTokens(data.data))
-            toast.success("Signed in")
-            navigate("/")
-          } else {
-            toast.error(data.error?.message ?? "Authentication failed")
-          }
-        },
-        onError: (err: any) => {
-          toast.error(err.response?.data?.error?.message ?? err.message)
-        },
-      }
-    )
-  }
-
   return (
-    <div className="flex min-h-screen items-center justify-center p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <Zap className="h-6 w-6" />
-          </div>
-          <CardTitle className="text-2xl">Waypoint</CardTitle>
-          <CardDescription>Sign in to your account</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Email</label>
-              <Input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Password</label>
-              <Input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                required
-              />
-            </div>
-            <Button type="submit" className="w-full" disabled={login.isPending}>
-              {login.isPending ? "Loading..." : "Sign In"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+    <div className="flex min-h-svh flex-col items-center justify-center gap-6 bg-background p-6 md:p-10">
+      <div className="w-full max-w-sm">
+        <LoginForm />
+      </div>
     </div>
   )
 }

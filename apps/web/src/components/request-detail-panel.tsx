@@ -2,15 +2,17 @@ import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { JsonActions } from "@/components/json-actions"
+import { ReplayCard } from "@/components/replay-card"
 import { providerLabels, toUrlName } from "@/pages/Providers"
 
 /**
  * The fields available for one request.
  *
- * Deliberately mirrors what the gateway actually stores. Fields shown by other
- * gateways that this upstream does not report (reasoning-token split, client
- * location, request/response headers) are absent rather than guessed — see the
- * "Not recorded" section, which names them so their absence is explicit.
+ * Deliberately mirrors what the gateway actually stores. Fields this upstream does
+ * not report (reasoning-token split, request/response headers, client location)
+ * are absent rather than guessed — see the "Not recorded" section, which names
+ * them so their absence is explicit. Anything the gateway DOES record must be
+ * listed here and rendered, or the section becomes a lie.
  */
 export interface RequestDetail {
   id: string
@@ -29,11 +31,16 @@ export interface RequestDetail {
   latencyMs: number
   ttftMs?: number | null
   tokensPerSecond?: number | null
+  /** Which gateway key made the call. Null for a dashboard JWT. */
+  gatewayKeyPrefix?: string | null
+  /** Caller address, and their `User-Agent`. */
+  clientIp?: string | null
+  userAgent?: string | null
   timestamp: string
 }
 
 function formatNumber(n: number | undefined | null): string {
-  if (n == null) return "—"
+  if (n == null) return "-"
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
   return String(n)
@@ -57,7 +64,7 @@ function Row({
     <div className="flex items-start justify-between gap-4 py-1.5">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span className={`text-right break-words ${mono ? "font-mono text-xs" : ""}`}>
-        {value ?? "—"}
+        {value ?? "-"}
       </span>
     </div>
   )
@@ -98,6 +105,11 @@ export function requestToJson(req: RequestDetail) {
     },
     cost: { total: req.cost, currency: "USD", unpriced: req.unpriced ?? false },
     error: req.error ?? null,
+    caller: {
+      gatewayKeyPrefix: req.gatewayKeyPrefix ?? null,
+      clientIp: req.clientIp ?? null,
+      userAgent: req.userAgent ?? null,
+    },
   }
 }
 
@@ -127,11 +139,16 @@ export function RequestDetailPanel({ req }: { req: RequestDetail }) {
 
       <Section title="Request">
         <Row label="Request ID" value={req.id} mono />
+        {/*
+          Replay sits with the request: it acts on this row, and putting it at the bottom
+          of a long panel would mean scrolling past everything else to find it.
+        */}
+        <ReplayCard requestId={req.id} originalModel={req.model} />
         <Row
           label="HTTP status"
           value={
             <Badge variant={statusOk ? "default" : "destructive"} className="tabular-nums">
-              {req.statusCode ?? "—"}
+              {req.statusCode ?? "-"}
             </Badge>
           }
         />
@@ -139,6 +156,15 @@ export function RequestDetailPanel({ req }: { req: RequestDetail }) {
         <Row label="Method" value="POST" />
         <Row label="Streaming" value={req.ttftMs != null ? "Yes" : "No"} />
         <Row label="Protocol" value="openai-chat" />
+        {/*
+          Attribution. Rendered only when recorded: a dashboard call has no key
+          behind it, and rows written before these columns were filled have none
+          either, so a blank row would read as a bug. "-" is the documented
+          rendering for a value that is genuinely absent.
+        */}
+        <Row label="API key" value={req.gatewayKeyPrefix ?? "-"} mono />
+        <Row label="Client IP" value={req.clientIp ?? "-"} mono />
+        <Row label="User agent" value={req.userAgent ?? "-"} />
         {req.error ? (
           <Row label="Error" value={<span className="text-destructive">{req.error}</span>} />
         ) : null}
@@ -147,13 +173,13 @@ export function RequestDetailPanel({ req }: { req: RequestDetail }) {
       <Section title="Timing">
         <Row
           label="Time to first token"
-          value={req.ttftMs != null ? formatDuration(req.ttftMs) : "—"}
+          value={req.ttftMs != null ? formatDuration(req.ttftMs) : "-"}
         />
         <Row label="Duration" value={formatDuration(req.latencyMs)} />
         <Row
           label="Output rate"
           value={
-            req.tokensPerSecond != null ? `${req.tokensPerSecond.toFixed(1)} tok/s` : "—"
+            req.tokensPerSecond != null ? `${req.tokensPerSecond.toFixed(1)} tok/s` : "-"
           }
         />
       </Section>
@@ -194,9 +220,9 @@ export function RequestDetailPanel({ req }: { req: RequestDetail }) {
         </p>
         <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
           <li>· Reasoning-token split (the provider folds these into output tokens)</li>
-          <li>· Querying API key, client session and user agent</li>
+          <li>· Client session (this gateway is stateless and holds none)</li>
           <li>· Request and response headers</li>
-          <li>· Client location</li>
+          <li>· Client location (the recorded client IP is not geolocated)</li>
         </ul>
       </section>
     </ScrollArea>

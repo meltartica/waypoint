@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { PROVIDER_SPECS } from "@waypoint/adapters";
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { getProviderUsage, getQuotas } from "../services/quota.js";
@@ -27,5 +28,20 @@ quotaRoutes.get("/", requirePermission("quota.view"), async (c) => {
   // Seeded with the configured providers so an account that has never been used
   // still appears, at zero, instead of silently vanishing from the table.
   const usage = await getProviderUsage([...new Set(accounts.map((a) => a.provider))]);
-  return c.json({ success: true, data: { accounts, usage } });
+  return c.json({
+    success: true,
+    data: {
+      accounts,
+      usage,
+      /**
+       * The providers whose meter this gateway can read, derived from the specs.
+       *
+       * Sent rather than hardcoded in the page: the empty state names them, and a
+       * hardcoded list goes stale the moment a provider gains or loses a meter,
+       * leaving the page telling the operator to add an account of a kind it no
+       * longer reads.
+       */
+      meteredProviders: PROVIDER_SPECS.filter((spec) => spec.quota !== null).map((spec) => spec.id),
+    },
+  });
 });

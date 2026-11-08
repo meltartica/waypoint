@@ -182,7 +182,7 @@ export async function ensureLoopbackServer(): Promise<void> {
       reject(
         err.code === "EADDRINUSE"
           ? new Error(
-              `Port ${CODEX_CALLBACK_PORT} is already in use — most likely a \`codex login\` ` +
+              `Port ${CODEX_CALLBACK_PORT} is already in use, most likely by a \`codex login\` ` +
                 `already running on this machine. Close it and try again.`,
             )
           : err,

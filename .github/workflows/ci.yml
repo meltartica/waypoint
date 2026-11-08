@@ -1,0 +1,36 @@
+name: CI
+
+# The point of this workflow is that nothing here needs a running stack: the tests are
+# unit tests over the pure logic, so a change can be checked in a minute without a
+# database, a provider credential or Docker. The live verification for each feature lives
+# in FEATURES.md, which records what was measured against the real stack and when.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The Prisma client is generated, not committed, so every step that imports the
+      # database layer needs this first.
+      - name: Generate the Prisma client
+        run: bunx prisma generate
+
+      - name: Typecheck every workspace
+        run: bun run lint
+
+      - name: Unit tests
+        run: bun run test

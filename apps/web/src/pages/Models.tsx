@@ -15,20 +15,15 @@ import {
   DataTable,
   SortableHeader,
 } from "@/components/data-table"
-import {
-  Item,
-  ItemContent,
-  ItemDescription,
-  ItemMedia,
-  ItemTitle,
-} from "@/components/ui/item"
 import { useModelCatalog, useToggleModel, type CatalogModelRow } from "@/hooks/useApi"
+import { AliasesSection } from "@/components/aliases-section"
+import { PageHeaderActions } from "@/components/page-header-actions"
+import { Section, SectionHeader, SectionNote } from "@/components/section"
 import { providerLabels, providerLogos, toUrlName } from "@/pages/Providers"
 import {
   AudioLines,
   Brain,
   Check,
-  CircleDollarSignIcon,
   Copy,
   Eye,
   FileText,
@@ -37,7 +32,7 @@ import {
   Video,
   Wrench,
 } from "lucide-react"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 
 /**
  * Capability icons, mirroring the opencode console table. Each flag comes from
@@ -89,7 +84,7 @@ function Features({ row }: { row: CatalogModelRow }) {
   ].filter((f) => f.active)
 
   if (flags.length === 0) {
-    return <span className="text-xs text-muted-foreground">—</span>
+    return <span className="text-xs text-muted-foreground">-</span>
   }
 
   return (
@@ -104,13 +99,13 @@ function Features({ row }: { row: CatalogModelRow }) {
 }
 
 /**
- * Cost is USD per 1M tokens; a missing rate renders as "—", never as $0. A rate
+ * Cost is USD per 1M tokens; a missing rate renders as "-", never as $0. A rate
  * that is genuinely zero is labelled free.
  */
 function price(value: string | undefined): string {
-  if (value === undefined) return "—"
+  if (value === undefined) return "-"
   const n = Number.parseFloat(value)
-  if (!Number.isFinite(n)) return "—"
+  if (!Number.isFinite(n)) return "-"
   if (n === 0) return "Free"
   // Sub-cent rates (cache reads are often $0.003) need more than 2 decimals.
   // The leading `$` is a literal in the template — it must stay doubled, or the
@@ -278,26 +273,55 @@ export default function Models() {
 
   return (
     /*
-     * `h-full min-h-0 flex flex-col` — the page fills its parent and lets the
-     * TABLE be the part that scrolls.
+     * `h-[calc(100dvh-var(--header-height)-2rem)]` — the page bounds itself to
+     * the VIEWPORT rather than inheriting a height, so the TABLE is what scrolls.
      *
-     * Without this the page grew to its content height and the table simply ran
-     * off the bottom of the viewport with no way to reach the lower rows: the
-     * shared `DataTable` caps its own height through `useFillHeight`, and that cap
-     * is measured from an enclosing scroller. A page that never establishes a
-     * bounded height gives it nothing to measure against.
+     * This page previously used `h-full`, which relied on the Layout wrapper being
+     * exactly viewport-tall. That wrapper is now `min-h-full` so ordinary pages can
+     * grow and get their bottom padding — which means `h-full` here resolves to
+     * "whatever the content needs", and a flex table inside a box that grows with
+     * its content has nothing to bound against: measured 1565px tall with no
+     * internal scroll, pushing the whole page into one long scroll instead.
+     *
+     * The arithmetic is the shell's real chrome: the header height (a CSS variable
+     * Layout defines) plus the wrapper's own `py-4`. It is deliberately viewport
+     * based because a viewport-relative unit is the one height that does NOT grow
+     * with the content inside it.
      */
-    <div className="flex h-full min-h-0 flex-col">
-      {/* `shrink-0`: the filter row keeps its height so the table absorbs the
-          remaining space rather than the controls being squeezed. */}
-      <div className="mb-4 flex shrink-0 flex-wrap items-center gap-3">
-        <div className="relative min-w-60 flex-1">
-          <Search className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+    <>
+      {/*
+        The bounded box holds ONLY the catalogue: it is the one part of this page
+        that manages its own scrolling, so a 91-row table cannot push the rest of
+        the page around. What names models (aliases) and the pricing caveat sit
+        outside it and scroll with the page like normal content.
+
+        The height is deliberately viewport based because a viewport-relative unit
+        is the one height that does NOT grow with the content inside it.
+      */}
+      <div className="flex h-[calc(100dvh-var(--header-height)-2rem)] min-h-0 flex-col">
+      {/*
+        The filter controls live in the app header, next to the page name, so the
+        page body starts with the table it is filtering rather than a row of
+        chrome. They keep their own state: the slot portals children without
+        re-mounting them.
+      */}
+      <PageHeaderActions>
+        {/*
+          Both controls are fluid with a cap rather than fixed: at 390px a `w-56`
+          search plus a `w-48` select is 416px of controls in a 390px viewport, so
+          the row pushed the header 139px past the window and the page name fell
+          off screen entirely (it measured 0px wide). `basis-40` with `grow` lets
+          the pair share whatever the header actually has, and `max-w-56`/`max-w-48`
+          stop them stretching on a wide monitor.
+        */}
+        <div className="relative min-w-0 flex-1 basis-40 sm:max-w-56">
+          <Search className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search models by name, id or family"
-            className="ps-8"
+            placeholder="Search models"
+            aria-label="Search models"
+            className="h-8 w-full ps-8"
           />
         </div>
         {/*
@@ -328,7 +352,7 @@ export default function Models() {
           value={provider}
           onValueChange={(v) => v != null && setProvider(v)}
         >
-          <SelectTrigger className="w-48">
+          <SelectTrigger className="w-48 max-w-full min-w-0 shrink">
             <SelectValue placeholder="All providers" />
           </SelectTrigger>
           <SelectContent>
@@ -340,11 +364,20 @@ export default function Models() {
             ))}
           </SelectContent>
         </Select>
-        <div className="text-sm text-muted-foreground tabular-nums">
-          {filtered.length} of {rows.length}
-          {disabledCount > 0 && ` · ${disabledCount} disabled`}
-        </div>
-      </div>
+      </PageHeaderActions>
+
+      <Section className="flex min-h-0 flex-1 flex-col">
+        <SectionHeader
+          className="shrink-0"
+          title="Catalogue"
+          description="Every model the gateway can route, from the synced models.dev catalogue. Switching one off removes it from /v1/models and every listing surface, so clients stop offering it."
+          meta={
+            <>
+              {filtered.length} of {rows.length}
+              {disabledCount > 0 && ` · ${disabledCount} disabled`}
+            </>
+          }
+        />
 
       {/*
         `min-h-0 flex-1 flex flex-col` — and the `flex` is the load-bearing part.
@@ -373,6 +406,22 @@ export default function Models() {
             getRowId={(row) => `${row.provider}:${row.id}`}
             columnToggle
             /*
+             * Pagination is REQUIRED here, not optional.
+             *
+             * `DataTable` slices rows to `initialPageSize` (default 10) whether or
+             * not a pager is drawn, because the pagination feature is registered on
+             * every table; it only renders the pager when `pagination` is true.
+             * Without this flag the table showed "10 of 91" with 81 rows silently
+             * unreachable and nothing to click: no pager, and nothing to scroll to
+             * because the other 81 were never rendered in the first place. It read
+             * as "not scrollable", which is the symptom rather than the cause.
+             *
+             * 25 balances a long catalogue against scroll fatigue; the pager
+             * exposes the alternatives.
+             */
+            pagination
+            initialPageSize={25}
+            /*
              * The page owns its height (the `h-full min-h-0 flex-col` root above),
              * so the table takes the remaining space and scrolls inside it.
              *
@@ -382,28 +431,35 @@ export default function Models() {
              * the smaller one was not the one in charge.
              */
             fill
+            /*
+             * 900px floor: below this the eight columns scroll sideways instead of
+             * being crushed.
+             *
+             * At a 390px viewport the percentage widths left the four price columns
+             * **32px** each with their contents overflowing, so figures and headers
+             * ran into one another. The widths were chosen for a desktop table and
+             * had no minimum; the floor supplies one.
+             */
+            minWidth={900}
           />
         )}
       </div>
+      </Section>
+      </div>
+
+      {/* Aliases sit below the catalogue: they name models, they are not models */}
+      <AliasesSection className="mt-8" />
 
       {/*
-        The pricing caveat, as an `Item` rather than a bare paragraph.
-        Matches the console-cookie note on Quota, so the explanatory notes across
-        the dashboard share one shape instead of each page inventing its own.
+        The pricing caveat, as a `SectionNote` rather than a boxed `Item` or a
+        Card. It is a permanent property of every figure on this page, and a frame
+        around one sentence reads as something to act on.
       */}
-      <Item variant="outline" size="sm" className="mt-4 shrink-0">
-        <ItemMedia>
-          <CircleDollarSignIcon className="size-4" />
-        </ItemMedia>
-        <ItemContent>
-          <ItemTitle>Prices come from models.dev</ItemTitle>
-          <ItemDescription>
-            USD per 1M tokens. Switching a model off removes it from <code>/v1/models</code> and
-            every listing surface, so clients stop offering it. A missing rate shows “—” rather
-            than $0, so an unpriced model is never mistaken for a free one.
-          </ItemDescription>
-        </ItemContent>
-      </Item>
-    </div>
+      <SectionNote className="mt-8">
+        Prices come from models.dev, USD per 1M tokens. Switching a model off removes it from{" "}
+        <code>/v1/models</code> and every listing surface, so clients stop offering it. A missing
+        rate shows "-" rather than $0, so an unpriced model is never mistaken for a free one.
+      </SectionNote>
+    </>
   )
 }

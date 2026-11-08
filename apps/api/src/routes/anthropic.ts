@@ -1,7 +1,11 @@
 import { Hono } from "hono";
-import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { requireCaller, protocolError, callerOf } from "../middleware/protocol-auth.js";
 import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
+import { guardedController } from "../services/stream-response.js";
+import { isGatewayPolicyError } from "../services/policy-error.js";
+import { lastUserText, personalPrompt } from "../services/prompt-personalization.js";
+import { recordQuickAnswerUse } from "./quick-answers.js";
 import { TokenCounter } from "@waypoint/adapters";
 import type { Message } from "@waypoint/types";
 
@@ -151,8 +155,6 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
     return protocolError(c, "anthropic", "messages must contain at least one entry.", 400);
   }
 
-  const userId = c.get("userId") as string;
-
   /*
    * MCP opt-in and its permission gate.
    *
@@ -194,6 +196,105 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
   else if (tc?.type === "any") toolChoice = "required";
   else if (tc?.type === "tool" && tc.name) toolChoice = { name: tc.name };
 
+  /*
+   * Personalization, for a Claude Code session.
+   *
+   * A tool pointed at this gateway is being used by the same person the dashboard
+   * describes, so instructions, memory, knowledge, tone and skills apply here for
+   * exactly the same reason they apply to `/v1/chat/completions`. `personalize:
+   * false` is accepted as the same gateway extension, for one stateless request.
+   *
+   * Resolved before the provider work so a `direct` saved answer costs no call at
+   * all, which is the point of the feature.
+   */
+  const personal = await personalPrompt(c.get("userId") as string, lastUserText(messages), {
+    personalize: body.personalize !== false,
+  });
+
+  if (personal.system) {
+    /* Ahead of the client's own system prompt: one describes the person, the
+     * other the task, and the persona must not read as part of the task. */
+    messages.unshift({ role: "system", content: personal.system });
+  }
+
+  if (personal.direct) {
+    void recordQuickAnswerUse(personal.direct.id);
+    const answer = personal.direct.body;
+    const id = `msg_${Date.now()}`;
+
+    /* Anthropic's `Message`, with the accounting a run that never reached a model
+     * is entitled to: nothing was read and nothing was generated. */
+    const directMessage = {
+      id,
+      type: "message",
+      role: "assistant",
+      model: body.model,
+      content: [{ type: "text", text: answer, citations: null }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      stop_details: null,
+      container: null,
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation: null,
+        cache_creation_input_tokens: null,
+        cache_read_input_tokens: null,
+        inference_geo: null,
+        output_tokens_details: null,
+        server_tool_use: null,
+        service_tier: null,
+      },
+    };
+
+    if (body.stream) {
+      const encoder = new TextEncoder();
+      const frame = (event: string, data: unknown) =>
+        encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            frame("message_start", { type: "message_start", message: { ...directMessage, content: [] } }),
+          );
+          controller.enqueue(
+            frame("content_block_start", {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "", citations: null },
+            }),
+          );
+          controller.enqueue(
+            frame("content_block_delta", {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: answer },
+            }),
+          );
+          controller.enqueue(frame("content_block_stop", { type: "content_block_stop", index: 0 }));
+          controller.enqueue(
+            frame("message_delta", {
+              type: "message_delta",
+              delta: { stop_reason: "end_turn", stop_sequence: null },
+              usage: { output_tokens: 0 },
+            }),
+          );
+          controller.enqueue(frame("message_stop", { type: "message_stop" }));
+          controller.close();
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
+    return c.json(directMessage);
+  }
+
   try {
     // Streaming: Anthropic uses **named** SSE events in a fixed order
     // (message_start → content_block_* → message_delta → message_stop).
@@ -206,7 +307,12 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
         encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
       const stream = new ReadableStream({
-        async start(controller) {
+        async start(raw) {
+          // See `guardedController`: a client that hangs up cancels the response
+          // stream, and writing to it afterwards throws.
+          const signal = c.req.raw.signal;
+          const controller = guardedController(raw, signal);
+
           const baseMessage = {
             id,
             type: "message",
@@ -222,6 +328,7 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
 
           let blockIndex = 0;
           let textOpen = false;
+          let thinkingOpen = false;
           let closed = false;
           let pendingUsage: { inputTokens: number; outputTokens: number } | undefined;
           const toolBlocks = new Map<number, number>(); // tool index -> block index
@@ -231,20 +338,66 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
               sse("message_start", { type: "message_start", message: baseMessage }),
             );
 
-            for await (const event of providerService.chatStream(userId, {
+            for await (const event of providerService.chatStream(callerOf(c), {
               model,
               messages,
               maxTokens: body.max_tokens,
               temperature: typeof body.temperature === "number" ? body.temperature : undefined,
               topP: typeof body.top_p === "number" ? body.top_p : undefined,
               stop: Array.isArray(body.stop_sequences) ? body.stop_sequences : undefined,
+              signal,
               ...(tools?.length ? { tools } : {}),
               ...(toolChoice ? { toolChoice } : {}),
               // Anthropic clients opt in with `mcp: true`; the permission gate
               // above has already run, so this only carries the decision forward.
               ...(wantsMcp ? { mcp: true as const } : {}),
             })) {
-              if (event.type === "text") {
+              if (event.type === "reasoning") {
+                /*
+                 * Extended thinking, as a real Anthropic content block.
+                 *
+                 * Every adapter normalizes chain-of-thought onto a `reasoning`
+                 * event, and this route used to drop it on the floor — so a
+                 * thinking model looked silent to Claude Code for the entire
+                 * reasoning phase. Thinking precedes the text it precedes, so a
+                 * block opened here closes before text or a tool call starts.
+                 *
+                 * `signature` stays empty: it is what lets a thought be replayed
+                 * in a later turn, which this stateless gateway does not do.
+                 */
+                if (!thinkingOpen) {
+                  if (textOpen) {
+                    controller.enqueue(
+                      sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
+                    );
+                    textOpen = false;
+                    blockIndex++;
+                  }
+                  thinkingOpen = true;
+                  controller.enqueue(
+                    sse("content_block_start", {
+                      type: "content_block_start",
+                      index: blockIndex,
+                      content_block: { type: "thinking", thinking: "", signature: "" },
+                    }),
+                  );
+                }
+                controller.enqueue(
+                  sse("content_block_delta", {
+                    type: "content_block_delta",
+                    index: blockIndex,
+                    delta: { type: "thinking_delta", thinking: event.delta },
+                  }),
+                );
+              } else if (event.type === "text") {
+                // Thinking and text cannot share a block, so thinking closes first.
+                if (thinkingOpen) {
+                  controller.enqueue(
+                    sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
+                  );
+                  thinkingOpen = false;
+                  blockIndex++;
+                }
                 if (!textOpen) {
                   textOpen = true;
                   controller.enqueue(
@@ -264,6 +417,13 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
                 );
               } else if (event.type === "tool_call") {
                 if (!toolBlocks.has(event.index)) {
+                  if (thinkingOpen) {
+                    controller.enqueue(
+                      sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
+                    );
+                    thinkingOpen = false;
+                    blockIndex++;
+                  }
                   if (textOpen) {
                     controller.enqueue(
                       sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
@@ -325,6 +485,12 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
                 // Guard: the service may yield more than one terminal event.
                 if (closed) continue;
                 closed = true;
+                if (thinkingOpen) {
+                  controller.enqueue(
+                    sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
+                  );
+                  thinkingOpen = false;
+                }
                 if (textOpen) {
                   controller.enqueue(
                     sse("content_block_stop", { type: "content_block_stop", index: blockIndex }),
@@ -372,13 +538,14 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
       });
     }
 
-    const response = await providerService.chat(userId, {
+    const response = await providerService.chat(callerOf(c), {
       model: body.model,
       messages,
       maxTokens: body.max_tokens,
       temperature: typeof body.temperature === "number" ? body.temperature : undefined,
       topP: typeof body.top_p === "number" ? body.top_p : undefined,
       stop: Array.isArray(body.stop_sequences) ? body.stop_sequences : undefined,
+      signal: c.req.raw.signal,
       stream: false,
       ...(tools?.length ? { tools } : {}),
       ...(toolChoice ? { toolChoice } : {}),
@@ -427,6 +594,9 @@ anthropicRoutes.post("/messages", requireCaller("anthropic"), async (c) => {
       },
     });
   } catch (err: any) {
+    if (isGatewayPolicyError(err)) {
+      return protocolError(c, "anthropic", err.message, err.status, { code: err.code });
+    }
     return protocolError(c, "anthropic", err?.message ?? "Upstream provider error.", 502);
   }
 });

@@ -10,13 +10,15 @@ import {
   SortableHeader,
 } from "@/components/data-table"
 import {
+  useAccounts,
   useQuota,
   type AccountQuota,
   type ProviderUsage,
   type QuotaWindow,
 } from "@/hooks/useApi"
-import { providerLabels, providerLogos, toUrlName } from "@/pages/Providers"
+import { providerLabels, toUrlName } from "@/pages/Providers"
 import { AlertCircle, ChevronRightIcon, Copy, KeyRoundIcon, RefreshCw } from "lucide-react"
+import { ProviderTile } from "@/components/provider-icon"
 import {
   Item,
   ItemActions,
@@ -25,16 +27,7 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item"
-import { toast } from "sonner"
-
-/**
- * Providers whose meter this gateway can actually read.
- *
- * `opencode_zen` is deliberately absent: Zen is pay-as-you-go credit with no
- * usage API, so it is answered by the usage table instead of a card that could
- * only ever say "unavailable".
- */
-const SUPPORTED = ["github_copilot", "codex", "opencode_go"]
+import { toast } from "@/lib/notify"
 
 /**
  * The provider's display name, falling back to its id.
@@ -43,6 +36,10 @@ const SUPPORTED = ["github_copilot", "codex", "opencode_go"]
  * provider id (`opencode_zen`), so the id has to be converted first. Single-word
  * ids like `groq` and `mistral` render either way, which is exactly why this
  * looked right until a multi-word one showed up raw.
+ *
+ * Which providers HAVE a meter is no longer a list here: it is `spec.quota` on
+ * the server, so this page renders whatever came back with `status: "ok"` and
+ * does not need to know the difference between "no meter" and "not configured".
  */
 function providerLabel(provider: string): string {
   return providerLabels[toUrlName(provider)] ?? provider
@@ -52,7 +49,7 @@ function providerLabel(provider: string): string {
  * Reset timing, split the way the console shows it: a coarse "in 5d 5h" for the
  * scannable row, with the exact timestamp on the title attribute. Returns null
  * when the provider reports no reset, so the caller can omit the line entirely
- * rather than print "—" where a countdown belongs.
+ * rather than print "-" where a countdown belongs.
  */
 function resetLabel(resetAt: string | null): string | null {
   if (!resetAt) return null
@@ -150,7 +147,7 @@ function WindowRow({ window: quotaWindow }: { window: QuotaWindow }) {
 
 /** A window is denominated in dollars, requests, or nothing but a percentage. */
 function formatAmount(value: number | undefined, unit: QuotaWindow["unit"]): string {
-  if (value === undefined) return "—"
+  if (value === undefined) return "-"
   if (unit === "USD") return `$${value.toFixed(2)}`
   if (unit === "requests") return String(Math.round(value))
   return `${value.toFixed(0)}%`
@@ -158,56 +155,55 @@ function formatAmount(value: number | undefined, unit: QuotaWindow["unit"]): str
 
 function QuotaCard({ account }: { account: AccountQuota }) {
   const urlName = toUrlName(account.provider)
-  const logo = providerLogos[urlName]
   const label = providerLabels[urlName] ?? account.provider
 
   return (
     <Card className="@container/card">
-      <CardHeader>
-        <div className="flex items-center gap-3">
-          <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted">
-            {logo ? (
-              <img
-                src={logo}
-                alt=""
-                className="size-5 object-contain dark:grayscale dark:brightness-0 dark:invert"
-              />
-            ) : (
-              <span className="text-xs font-bold">AI</span>
-            )}
-          </div>
-          <div className="min-w-0">
+      <CardHeader className="gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <ProviderTile urlName={urlName} size="md" />
+          <div className="min-w-0 flex-1">
             <CardTitle className="truncate text-base">{account.nickname ?? label}</CardTitle>
             <CardDescription className="truncate">
               {label}
               {account.plan ? ` · ${account.plan}` : ""}
             </CardDescription>
           </div>
-          <div className="ms-auto flex shrink-0 items-center gap-2">
-            {account.status === "ok" ? (
-              <Badge className="bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15">
-                Live
-              </Badge>
-            ) : (
-              <Badge variant="secondary">No data</Badge>
-            )}
-            {account.status === "ok" && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                title="Copy this account's quota snapshot"
-                onClick={() => {
-                  navigator.clipboard
-                    .writeText(JSON.stringify(account, null, 2))
-                    .then(() => toast.success("Quota JSON copied"))
-                    .catch(() => toast.error("Could not access the clipboard"))
-                }}
-              >
-                <Copy className="size-3.5" />
-              </Button>
-            )}
-          </div>
+          {account.status === "ok" ? (
+            <Badge className="shrink-0 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15">
+              Live
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="shrink-0">
+              No data
+            </Badge>
+          )}
         </div>
+        {/*
+          The copy button is a row of its own rather than a third item in the
+          header line. It was `ms-auto` there, which pinned it to the right edge
+          and gave the icon the rest of the line: on a narrow card the title ran
+          to 375px inside a 332px card and the overflow came out clipped, taking
+          the copy and Live controls with it. A row below the name gives the
+          controls their full width at any card size, and costs one line.
+        */}
+        {account.status === "ok" && (
+          <div className="flex items-center justify-end">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                navigator.clipboard
+                  .writeText(JSON.stringify(account, null, 2))
+                  .then(() => toast.success("Quota JSON copied"))
+                  .catch(() => toast.error("Could not access the clipboard"))
+              }}
+            >
+              <Copy className="size-3.5" />
+              Copy quota snapshot
+            </Button>
+          </div>
+        )}
       </CardHeader>
       <CardContent className="p-0">
         {account.status === "ok" ? (
@@ -237,91 +233,141 @@ function QuotaCard({ account }: { account: AccountQuota }) {
 
 export default function Quota() {
   const { data, isLoading, isError, isFetching, refetch } = useQuota()
+  // Account CONFIGURATION, which the quota payload does not carry — it only
+  // reports what each provider's meter returned, not how the account is set up.
+  const { data: accountRows } = useAccounts()
 
   const accounts = data?.accounts ?? []
   const usage = data?.usage ?? []
+  const metered = data?.meteredProviders ?? []
 
   // Providers with a readable meter get a quota card. Everything else is
   // answered by the usage table below instead — an "unavailable" card for a
   // provider that simply bills per token was never information.
   const withQuota = accounts.filter((a) => a.status === "ok")
 
+  /**
+   * Should the "OpenCode Go needs its console cookies" prompt be shown?
+   *
+   * Only when the account is set up enough to USE but not enough to READ its
+   * quota — an API key present, console cookies absent. That is the one state
+   * where the prompt is actionable: the operator has already wired the provider
+   * up, and the only thing missing is the credential the console API needs.
+   *
+   * Deliberately hidden in the other two states:
+   *   - **Already configured** — nothing to do, so the row is noise on every
+   *     visit. This is the common case once someone has set it up.
+   *   - **No API key either** — the provider is not in use at all, and prompting
+   *     for console cookies before the account can serve a single request is
+   *     backwards. Setting up the key comes first.
+   *
+   * `apiKeyMasked` and `hasSessionCookie` come from `GET /accounts`, which
+   * exposes only a masked key and a boolean for the cookie — the credential
+   * itself never leaves the API.
+   */
+  const needsOpenCodeCookies = (accountRows ?? []).some((a: any) => {
+    if (a.provider !== "opencode_go") return false
+    const hasApiKey = !!a.apiKeyMasked
+    // The console API needs BOTH the cookie and the workspace id; either one
+    // missing means the meter cannot be read.
+    const hasConsoleAccess = !!a.hasSessionCookie && !!a.orgId
+    return hasApiKey && !hasConsoleAccess
+  })
+
   return (
-    <div>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold">Subscription Quota</h3>
-          <p className="text-sm text-muted-foreground">
-            What each metered subscription has left, read from the provider's own usage surface.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {isFetching && <RefreshCw className="size-4 animate-spin text-muted-foreground" />}
+    <div className="w-full space-y-8">
+      <section className="space-y-4">
+        {/*
+          The heading row and the cards share one frame, so the grid sits INSIDE
+          this section and is not a sibling of the whole page. That also keeps
+          the copy button in the cards' top-right corner at the same x as the
+          Refresh button, rather than 4px past it.
+        */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-lg font-semibold tracking-tight text-balance">Subscription Quota</h2>
+            <p className="max-w-3xl text-xs/relaxed text-muted-foreground text-pretty">
+              What each metered subscription has left, read from the provider's own usage surface.
+            </p>
+          </div>
           <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
-            <RefreshCw className="size-3.5" />
+            {/* The refresh icon IS the progress indicator: it spins while the
+                request is in flight. A second spinner beside the button said the
+                same thing twice and made the header jump as it appeared. */}
+            <RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
             Refresh
           </Button>
         </div>
-      </div>
 
-      {isLoading ? (
-        <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-48 w-full" />
-          ))}
-        </div>
-      ) : isError ? (
-        <p className="text-sm text-muted-foreground">
-          Unable to load quota. Check that the API is reachable.
-        </p>
-      ) : (
-        <>
-          {withQuota.length === 0 ? (
-            <Card>
-              <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                No account has a readable meter yet. Add a GitHub Copilot, Codex or OpenCode Go
-                account, then re-check.
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
-              {withQuota.map((account) => (
-                <QuotaCard key={account.accountId} account={account} />
-              ))}
-            </div>
-          )}
+        {isLoading ? (
+          <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <Skeleton key={i} className="h-48 w-full" />
+            ))}
+          </div>
+        ) : isError ? (
+          <p className="text-sm text-muted-foreground">
+            Unable to load quota. Check that the API is reachable.
+          </p>
+        ) : (
+          <>
+            {withQuota.length === 0 ? (
+              <Card>
+                <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                  {/*
+                    The providers named here come from the server (`spec.quota`),
+                    not from a list in this file: a hardcoded sentence goes stale
+                    the moment a provider gains or loses a meter, and then it
+                    tells the operator to add an account of a kind the gateway no
+                    longer reads.
+                  */}
+                  No account has a readable meter yet.
+                  {metered.length > 0
+                    ? ` Add a ${metered.map(providerLabel).join(", ")} account, then re-check.`
+                    : ""}
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
+                {withQuota.map((account) => (
+                  <QuotaCard key={account.accountId} account={account} />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </section>
 
-          {/* Providers with no remaining-allowance API, answered by what this
-              gateway actually served. */}
-          {usage.length > 0 && <ProviderUsageTable rows={usage} />}
+      {/* Providers with no remaining-allowance API, answered by what this
+          gateway actually served. */}
+      {usage.length > 0 && <ProviderUsageTable rows={usage} />}
 
-          {/*
-            The console-API caveat, as a link rather than a paragraph.
-            `render={<Link to="/providers" />}` makes the WHOLE row the hit
-            target, so the operator does not have to aim at a word inside a
-            sentence. Base UI uses a `render` prop; there is no `asChild`.
-          */}
-          <Item
-            variant="outline"
-            size="sm"
-            className="mt-6"
-            render={<Link to="/providers" />}
-          >
-            <ItemMedia>
-              <KeyRoundIcon className="size-4" />
-            </ItemMedia>
-            <ItemContent>
-              <ItemTitle>OpenCode Go needs its console cookies</ItemTitle>
-              <ItemDescription>
-                Quota is read from <code>/console/api/go/status</code>, so the account needs
-                its <code>auth</code> cookie and workspace id.
-              </ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              <ChevronRightIcon className="size-4" />
-            </ItemActions>
-          </Item>
-        </>
+      {/*
+        The console-API caveat, as a link rather than a paragraph.
+        `render={<Link to="/console/providers" />}` makes the WHOLE row the hit
+        target, so the operator does not have to aim at a word inside a
+        sentence. Base UI uses a `render` prop; there is no `asChild`.
+
+        Rendered only while it is actionable — see `needsOpenCodeCookies`.
+        Rendered even when the request failed: the reason the meter is
+        unreadable is exactly what the reader needs then.
+      */}
+      {needsOpenCodeCookies && (
+        <Item variant="outline" size="sm" render={<Link to="/console/providers" />}>
+          <ItemMedia>
+            <KeyRoundIcon className="size-4" />
+          </ItemMedia>
+          <ItemContent>
+            <ItemTitle>OpenCode Go needs its console cookies</ItemTitle>
+            <ItemDescription>
+              Quota is read from <code>/console/api/go/status</code>, so the account needs
+              its <code>auth</code> cookie and workspace id.
+            </ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <ChevronRightIcon className="size-4" />
+          </ItemActions>
+        </Item>
       )}
     </div>
   )
@@ -380,7 +426,7 @@ function ProviderUsageTable({ rows }: { rows: ProviderUsage[] }) {
             row.original.cacheReadTokens > 0 ? (
               formatNumber(row.original.cacheReadTokens)
             ) : (
-              <span className="text-muted-foreground">—</span>
+              <span className="text-muted-foreground">-</span>
             ),
           ),
       }),
@@ -395,7 +441,7 @@ function ProviderUsageTable({ rows }: { rows: ProviderUsage[] }) {
             row.original.cacheWriteTokens > 0 ? (
               formatNumber(row.original.cacheWriteTokens)
             ) : (
-              <span className="text-muted-foreground">—</span>
+              <span className="text-muted-foreground">-</span>
             ),
           ),
       }),
@@ -427,8 +473,8 @@ function ProviderUsageTable({ rows }: { rows: ProviderUsage[] }) {
   const totalUnpriced = rows.reduce((sum, r) => sum + r.unpricedRequests, 0)
 
   return (
-    <div className="mt-8">
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-lg font-semibold">Usage</h3>
         <span className="text-xs text-muted-foreground">
           All time · {formatNumber(totalRequests)} requests · ${totalCost.toFixed(2)}
@@ -443,7 +489,7 @@ function ProviderUsageTable({ rows }: { rows: ProviderUsage[] }) {
           )}
         </span>
       </div>
-      <p className="mb-4 text-sm text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         These providers publish no remaining-allowance API, so this is what Waypoint itself served.
       </p>
 
@@ -453,6 +499,18 @@ function ProviderUsageTable({ rows }: { rows: ProviderUsage[] }) {
         emptyLabel="No usage recorded yet."
         getRowId={(row) => row.provider}
         columnToggle
+        /* Required once the provider list can exceed the page size — DataTable
+           slices rows regardless but only renders a pager when this is set. */
+        pagination
+        initialPageSize={25}
+        /*
+         * 820px floor: six numeric columns plus a provider name.
+         *
+         * The headers are longer than the figures ("Cache write" against "0"), so
+         * the table runs out of room for its LABELS before its numbers — the same
+         * starvation that crushed `/models` to 32px columns at phone width.
+         */
+        minWidth={820}
       />
     </div>
   )

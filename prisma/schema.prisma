@@ -21,6 +21,55 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
+  /**
+   * This person's own spend cap, same shape as `GatewayKey.budget`.
+   *
+   * Enforced in ADDITION to any per-key budget, because they answer different
+   * questions: a key budget bounds one credential, this bounds the person, and a
+   * person with five keys would otherwise have five times the allowance.
+   */
+  budget         Json?   @map("budget")
+
+  /**
+   * This person's request limit over a window, same shape as
+   * `GatewayKey.rateLimits` (`{ requests, window }`).
+   *
+   * A per-key limit cannot express "this person may make 100 requests a minute":
+   * they can mint another key. This is the limit that follows the account rather
+   * than the credential, and both are enforced when both are set.
+   */
+  rateLimits     Json?   @map("rate_limits")
+
+  /**
+   * The shared secret behind this user's TOTP second factor, in base32.
+   *
+   * **Never returned by any endpoint except `POST /account/2fa/setup`.** It is a
+   * bearer credential in the strongest sense: anyone holding it can mint valid
+   * codes forever, so a list endpoint that included it would make 2FA decorative.
+   * It is written when setup begins and cleared when 2FA is disabled, so a
+   * disabled account keeps no usable secret.
+   */
+  twoFactorSecret String?  @map("two_factor_secret")
+  /**
+   * Whether a code is required at sign-in.
+   *
+   * Separate from `twoFactorSecret` on purpose: setup writes a secret the user has
+   * not yet proved they can read, and turning the requirement on before that proof
+   * is how people lock themselves out of their own account. This only flips after a
+   * code from the app has been accepted once.
+   */
+  twoFactorEnabled Boolean @default(false) @map("two_factor_enabled")
+  /**
+   * Single-use recovery codes, stored as a JSON array of strings.
+   *
+   * In the database rather than hashed like `passwordHash`, because they are
+   * generated once, shown once, and used rarely: hashing them would be defensible
+   * but buys little against an attacker who already has the row, and it would make
+   * "which of these are left" impossible to show. They are removed from the array
+   * as they are spent, so a code cannot be replayed.
+   */
+  twoFactorBackupCodes Json? @map("two_factor_backup_codes")
+
   requests        Request[]
   gatewayKeys     GatewayKey[]
   mcpServers      McpServer[]
@@ -28,8 +77,130 @@ model User {
   accountsCreated Account[]    @relation("AccountCreatedBy")
   conversations   Conversation[]
   savedPrompts    SavedPrompt[]
+  conversationFolders ConversationFolder[]
+  webhooks        Webhook[]
+  loginTickets    LoginTicket[]
+  /** Every sign-in this person has made, for the Account page's session list. */
+  sessions        Session[]
+
+  /*
+   * Personalization. Each is per-account and cascades with the user: none of it
+   * should outlive the account it describes, and leaving orphaned ciphertext
+   * behind would be the one copy nobody can decrypt or delete.
+   */
+  personalization  UserPersonalization?
+  memories         Memory[]
+  quickAnswers     QuickAnswer[]
+  knowledgeEntries KnowledgeEntry[]
+  skills           Skill[]
+  scheduledTasks   ScheduledTask[]
+  /// Null means an instance-level operator: every account, shared or not (T3-4b).
+  tenantId        String?   @map("tenant_id")
+  tenant          Tenant?   @relation(fields: [tenantId], references: [id], onDelete: SetNull)
 
   @@map("users")
+}
+
+/**
+ * One sign-in, and the token pair that came out of it.
+ *
+ * This exists so "where am I signed in" has an answer. A JWT is stateless, so
+ * without a row the gateway cannot name the browsers holding a live session for an
+ * account, and a user who suspects someone else has their password has nothing to
+ * look at and nothing to revoke.
+ *
+ * `id` is carried as a `sessionId` claim on both tokens issued from this sign-in.
+ * That is what makes the list honest and revocation real rather than cosmetic: the
+ * `current` flag is a claim comparison, and revoking a row makes the next request
+ * with that token pair fail. Without the claim, a list can only ever be a history.
+ *
+ * A row is NOT deleted on revoke: "this browser was signed out on Tuesday" is the
+ * fact worth keeping, and a deleted row cannot say it.
+ */
+model Session {
+  id        String @id @default(cuid())
+  userId    String @map("user_id")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /**
+   * The browser's own `User-Agent` string, verbatim.
+   *
+   * Stored unparsed because parsing happens in the client and the parser will
+   * improve; keeping the original means a better parser can reread old rows, while
+   * a parsed-and-stored label could never be corrected.
+   */
+  userAgent String? @map("user_agent")
+  ip            String?
+
+  createdAt  DateTime  @default(now()) @map("created_at")
+  /**
+   * The last time this session's token was presented.
+   *
+   * Updated on a throttle rather than every request: a busy agent can make hundreds
+   * of calls a minute, and a write per call turns a screen into a write amplifier
+   * for information that only needs to be roughly current.
+   */
+  lastUsedAt DateTime? @map("last_used_at")
+  /** Non-null once revoked. The row stays so the sign-out itself is still visible. */
+  revokedAt  DateTime? @map("revoked_at")
+
+  /// Newest first on the Account page, so the ordering has an index behind it.
+  @@index([userId, createdAt])
+  @@map("sessions")
+}
+
+/**
+ * An outbound alert destination: "tell me when something goes wrong".
+ *
+ * Until this existed, a failure was discoverable only by opening the dashboard,
+ * which means the events that most need attention (an account benched, a spend cap
+ * breached, a key refusing traffic) were the ones nobody saw. `logger.warn` is not
+ * monitoring.
+ *
+ * ## What is deliberately NOT here
+ *
+ * - **No retry ladder.** One delivery attempt, with the outcome recorded on the
+ *   row. A queue with retries is a bigger machine than this needs, and an alert
+ *   about an alert is its own failure mode; the row says what happened so a human
+ *   can see a dead endpoint.
+ * - **No auto-disable.** Disabling a webhook after N failures would silently turn
+ *   alerting off exactly when things are broken. The failure count is SHOWN
+ *   instead, and the operator decides.
+ * - **The `secret` is never returned by the API.** It signs the body so the
+ *   receiver can prove the call came from this gateway; a secret you can read back
+ *   from a list endpoint is not much of a secret.
+ */
+model Webhook {
+  id        String  @id @default(cuid())
+  userId    String  @map("user_id")
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name      String
+  /// Absolute http(s) URL. Validated on write, because a typo here is silence.
+  url       String
+  /// HMAC-SHA256 key for the `X-Waypoint-Signature` header. Optional.
+  secret    String?
+  /**
+   * Subscribed event types. An EMPTY array means every type, which is the
+   * documented default so a new webhook is not silently subscribed to nothing -
+   * the failure mode of an allowlist with no entries.
+   */
+  events    String[]
+  active    Boolean @default(true)
+
+  // ─── Delivery outcome, so a dead endpoint is visible ──────────────
+  lastDeliveryAt DateTime? @map("last_delivery_at")
+  /** HTTP status of the last attempt, or NULL when it never got a response. */
+  lastStatus     Int?      @map("last_status")
+  lastError      String?   @map("last_error")
+  /** Consecutive failures. Reset by a success. Surfaced, never acted on. */
+  failureCount   Int       @default(0) @map("failure_count")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@map("webhooks")
 }
 
 /**
@@ -57,6 +228,20 @@ model Conversation {
   pinned Boolean @default(false)
 
   /**
+   * The user-made folder this chat is filed under (`food`, `tech`, `work`…), or
+   * null for unfiled.
+   *
+   * ONE folder, not a label set: `onDelete: SetNull` means deleting a folder
+   * returns its chats to Unfiled instead of destroying them — the chats are the
+   * user's data and the folder is only a filing decision, so losing the folder
+   * must never lose the transcript. A many-to-many would have made that
+   * guarantee harder to state (a chat survives only if ANOTHER label remains),
+   * which is part of why it was rejected.
+   */
+  folderId String?                 @map("folder_id")
+  folder   ConversationFolder?     @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  /**
    * Per-conversation generation settings.
    *
    * Stored as nullable columns rather than a JSON blob so a future migration can
@@ -79,7 +264,40 @@ model Conversation {
    * the list always reads newest-first.
    */
   @@index([userId, updatedAt(sort: Desc)])
+  /** Filing a chat moves it between folders, so this is the read for one folder. */
+  @@index([folderId])
   @@map("conversations")
+}
+
+/**
+ * A user-made folder in the chat history sidebar.
+ *
+ * Deliberately flat: no parent, no nesting. One level answers "which is which"
+ * for a personal history, and a tree would add path handling to every rename,
+ * delete and move (what happens to a deleted parent's children?) for a payoff
+ * nobody has asked for. `position` exists so the order is the user's rather than
+ * alphabetical — "work, tech, food" is a meaningful order and A-Z is not.
+ *
+ * `@@unique([userId, name])` stops two folders called "work", which would be
+ * indistinguishable in the sidebar and impossible to pick between when moving a
+ * chat. A collision is reported (409), never silently suffixed.
+ */
+model ConversationFolder {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name     String
+  position Int    @default(0)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  conversations Conversation[]
+
+  @@unique([userId, name])
+  @@index([userId, position])
+  @@map("conversation_folders")
 }
 
 /**
@@ -186,6 +404,9 @@ model Account {
    * each user does not bring their own. Nullable and audit-only — routing never
    * filters on it.
    */
+  /// Null means the SHARED pool, visible to every caller (T3-4b).
+  tenantId        String? @map("tenant_id")
+  tenant          Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
   createdByUserId String? @map("created_by_user_id")
   createdBy       User?   @relation("AccountCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
 
@@ -296,10 +517,129 @@ model Request {
   /// so this is the real caller, not the proxy). Raw, not truncated.
   clientIp         String? @map("client_ip")
 
+  // ─── Streaming attribution ────────────────────────────────────────
+  //
+  // `ttftMs == null` used to be the ONLY streaming signal, and it cannot tell
+  // three very different things apart: the caller asked for a buffered reply, the
+  // stream produced no text at all (a tool-call-only turn), or a provider without
+  // `stream()` fell back to `chat()`. That ambiguity made it impossible to say what
+  // half of the traffic even was, so these are recorded explicitly.
+  //
+  /// True when the caller asked for a stream AND the route took the streaming
+  /// path, independent of what came back. Null on rows written before it existed.
+  streamRequested  Boolean? @map("stream_requested")
+  /// How the request actually resolved: `streamed` (incremental text arrived),
+  /// `streamed_no_text` (streamed, but only tools/reasoning were produced),
+  /// `fallback` (streamed request served by the buffered path), or `buffered`.
+  outcome          String?
+  /// How many upstream accounts the router tried before one answered. Above 1
+  /// means the gateway paid a round trip it did not want; this is the metric that
+  /// makes a dead account visible in the dashboard instead of only in container
+  /// logs.
+  upstreamAttempts Int?    @map("upstream_attempts")
+  /// Requests against an account it had already been quarantined for.
+  /// A high count here means the quarantine TTL is too short.
+  quarantinedSkips Int?    @map("quarantined_skips")
+
   timestamp    DateTime @default(now())
 
+  /// The replayable body, when one was stored (T3-1). Absent for `noLog` keys and for
+  /// anything over the size cap.
+  body RequestBody?
+
   @@index([userId, timestamp])
+  /// The dashboard's time-range scans filter on `timestamp` ALONE, which the
+  /// composite above cannot serve (its leading column is `userId`).
+  @@index([timestamp])
+  /// Per-provider usage and the quarantine questions both read this way.
+  @@index([provider, timestamp])
+  /// Per-key spend, for the budget check. `userId` is already covered above, but
+  /// a KEY budget is a different question and would otherwise scan.
+  @@index([gatewayKeyId, timestamp])
   @@map("requests")
+}
+
+/**
+ * Instance-wide settings, one row per key.
+ *
+ * A key-value table rather than a column per setting, because these are things a
+ * deployment toggles (the global spend cap, the routing strategy) and each new one
+ * should not need a schema change. Values are JSON so a setting can grow a shape
+ * without a migration.
+ *
+ * Deliberately NOT `UserSettings`: that table is keyed by user and holds per-person
+ * preferences, while this holds decisions that apply to everyone routing through
+ * the instance, which only an operator may change.
+ */
+model SystemSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
+
+/**
+ * Who changed what, and how they reached the gateway.
+ *
+ * By the end of Tier 1 this gateway could bound another person's spending, repoint
+ * a provider at a different host, change which provider pays for every request, and
+ * mint or revoke access. None of that was recorded anywhere: the only trace of an
+ * administrative change was the current state, with no way to answer "who made
+ * this $200 cap" or "when did this key start refusing traffic".
+ *
+ * ## What is deliberately NOT here
+ *
+ * - **No credential values.** `changes` records that a secret field changed, never
+ *   what it changed to (`audit.ts` redacts by field name). An audit log is read by
+ *   operators and rendered in a browser; one that leaks an API key or a session
+ *   cookie is a worse security outcome than having no log at all.
+ * - **No authentication attempts.** A wrong key is a rejected request, not a change;
+ *   recording each one would bury the events that matter and is what the request
+ *   log is for.
+ * - **No generation traffic.** Same reason: `requests` already records it.
+ */
+model AuditLog {
+  id String @id @default(cuid())
+
+  /**
+   * Who acted. Nullable, and the email is denormalised, so deleting a user does
+   * not erase the history of what they did - an audit trail that disappears with
+   * its subject is not an audit trail.
+   */
+  actorId    String? @map("actor_id")
+  actorEmail String? @map("actor_email")
+
+  /// "role" | "user" | "gateway_key" | "account" | "routing" | "budget" |
+  /// "provider_config" | "webhook" | "mcp" | "request" (the coarse fallback).
+  targetType  String  @map("target_type")
+  targetId    String? @map("target_id")
+  /// A human-readable name for the target at the time, so a deleted row still reads.
+  targetLabel String? @map("target_label")
+
+  /// "create" | "update" | "delete" | the HTTP method for a coarse entry.
+  action String
+
+  /// Field-level diff: `{ field: { from, to } }`, with secret fields redacted.
+  changes Json?
+
+  /// How the actor reached the API: "dashboard" or a key prefix like `sk_abc`.
+  via      String? @map("via")
+  clientIp String? @map("client_ip")
+
+  /**
+   * True when this is the guaranteed-but-coarse entry the middleware writes for a
+   * mutation no handler described in detail. Distinguishing it means a gap in the
+   * detail is visible rather than looking like a complete record.
+   */
+  coarse Boolean @default(false)
+
+  at DateTime @default(now()) @map("at")
+
+  @@index([at])
+  @@index([targetType, targetId])
+  @@index([actorId])
+  @@map("audit_logs")
 }
 
 /// models.dev price snapshot. Cost values are USD per 1,000,000 tokens.
@@ -333,6 +673,9 @@ model ProviderConfig {
   active        Boolean  @default(true)
   createdAt     DateTime @default(now()) @map("created_at")
 
+  /// One override per provider per user, so a write is an upsert rather than a
+  /// second row that silently shadows the first.
+  @@unique([userId, provider])
   @@map("provider_configs")
 }
 
@@ -355,6 +698,231 @@ model HealthCheck {
   @@map("health_checks")
 }
 
+/// What the assistant knows about one person, and how it should talk to them.
+///
+/// One row per user, upserted on write, because every field here is a standing
+/// preference rather than an entry in a list. The columns hold CIPHERTEXT: the
+/// text says who someone is and how they work, and a database dump that ships
+/// that in the clear is the whole reason this table exists rather than a JSON
+/// column on `UserSettings`. Free text is `@db.Text` because a custom
+/// instruction block is prose, not a label.
+model UserPersonalization {
+  id     String @id @default(cuid())
+  userId String @unique @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Free-standing instructions that precede everything else in the prompt.
+  /// Formerly the per-conversation "system prompt"; this is the account-wide one.
+  customInstructions String? @db.Text @map("custom_instructions")
+
+  /// Short, factual identity fields. Kept as separate columns rather than one
+  /// blob so the settings UI can edit them independently and the prompt can
+  /// label each one.
+  nickname   String? @db.Text
+  occupation String? @db.Text
+  moreInfo   String? @db.Text @map("more_info")
+
+  /// Preset id from the client's tone list ("default", "professional", ...).
+  /// Stored as the id, not the sentence, so the copy can be reworded later
+  /// without rewriting everyone's setting.
+  tone String? @default("default")
+
+  /// Explicit switch, independent of whether the fields are filled in: someone
+  /// may want their details kept without wanting them sent with every request.
+  enabled Boolean @default(true)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("user_personalization")
+}
+
+/// A single thing the assistant should remember about the user.
+///
+/// Rows rather than one growing paragraph, so a person can delete the one fact
+/// that went stale without rewriting the whole block, and so the UI can show
+/// when each was learned. `content` is ciphertext for the same reason as above.
+model Memory {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  content String @db.Text
+
+  /// Where it came from: "manual" when the user typed it, "chat" when it was
+  /// inferred from a conversation. Kept so the list can mark the inferences,
+  /// which are the ones worth reviewing.
+  source String @default("manual")
+
+  /// Set when a chat produced it, so "why does it think that" has an answer.
+  /// Soft reference with no foreign key: deleting a conversation must not
+  /// delete what was learned in it.
+  conversationId String? @map("conversation_id")
+
+  /// Whether this is sent with every request. Off means kept but not used,
+  /// which is what you want while deciding if it is still true.
+  active Boolean @default(true)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, active])
+  @@map("memories")
+}
+
+/// A canned reply the user has already settled on.
+///
+/// The point is cost: an answer that has been written once does not need a
+/// model to write it again. Matching is literal keyword overlap, not embeddings,
+/// so it is predictable enough to explain why a given answer was used.
+model QuickAnswer {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// What the user calls it in the list, e.g. "Refund policy".
+  title String
+
+  /// Comma or newline separated phrases that select this answer. Deliberately
+  /// a plain string rather than a String[]: it is edited as one line in the UI
+  /// and parsed on read, and Postgres array columns would make the keyword
+  /// match harder to write for no gain.
+  triggers String @db.Text
+
+  /// The answer itself. Ciphertext, like everything else the user wrote.
+  body String @db.Text
+
+  /// Replies that skip the model entirely are near-instant and free, so they
+  /// are the default. Off means the answer is offered as context instead, which
+  /// keeps a model in the loop when the wording needs to flex.
+  direct Boolean @default(true)
+
+  /// Slash command without the slash, e.g. "refund" for `/refund`.
+  command String?
+
+  uses     Int      @default(0)
+  lastUsed DateTime? @map("last_used")
+  active   Boolean  @default(true)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, command])
+  @@index([userId, active])
+  @@map("quick_answers")
+}
+
+/// A fact, policy or reference the user wants available without a search.
+///
+/// Entries are retrieved by keyword match and injected as context, which is the
+/// cheap alternative to putting a whole corpus in every prompt. `scope` lets an
+/// operator publish an entry to everyone; the default is that a row belongs to
+/// whoever wrote it.
+model KnowledgeEntry {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title   String
+  /// The knowledge itself. Ciphertext, and `@db.Text` because entries are prose.
+  body    String @db.Text
+  /// Space or comma separated terms that select this entry.
+  keywords String @db.Text
+  /// "private" (this account only) or "shared" (every account may match it).
+  scope   String @default("private")
+
+  active Boolean @default(true)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, active])
+  @@index([scope, active])
+  @@map("knowledge_entries")
+}
+
+/// An uploaded SKILL.md bundle.
+///
+/// The format is the one other agents already read - YAML front matter with
+/// `name` and `description`, then markdown instructions - so a file written here
+/// works anywhere else and a file from anywhere else works here. The document is
+/// stored whole rather than parsed into columns, because the body is what gets
+/// sent to the model and re-serialising it would corrupt formatting.
+model Skill {
+  id     String @id @default(cuid())
+  /// Owner. Kept even when public, so the list can show who wrote it.
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// From the front matter. Falls back to the filename when a bundle omits it.
+  name        String
+  description String @db.Text
+  /// The full document, front matter included. Ciphertext, because a private
+  /// skill is exactly the kind of thing that should not survive a dump.
+  content     String @db.Text
+
+  /// "private" or "public". Public means any account can list and use it; it
+  /// does NOT mean the content is served to anonymous callers.
+  visibility String @default("private")
+  /// Whether this skill is offered to the model on every request.
+  active     Boolean @default(true)
+
+  /// Slug unique to the owner, so two people may both own "commit-helper".
+  slug String
+
+  usedCount Int      @default(0)
+  lastUsed  DateTime? @map("last_used")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, slug])
+  @@index([visibility, active])
+  @@index([userId, active])
+  @@map("skills")
+}
+
+/// A recurring job the assistant can run for the user.
+///
+/// Stored as a cron expression plus a prompt rather than as a queue row, because
+/// the scheduler is a thin trigger and the work is always "run this prompt".
+/// `lastRunAt`/`nextRunAt` exist so the UI can answer "did it run" without
+/// scanning logs, and `lastStatus`/`lastError` keep the one failure that matters
+/// visible instead of buried.
+model ScheduledTask {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name String
+  /// What to ask the model. Ciphertext, since a task prompt is as personal as
+  /// a chat message.
+  prompt String @db.Text
+
+  /// Standard five-field cron, in the instance timezone.
+  schedule String
+  /// Provider and model to run with. Null model means "let routing decide".
+  provider String?
+  model    String?
+
+  enabled Boolean @default(true)
+
+  lastRunAt   DateTime? @map("last_run_at")
+  nextRunAt   DateTime? @map("next_run_at")
+  lastStatus  String?   @map("last_status")
+  lastError   String?   @db.Text @map("last_error")
+  lastOutput  String?   @db.Text @map("last_output")
+  runCount    Int       @default(0) @map("run_count")
+  failureCount Int      @default(0) @map("failure_count")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, enabled])
+  @@index([enabled, nextRunAt])
+  @@map("scheduled_tasks")
+}
+
 model GatewayKey {
   id             String    @id @default(cuid())
   userId         String    @map("user_id")
@@ -373,8 +941,38 @@ model GatewayKey {
   maxSessions    Int       @default(0) @map("max_sessions") // 0 = unlimited
   rateLimits     Json?     @map("rate_limits") // { requests: 100, window: "1m" }
 
+  /**
+   * Spend cap for calls made with this key:
+   * `{ limitUsd: number, period: "day"|"month"|"total", action: "warn"|"block" }`.
+   *
+   * Stored as JSON for the same reason as `rateLimits`: one column, no schema
+   * change per new dimension. A null/absent value means NO budget, which is
+   * deliberately different from a limit of 0 (rejected by the parser) — "no cap"
+   * and "spend nothing" must not be the same value.
+   */
+  budget         Json?     @map("budget")
+
   // Schedule
   schedule       Json?     // { enabled: true, hours: [9,17], days: [1,2,3,4,5] }
+
+  /**
+   * Rotation grace window (T3-3).
+   *
+   * Rotating a key replaced its digest outright, so the old credential stopped working at
+   * that instant - an outage for every agent already holding it, which is the worst
+   * possible behaviour for the operation whose whole purpose is to change a credential
+   * safely. The previous digest is kept here and accepted until `previousKeyExpiresAt`,
+   * so a rotation can be rolled out at the caller's pace.
+   *
+   * Only ONE previous credential is held: two generations of grace would make "which key
+   * is still valid" a question with several answers, and the realistic case is a single
+   * rotation in flight.
+   */
+  previousKeyPrefix    String?   @map("previous_key_prefix")
+  previousKeyHash      String?   @map("previous_key_hash")
+  previousKeyExpiresAt DateTime? @map("previous_key_expires_at")
+  /** When the current credential was issued, so the UI can show how old it is. */
+  rotatedAt            DateTime? @map("rotated_at")
 
   // Privacy & behavior
   noLog          Boolean   @default(false) @map("no_log")
@@ -467,4 +1065,157 @@ model McpServer {
 
   @@index([userId])
   @@map("mcp_servers")
+}
+
+/**
+ * A cached answer (T2-6).
+ *
+ * Keyed by a hash of the normalised request, so a repeat lookup is one indexed read.
+ */
+model PromptCacheEntry {
+  id       String @id @default(cuid())
+  /// sha256 of the canonical request projection. Unique: one answer per exact request.
+  key      String @unique
+  model    String
+  provider String
+
+  content      String  @db.Text
+  reasoning    String? @db.Text
+  toolCalls    Json?
+  finishReason String  @map("finish_reason")
+  usage        Json
+
+  /// Truncated, for display. A cache table is not a transcript.
+  promptText String @db.Text @map("prompt_text")
+  /// How often this entry answered.
+  hits         Int @default(0)
+  /// What one avoided call would have cost, so the overview multiplies instead of
+  /// re-pricing every entry on every read.
+  savedUsd     Decimal @default(0) @map("saved_usd") @db.Decimal(18, 10)
+
+  createdAt  DateTime  @default(now()) @map("created_at")
+  lastHitAt  DateTime? @map("last_hit_at")
+  expiresAt  DateTime  @map("expires_at")
+
+  @@index([model, expiresAt])
+  @@index([expiresAt])
+  @@index([lastHitAt])
+  @@map("prompt_cache_entries")
+}
+/**
+ * The body of a replayable request (T3-1).
+ *
+ * ## Why the prompt is stored at all
+ *
+ * The request log could say a call cost $0.0004 with 39 input tokens but not what was
+ * asked, so "re-run that with a different model" was impossible: the messages existed
+ * only in the client's process. Storing the normalised request is what turns the log
+ * from a record into a tool.
+ *
+ * ## The limits are part of the feature, not an afterthought
+ *
+ * - **Image and attachment parts are stripped.** They dominate the size and a replay
+ *   cannot faithfully reproduce them, so keeping them would be storage without use.
+ * - **Bounded** by `REPLAY_BODY_MAX_BYTES`; a larger body is stored truncated and
+ *   flagged, and the API refuses to replay it rather than silently sending half a
+ *   prompt.
+ * - **`noLog` keys store nothing**, because such a key already writes no row at all -
+ *   the switch means "no log", not "a log of everything except the counts".
+ */
+model RequestBody {
+  id        String  @id @default(cuid())
+  requestId String  @unique @map("request_id")
+  request   Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  /// The normalised `ChatRequest`, minus the signal and the gateway extensions.
+  body      Json
+  bytes     Int
+  /// True when the body exceeded the cap and was cut, which makes it non-replayable.
+  truncated Boolean @default(false)
+  /// Parts dropped because they cannot be replayed faithfully (images today).
+  strippedParts Int @default(0) @map("stripped_parts")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("request_bodies")
+}
+/**
+ * An in-flight SSO login (T3-4).
+ *
+ * DB-backed rather than in-process: the authorization request and its callback can land
+ * on DIFFERENT replicas behind a load balancer, and an in-memory map would make SSO fail
+ * intermittently - the worst kind of outage to diagnose. `state` doubles as the CSRF
+ * token, and PKCE's verifier and the nonce live here because neither may round-trip
+ * through the browser.
+ */
+model OidcState {
+  id           String   @id @default(cuid())
+  state        String   @unique
+  /** PKCE verifier, presented at the token endpoint. Never sent to the browser. */
+  codeVerifier String   @map("code_verifier")
+  /** Ties the id_token back to THIS authorization request. */
+  nonce        String
+  /** Where to send the browser after a successful login. Validated to be a local path. */
+  redirectTo   String?  @map("redirect_to")
+  createdAt    DateTime @default(now()) @map("created_at")
+  expiresAt    DateTime @map("expires_at")
+
+  @@index([expiresAt])
+  @@map("oidc_states")
+}
+
+/**
+ * A single-use ticket that carries a completed SSO login to the SPA (T3-4).
+ *
+ * The callback runs on the server, so it cannot hand a dashboard session to the browser
+ * without putting something in a URL. Tokens in a query string end up in history, logs and
+ * referrers, so the URL carries an opaque ticket that is exchanged over XHR for the real
+ * tokens - once, within a minute.
+ */
+model LoginTicket {
+  id        String    @id @default(cuid())
+  ticket    String    @unique
+  userId    String    @map("user_id")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now()) @map("created_at")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+
+  @@index([expiresAt])
+  @@map("login_tickets")
+}
+/**
+ * A tenant: a pool of provider accounts, and the people who may route through them (T3-4b).
+ *
+ * ## Why a nullable tenant on Account
+ *
+ * `Account.tenantId = null` means the SHARED pool, and that is the default, so an existing
+ * install is unaffected: every account it has stays shared and every caller keeps seeing
+ * all of them. Only an account explicitly assigned to a tenant becomes exclusive.
+ *
+ * The alternative - a required `tenantId` with a synthetic "default" tenant - would have
+ * meant a data migration on upgrade and a subtle behaviour change for anyone who had one
+ * account and one user, which is the shape this gateway was built in.
+ *
+ * ## Why a nullable tenant on User
+ *
+ * A user with no tenant is an INSTANCE-LEVEL operator (today's single-user setup): they
+ * see every account, shared or not. A user with a tenant sees their tenant's accounts plus
+ * the shared pool. Putting the old behaviour on "no tenant" means the feature is opt-in
+ * per person rather than a switch that has to be flipped for a running install.
+ */
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  /// URL-safe and unique, so a tenant can be named in a URL and in a config file.
+  slug      String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  users    User[]
+  accounts Account[]
+
+  @@map("tenants")
 }

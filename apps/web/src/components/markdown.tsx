@@ -3,6 +3,8 @@ import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Check, Copy } from "lucide-react"
 
+import { LinkPreview, CITATION_CHIP_CLASS } from "@/components/link-preview"
+import { citeMarkdown, type CitationIndex } from "@/lib/citations"
 import { cn } from "@/lib/utils"
 
 /**
@@ -60,6 +62,77 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   )
 }
 
+/**
+ * The turn's citation lookup, so the anchor renderer can tell a citation chip
+ * from an ordinary link without every markdown component being rebuilt per turn
+ * (a new `components` object would remount code blocks and lose their copied
+ * state on each streaming delta).
+ */
+const CitationsContext = React.createContext<CitationIndex | null>(null)
+
+/** `[3]` in a reply, once `citeMarkdown` has given it a real href. */
+const CITATION_LABEL = /^\d{1,3}$/
+
+/**
+ * The anchor's own text, when it is a single plain string.
+ *
+ * `react-markdown` hands children through as either a string or a one-element
+ * array depending on how the node was built, and a citation chip that silently
+ * degraded to a plain link because of that difference would be a bug nobody
+ * could see in the source.
+ */
+function textOf(children: React.ReactNode): string | null {
+  if (typeof children === "string") return children
+  const parts = React.Children.toArray(children)
+  if (parts.length === 1 && (typeof parts[0] === "string" || typeof parts[0] === "number")) {
+    return String(parts[0])
+  }
+  return null
+}
+
+/**
+ * Every anchor in a reply.
+ *
+ * A numeric label with a known source is a citation: it renders as a chip and
+ * carries the source list in its hover card. Everything else is an ordinary
+ * link that happens to get the same preview treatment.
+ */
+function MarkdownAnchor({ href, children }: { href?: string; children?: React.ReactNode }) {
+  const citations = React.useContext(CitationsContext)
+  const label = textOf(children)?.trim() ?? null
+  const index = label && CITATION_LABEL.test(label) ? Number(label) : undefined
+  const sources = index !== undefined ? citations?.get(index) : undefined
+
+  if (href && index !== undefined && sources?.length) {
+    return (
+      <LinkPreview
+        href={href}
+        index={index}
+        sources={sources}
+        className={cn(
+          CITATION_CHIP_CLASS,
+          // 3px a side, so two neighbouring tokens sit 6px apart and are picked
+          // apart by eye as well as by pointer.
+          "mx-[3px] align-super no-underline transition-colors hover:bg-foreground/20 hover:text-foreground",
+        )}
+      >
+        {index}
+      </LinkPreview>
+    )
+  }
+
+  if (!href) return <span>{children}</span>
+
+  return (
+    <LinkPreview
+      href={href}
+      className="font-medium underline underline-offset-2 hover:text-foreground"
+    >
+      {children}
+    </LinkPreview>
+  )
+}
+
 const components: Components = {
   // Fenced blocks arrive as <pre><code class="language-x">; unwrap so the copy
   // button can live in a header row rather than floating over the <pre>.
@@ -87,18 +160,7 @@ const components: Components = {
     )
   },
   a({ href, children }) {
-    return (
-      <a
-        href={href}
-        target="_blank"
-        // noreferrer as well as noopener: the destination should not learn where
-        // the click came from, and reverse-tabnabbing is not the only concern.
-        rel="noopener noreferrer"
-        className="font-medium underline underline-offset-2 hover:text-foreground"
-      >
-        {children}
-      </a>
-    )
+    return <MarkdownAnchor href={href}>{children}</MarkdownAnchor>
   },
   p({ children }) {
     return <p className="my-1.5 first:mt-0 last:mb-0">{children}</p>
@@ -149,13 +211,31 @@ const components: Components = {
  * `whitespace-pre-line` is deliberately NOT used here (unlike the plain-text
  * path): markdown treats a single newline as a soft wrap, so preserving raw
  * newlines would double every line break the parser already handles.
+ *
+ * `citations` is the turn's source lookup. When present, the model's bare `[1]`
+ * tokens are rewritten into real links before parsing — see `citeMarkdown`.
  */
-export function Markdown({ content, className }: { content: string; className?: string }) {
+export function Markdown({
+  content,
+  className,
+  citations,
+}: {
+  content: string
+  className?: string
+  citations?: CitationIndex
+}) {
+  const cited = React.useMemo(
+    () => (citations?.size ? citeMarkdown(content, citations) : content),
+    [content, citations],
+  )
+
   return (
-    <div className={cn("min-w-0 break-words", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {content}
-      </ReactMarkdown>
-    </div>
+    <CitationsContext.Provider value={citations ?? null}>
+      <div className={cn("min-w-0 break-words", className)}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          {cited}
+        </ReactMarkdown>
+      </div>
+    </CitationsContext.Provider>
   )
 }

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
-import { buildModelCatalog } from "../services/model-catalog.js";
+import { buildModelCatalog, invalidateModelCatalog } from "../services/model-catalog.js";
 
 export const modelAdminRoutes = new Hono();
 
@@ -120,6 +120,11 @@ modelAdminRoutes.post("/toggle", requirePermission("models.manage"), async (c) =
       update: {},
     });
   }
+
+  // The catalog is cached for a few seconds; a switch the user is watching must
+  // not appear to flip itself back, so the cache is dropped here rather than
+  // waiting for the TTL.
+  invalidateModelCatalog();
 
   return c.json({ success: true, data: { provider, model, enabled } });
 });

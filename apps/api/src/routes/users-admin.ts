@@ -10,6 +10,9 @@ import {
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
+import { resetRateLimit } from "../services/gateway-rate-limit.js";
+import { invalidateBudgetCache } from "../services/budgets.js";
+import { auditFrom, diff } from "../services/audit.js";
 
 export const userRoutes = new Hono();
 
@@ -281,31 +284,136 @@ userRoutes.get("/", requirePermission("users.view"), async (c) => {
       name: true,
       email: true,
       createdAt: true,
+      budget: true,
+      rateLimits: true,
       role: { select: { id: true, name: true, label: true, permissions: true } },
       _count: { select: { requests: true, gatewayKeys: true } },
     },
     orderBy: { createdAt: "asc" },
   });
 
+  /*
+   * Spend for the current calendar month, in one grouped query rather than one per
+   * user. It is what makes a quota column mean something: a limit with no figure
+   * beside it does not tell an operator whether it is doing anything.
+   */
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+  const spendRows = await prisma.$queryRaw<{ user_id: string; spent: number; requests: number }[]>`
+    SELECT user_id, coalesce(sum(cost), 0)::float8 AS spent, count(*)::int AS requests
+    FROM requests WHERE timestamp >= ${monthStart}
+    GROUP BY user_id
+  `;
+  const spend = new Map(spendRows.map((r) => [r.user_id, r]));
+
   return c.json({
     success: true,
-    data: users.map((u) => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      createdAt: u.createdAt,
-      role: u.role
-        ? {
-            id: u.role.id,
-            name: u.role.name,
-            label: u.role.label,
-            isWildcard: u.role.permissions.includes(WILDCARD),
-          }
-        : null,
-      requestCount: u._count.requests,
-      gatewayKeyCount: u._count.gatewayKeys,
-    })),
+    data: users.map((u) => {
+      const usage = spend.get(u.id);
+      return {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        createdAt: u.createdAt,
+        role: u.role
+          ? {
+              id: u.role.id,
+              name: u.role.name,
+              label: u.role.label,
+              isWildcard: u.role.permissions.includes(WILDCARD),
+            }
+          : null,
+        requestCount: u._count.requests,
+        gatewayKeyCount: u._count.gatewayKeys,
+        // Null when no quota is set, which is different from a zero quota.
+        quota: { budget: u.budget ?? null, rateLimits: u.rateLimits ?? null },
+        monthUsage: { spentUsd: Number(usage?.spent ?? 0), requests: Number(usage?.requests ?? 0) },
+      };
+    }),
   });
+});
+
+/**
+ * An operator setting someone else's limits.
+ *
+ * Separate from `PUT /budgets/me` because it needs a different permission and a
+ * different authority: this bounds another person, and the audit of who did it
+ * matters more here than for a self-imposed cap.
+ */
+userRoutes.patch("/:id/quota", requirePermission("users.manage"), async (c) => {
+  const actorId = c.get("userId") as string;
+  const id = c.req.param("id");
+  const parsed = quotaSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: { code: "INVALID_QUOTA", message: parsed.error.issues[0]?.message ?? "Invalid quota" } },
+      400,
+    );
+  }
+
+  const target = await prisma.user.findUnique({ where: { id }, select: { id: true } });
+  if (!target) {
+    return c.json({ success: false, error: { code: "NOT_FOUND", message: "User not found" } }, 404);
+  }
+
+  const { budget, rateLimits } = parsed.data;
+  const before = await prisma.user.findUnique({
+    where: { id },
+    select: { budget: true, rateLimits: true },
+  });
+  // Raw SQL for both: they are nullable Json columns, where Prisma's `DbNull` and
+  // `JsonNull` are distinct and neither is a plain `null`.
+  if (budget !== undefined) {
+    await prisma.$executeRaw`
+      UPDATE users SET budget = ${budget ? JSON.stringify(budget) : null}::jsonb WHERE id = ${id}
+    `;
+  }
+  if (rateLimits !== undefined) {
+    await prisma.$executeRaw`
+      UPDATE users SET rate_limits = ${rateLimits ? JSON.stringify(rateLimits) : null}::jsonb WHERE id = ${id}
+    `;
+    resetRateLimit(`user:${id}`);
+  }
+  invalidateBudgetCache();
+
+  const after = await prisma.user.findUnique({
+    where: { id },
+    select: { budget: true, rateLimits: true },
+  });
+  /*
+   * One operator bounding another person is the change this log exists for: it is
+   * someone else's capability, changed silently until now. The actor is recorded by
+   * `auditFrom`; the note below keeps the previous console line's information.
+   */
+  await auditFrom(c, {
+    targetType: "user",
+    targetId: id,
+    targetLabel: `Quota for ${id}`,
+    action: "update",
+    changes: diff(before as unknown as Record<string, unknown>, after as unknown as Record<string, unknown>),
+  });
+  console.log(`Quota for user ${id} updated by ${actorId}`);
+  return c.json({ success: true, data: after });
+});
+
+const quotaSchema = z.object({
+  /** Omitted leaves it unchanged; `null` clears it. */
+  budget: z
+    .object({
+      limitUsd: z.number().positive().max(1_000_000),
+      period: z.enum(["day", "month", "total"]).default("month"),
+      action: z.enum(["warn", "block"]).default("block"),
+    })
+    .nullable()
+    .optional(),
+  rateLimits: z
+    .object({
+      requests: z.number().int().min(1).max(100_000),
+      window: z.string().min(1).max(20),
+    })
+    .nullable()
+    .optional(),
 });
 
 const updateUserRoleSchema = z.object({ roleId: z.string().min(1) });
@@ -365,7 +473,7 @@ userRoutes.patch("/:id/role", requirePermission("users.manage"), async (c) => {
           error: {
             code: "LAST_ADMIN",
             message:
-              "That role cannot manage users or roles, and nobody else can either. Assign a role that can, or grant one of those permissions first — otherwise access control becomes unreachable.",
+              "That role cannot manage users or roles, and nobody else can either. Assign a role that can, or grant one of those permissions first, otherwise access control becomes unreachable.",
           },
         },
         409,

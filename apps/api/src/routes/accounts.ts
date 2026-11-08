@@ -4,6 +4,7 @@ import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 import { providerService } from "../services/provider.js";
+import { auditFrom, diff } from "../services/audit.js";
 
 export const accountRoutes = new Hono();
 
@@ -33,6 +34,15 @@ accountRoutes.get("/", requirePermission("accounts.view"), async (c) => {
       lastUsedAt: true,
       createdAt: true,
       createdByUserId: true,
+      /*
+       * Credential expiry, so the dashboard can warn BEFORE a token dies. Both
+       * were stored and never surfaced, which is why an expiring Codex/Copilot
+       * token first appeared as a failed request: `sessionExpiresAt` is the
+       * web-session providers' deadline, `tokenExpiresAt` the OAuth ones' (a Unix
+       * timestamp, not a Date - the two are deliberately returned as-is).
+       */
+      sessionExpiresAt: true,
+      tokenExpiresAt: true,
     },
     orderBy: [{ provider: "asc" }, { priority: "asc" }],
   });
@@ -185,6 +195,12 @@ accountRoutes.post("/", requirePermission("accounts.manage"), async (c) => {
     data: {
       // Provenance only — accounts are instance-wide, not owned.
       createdByUserId: userId,
+      /*
+       * A new account belongs to its CREATOR's tenant by default (T3-4b). For an
+       * instance-level operator that is null - the shared pool - which is exactly the
+       * behaviour this gateway had before tenants existed.
+       */
+      tenantId: c.get("tenantId") ?? null,
       provider: parsed.data.provider,
       nickname: parsed.data.nickname,
       priority: parsed.data.priority ?? 1,
@@ -274,6 +290,12 @@ accountRoutes.post("/bulk", requirePermission("accounts.manage"), async (c) => {
       prisma.account.create({
         data: {
           createdByUserId: userId,
+      /*
+       * A new account belongs to its CREATOR's tenant by default (T3-4b). For an
+       * instance-level operator that is null - the shared pool - which is exactly the
+       * behaviour this gateway had before tenants existed.
+       */
+      tenantId: c.get("tenantId") ?? null,
           provider: input.provider,
           nickname: input.nickname,
           priority: input.priority ?? 1,
@@ -305,6 +327,16 @@ accountRoutes.delete("/:id", requirePermission("accounts.manage"), async (c) => 
   }
 
   await prisma.account.delete({ where: { id } });
+  await auditFrom(c, {
+    targetType: "account",
+    targetId: id,
+    targetLabel: account.nickname ?? account.provider,
+    action: "delete",
+    changes: diff(
+      { provider: account.provider, nickname: account.nickname, priority: account.priority, active: account.active },
+      null,
+    ),
+  });
   return c.json({ success: true });
 });
 
@@ -326,13 +358,38 @@ accountRoutes.patch("/:id/toggle", requirePermission("accounts.manage"), async (
     data: { active: !account.active },
   });
 
+  /*
+   * Enabling and disabling an account is a routing decision - a disabled account
+   * is out of the pool entirely - so it is described rather than left to the coarse
+   * fallback.
+   */
+  await auditFrom(c, {
+    targetType: "account",
+    targetId: id,
+    targetLabel: updated.nickname ?? updated.provider,
+    action: updated.active ? "enable" : "disable",
+    changes: diff({ active: account.active }, { active: updated.active }),
+  });
+
   return c.json({ success: true, data: { active: updated.active } });
 });
 
 // Update account (nickname, priority, endpoint, apiKey, sessionCookie)
 const updateAccountSchema = z.object({
-  nickname: z.string().min(1),
-  priority: z.number().int().min(1).optional(),
+  /*
+   * Partial on purpose. Every field here is optional, so a caller can change one
+   * thing without restating the rest - the previous `nickname: z.string().min(1)`
+   * made a priority-only update fail with "Required", which is why the account
+   * dialog could never change priority on its own.
+   */
+  nickname: z.string().min(1).optional(),
+  /*
+   * `min(0)`, matching the column default and how the router reads it. The old
+   * `min(1)` meant 0 could never be set through the API while unset accounts were
+   * 0 anyway and sorted ahead of 1, so "1 = most important" was not achievable as
+   * written.
+   */
+  priority: z.number().int().min(0).max(100).optional(),
   endpoint: z.string().optional(),
   apiKey: z.string().optional(),
   /**
@@ -383,6 +440,38 @@ accountRoutes.patch("/:id", requirePermission("accounts.manage"), async (c) => {
     },
   });
 
+  /*
+   * Recorded before the response: an account carries the credentials every caller
+   * routes through, so "who repointed it" is the question this answers. `apiKey`
+   * and `sessionCookie` are in the map and redacted by name.
+   */
+  await auditFrom(c, {
+    targetType: "account",
+    targetId: id,
+    targetLabel: updated.nickname ?? updated.provider,
+    action: "update",
+    changes: diff(
+      {
+        provider: account.provider,
+        nickname: account.nickname,
+        priority: account.priority,
+        endpoint: account.endpoint,
+        apiKey: account.apiKey,
+        sessionCookie: account.sessionCookie,
+        orgId: account.orgId,
+      },
+      {
+        provider: updated.provider,
+        nickname: updated.nickname,
+        priority: updated.priority,
+        endpoint: updated.endpoint,
+        apiKey: updated.apiKey,
+        sessionCookie: updated.sessionCookie,
+        orgId: updated.orgId,
+      },
+    ),
+  });
+
   // Same "undefined means unchanged" rule on the sibling, but an explicit ""
   // is a deliberate clear and must propagate — otherwise clearing the cookie on
   // one endpoint leaves the other quoting a credential the operator revoked.
@@ -425,7 +514,7 @@ accountRoutes.post("/:id/test", requirePermission("accounts.manage"), async (c) 
     const result = await providerService.testAccount(account, model);
     return c.json({
       success: true,
-      message: `Credential works — responded in ${result.latencyMs}ms`,
+      message: `Credential works, responded in ${result.latencyMs}ms`,
       data: result,
     });
   } catch (err: any) {

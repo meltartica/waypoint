@@ -2,12 +2,19 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { ContentPart, Message, MessageContent } from "@waypoint/types";
 import { contentToText } from "@waypoint/types";
-import { requireCaller } from "../middleware/protocol-auth.js";
+import { requireCaller, callerOf, protocolError } from "../middleware/protocol-auth.js";
 import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
+import { guardedController } from "../services/stream-response.js";
+import { isGatewayPolicyError } from "../services/policy-error.js";
 import { prisma } from "../services/prisma.js";
 import { ingestAll } from "../services/attachments.js";
 import { describeImage, modelCapabilities, textPromptFor, type AttachmentPlan } from "../services/attachment-plan.js";
+import {
+  lastUserText,
+  personalPrompt,
+} from "../services/prompt-personalization.js";
+import { recordQuickAnswerUse } from "./quick-answers.js";
 
 export const chatRoutes = new Hono();
 
@@ -27,6 +34,7 @@ async function callVisionModel(args: {
   provider: string;
   model: string;
   messages: any[];
+  signal?: AbortSignal;
 }): Promise<{ text: string }> {
   const account = await prisma.account.findFirst({
     where: { provider: args.provider, active: true },
@@ -34,9 +42,11 @@ async function callVisionModel(args: {
   if (!account) throw new Error(`no active account for ${args.provider}`);
 
   // `complete` records nothing, so the gateway's own support call never appears
-  // as the user's traffic and never spends their quota.
+  // as the user's traffic and never spends their quota. The signal IS forwarded,
+  // so cancelling the request also cancels this call.
   const result = await providerService.complete(account, args.model, {
     messages: args.messages,
+    signal: args.signal,
   } as any);
   return { text: result.content ?? "" };
 }
@@ -118,6 +128,8 @@ async function buildMessages(
   }[],
   attachments: { name: string; data: string }[] | undefined,
   model: string,
+  /** Forwarded to any vision support call, so a cancelled request cancels it. */
+  signal?: AbortSignal,
 ): Promise<Message[]> {
   /*
    * Attachments arrive on the LAST user turn — they are part of the message being
@@ -196,6 +208,7 @@ async function buildMessages(
             plan.attachment.mimeType,
             vision,
             callVisionModel,
+            signal,
           )) ?? undefined)
         : undefined;
 
@@ -280,7 +293,6 @@ async function buildMessages(
  * the `mcp.invoke` check below depends on.
  */
 chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
-  const userId = c.get("userId") as string;
   const body = await c.req.json();
 
   const schema = z.object({
@@ -377,6 +389,18 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
       )
       .max(10)
       .optional(),
+    /*
+     * Gateway extension: whether the caller's own personalization (custom
+     * instructions, tone, memory, knowledge, skills, quick answers) is attached
+     * to this request.
+     *
+     * Defaults to ON. That is the right default for this gateway: the account is
+     * the person using it, every loader returns nothing until they have set
+     * something, and a request that must be read literally can say `false`.
+     * A stock OpenAI client cannot send this field at all, so no existing agent
+     * changed behaviour without opting in.
+     */
+    personalize: z.boolean().optional(),
   });
 
   const parsed = schema.safeParse(body);
@@ -449,6 +473,84 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
           : undefined;
 
     /*
+     * Personalization, resolved BEFORE attachments are ingested.
+     *
+     * The order matters for one case: a question that matches a `direct` quick
+     * answer is answered from storage, and running the attachment pipeline first
+     * would have extracted the file, and possibly paid for a vision call to
+     * describe an image, for a reply that never reaches a model.
+     */
+    const userId = c.get("userId") as string;
+    const question = lastUserText(parsed.data.messages);
+
+    /*
+     * The shared assembler, so this route and the Anthropic, Responses and Gemini
+     * ones inject the same blocks in the same order. A `direct` quick answer still
+     * ends the turn here, in this protocol's own envelope.
+     */
+    const personal = await personalPrompt(userId, question, {
+      personalize: parsed.data.personalize,
+    });
+
+    /*
+     * A direct quick answer ends the turn here.
+     *
+     * This is the whole point of the feature: a question the person has already
+     * answered for themselves costs no provider call and no tokens. The usage
+     * counter is bumped without being awaited, because delaying a reply to
+     * increment a number is the wrong trade.
+     */
+    if (personal.direct) {
+      void recordQuickAnswerUse(personal.direct.id);
+      const answer = personal.direct.body;
+      const id = `chatcmpl-${Date.now()}`;
+      const created = Math.floor(Date.now() / 1000);
+
+      if (parsed.data.stream) {
+        const encoder = new TextEncoder();
+        const frame = (payload: unknown) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+        const chunk = (delta: unknown, finish: string | null = null) => ({
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model: parsed.data.model,
+          choices: [{ index: 0, delta, finish_reason: finish }],
+        });
+
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(frame(chunk({ role: "assistant", content: "" })));
+            controller.enqueue(frame(chunk({ content: answer })));
+            controller.enqueue(frame(chunk({}, "stop")));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, {
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+          },
+        });
+      }
+
+      return c.json({
+        id,
+        object: "chat.completion",
+        created,
+        model: parsed.data.model,
+        choices: [
+          { index: 0, message: { role: "assistant", content: answer }, finish_reason: "stop" },
+        ],
+        /* No model ran, so there is nothing to bill and nothing to attribute. */
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        waypoint: { provider: "quick-answer", latency_ms: 0, quick_answer: personal.direct.title },
+      });
+    }
+
+    /*
      * Ingest attachments and build the messages for THIS model.
      *
      * Done before routing because the shape of the request depends on what the
@@ -456,23 +558,34 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
      * and a text description for a text-only one. Resolving it later would mean
      * handing every adapter a request it might reject outright.
      */
-    const messages = await buildMessages(parsed.data.messages, parsed.data.attachments, parsed.data.model);
+    const messages = await buildMessages(
+      parsed.data.messages,
+      parsed.data.attachments,
+      parsed.data.model,
+      c.req.raw.signal,
+    );
 
-    const response = await providerService.chat(userId, {
-      model: parsed.data.model,
-      messages,
-      maxTokens: parsed.data.max_tokens,
-      temperature: parsed.data.temperature,
-      stream: parsed.data.stream,
-      ...(tools?.length ? { tools } : {}),
-      ...(toolChoice ? { toolChoice } : {}),
-      ...(wantsMcp ? { mcp: true } : {}),
-      ...(parsed.data.mcp_servers?.length ? { mcpServers: parsed.data.mcp_servers } : {}),
-      ...(parsed.data.web_search ? { webSearch: true } : {}),
-    });
-    // Streaming: emit OpenAI `chat.completion.chunk` frames over SSE, terminated
-    // by `data: [DONE]`. Tool-call arguments arrive as partial fragments and are
-    // forwarded as such — the client concatenates by index.
+    /*
+     * The personalization blocks go in FRONT of the client's messages as one
+     * system message; `personalPrompt` documents why it is one and why the order
+     * is fixed.
+     */
+    if (personal.system) {
+      messages.unshift({ role: "system", content: personal.system });
+    }
+
+    /*
+     * Streaming and buffered are mutually exclusive paths, and each makes its own
+     * provider call.
+     *
+     * This is not a style choice. `chat()` was previously awaited *before* this
+     * check and its result was discarded on the streaming path, so every
+     * `stream: true` request ran a COMPLETE buffered generation first and only
+     * then opened the stream. The client sat silent for that whole first
+     * generation — which is what "stuck on processing" was — the upstream was
+     * billed twice, and both calls wrote their own `requests` row, so streamed
+     * traffic was double-counted in Cost/Usage.
+     */
     if (parsed.data.stream) {
       const model = parsed.data.model;
       const id = `chatcmpl-${Date.now()}`;
@@ -482,7 +595,20 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
       const frame = (payload: unknown) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
 
       const body = new ReadableStream({
-        async start(controller) {
+        async start(raw) {
+          /*
+           * The client's disconnect signal. `c.req.raw.signal` aborts when the
+           * socket closes, which is the only reliable notification we get that
+           * nobody is reading this response any more.
+           *
+           * Everything below is routed through `guardedController` rather than
+           * `raw` directly: once the client is gone, `enqueue` throws on a
+           * cancelled stream, and this handler's own catch would then try to
+           * write an error frame to the same dead stream.
+           */
+          const signal = c.req.raw.signal;
+          const controller = guardedController(raw, signal);
+
           const chunk = (delta: unknown, finish: string | null = null) => ({
             id,
             object: "chat.completion.chunk",
@@ -494,11 +620,12 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
           try {
             controller.enqueue(frame(chunk({ role: "assistant", content: "" })));
 
-            for await (const event of providerService.chatStream(userId, {
+            for await (const event of providerService.chatStream(callerOf(c), {
               model,
               messages,
               maxTokens: parsed.data.max_tokens,
               temperature: parsed.data.temperature,
+              signal,
               ...(tools?.length ? { tools } : {}),
               ...(toolChoice ? { toolChoice } : {}),
               ...(wantsMcp ? { mcp: true } : {}),
@@ -599,6 +726,25 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
       });
     }
 
+    // Buffered path: one provider call, no SSE.
+    const response = await providerService.chat(callerOf(c), {
+      model: parsed.data.model,
+      messages,
+      maxTokens: parsed.data.max_tokens,
+      temperature: parsed.data.temperature,
+      // Buffered calls cannot cancel their in-flight upstream fetch (no adapter
+      // takes a signal), but the router stops retrying and stops failing over
+      // as soon as this aborts, so a disconnected client costs one generation
+      // rather than several.
+      signal: c.req.raw.signal,
+      stream: false,
+      ...(tools?.length ? { tools } : {}),
+      ...(toolChoice ? { toolChoice } : {}),
+      ...(wantsMcp ? { mcp: true } : {}),
+      ...(parsed.data.mcp_servers?.length ? { mcpServers: parsed.data.mcp_servers } : {}),
+      ...(parsed.data.web_search ? { webSearch: true } : {}),
+    });
+
     return c.json({
       id: response.id,
       object: "chat.completion",
@@ -635,6 +781,15 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
       },
     });
   } catch (err: any) {
+    /*
+     * A policy refusal is a 4xx in the caller's own envelope, not a 502. The
+     * routing layer throws it when a key is restricted away from every provider
+     * that could serve the model, and answering "upstream error" would read as an
+     * outage and invite a retry that can never succeed.
+     */
+    if (isGatewayPolicyError(err)) {
+      return protocolError(c, "openai", err.message, err.status, { code: err.code });
+    }
     return c.json(
       {
         error: {

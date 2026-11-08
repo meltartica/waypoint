@@ -1,4 +1,4 @@
-import { UsageTable, formatCost, formatCount, type UsageColumn } from "@/components/usage-table"
+﻿import { UsageTable, formatCost, formatCount, type UsageColumn } from "@/components/usage-table"
 
 export interface UserUsageRow {
   id: string
@@ -83,7 +83,7 @@ const columns: UsageColumn<UserUsageRow>[] = [
           })}
         </span>
       ) : (
-        <span className="text-muted-foreground">—</span>
+        <span className="text-muted-foreground">-</span>
       ),
   },
 ]

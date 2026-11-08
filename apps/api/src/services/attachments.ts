@@ -126,7 +126,7 @@ async function extractPdf(buffer: Buffer): Promise<{ text: string; note?: string
   if (!merged) {
     return {
       text: "",
-      note: `No extractable text in ${totalPages} page(s) — likely a scanned PDF with no text layer.`,
+      note: `No extractable text in ${totalPages} page(s). Likely a scanned PDF with no text layer.`,
     };
   }
   return { text: merged, note: totalPages > 1 ? `${totalPages} pages` : undefined };
@@ -231,7 +231,7 @@ export function attachmentsToPrompt(attachments: IngestedAttachment[]): string {
   const blocks = attachments
     .filter((a) => a.kind !== "image")
     .map((a) => {
-      if (!a.text) return `[${a.name}] — no readable text (${a.note ?? "empty"}).`;
+      if (!a.text) return `[${a.name}] - no readable text (${a.note ?? "empty"}).`;
       const header = `[${a.name}${a.note ? ` · ${a.note}` : ""}]`;
       return `${header}\n<<<FILE\n${a.text}\nFILE>>>`;
     });

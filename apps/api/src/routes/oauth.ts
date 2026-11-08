@@ -262,7 +262,7 @@ oauthRoutes.post("/codex/import", authMiddleware, async (c) => {
         error: {
           code: "INVALID_AUTH_FILE",
           message:
-            "Expected the contents of ~/.codex/auth.json — an object with a `tokens` " +
+            "Expected the contents of ~/.codex/auth.json: an object with a `tokens` " +
             "block (id_token, access_token) or an OPENAI_API_KEY.",
         },
       },
@@ -340,4 +340,100 @@ oauthRoutes.post("/codex/import", authMiddleware, async (c) => {
       message: email ? `Imported the Codex session for ${email}.` : "Imported the Codex session.",
     },
   });
+});
+
+// ─── OAuth token renewal ──────────────────────────────────────────────────────
+
+/**
+ * Renew an OAuth token using the refresh token.
+ * Supports Codex and GitHub Copilot, which store refreshTokens.
+ */
+const renewSchema = z.object({ accountId: z.string().min(1) });
+
+oauthRoutes.post("/:provider/renew", authMiddleware, async (c) => {
+  const provider = c.req.param("provider");
+  const parsed = renewSchema.safeParse(await c.req.json().catch(() => ({})));
+
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      400,
+    );
+  }
+
+  // Only Codex and GitHub Copilot use OAuth with refresh tokens
+  if (provider !== "codex" && provider !== "github_copilot") {
+    return c.json(
+      {
+        success: false,
+        error: { code: "UNSUPPORTED", message: `Token renewal not supported for ${provider}` },
+      },
+      400,
+    );
+  }
+
+  try {
+    const account = await prisma.account.findUnique({
+      where: { id: parsed.data.accountId },
+    });
+
+    if (!account) {
+      return c.json(
+        { success: false, error: { code: "NOT_FOUND", message: "Account not found" } },
+        404,
+      );
+    }
+
+    if (account.provider !== provider) {
+      return c.json(
+        { success: false, error: { code: "PROVIDER_MISMATCH", message: "Account provider does not match" } },
+        400,
+      );
+    }
+
+    if (!account.refreshToken) {
+      return c.json(
+        {
+          success: false,
+          error: { code: "NO_REFRESH_TOKEN", message: "This account does not have a refresh token" },
+        },
+        400,
+      );
+    }
+
+    const tokens = await oauthManager.refreshToken(
+      provider,
+      account.refreshToken,
+      provider === "codex" ? codexRedirectUri() : null,
+    );
+
+    // Update the account with new tokens
+    const updated = await prisma.account.update({
+      where: { id: account.id },
+      data: {
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken ?? account.refreshToken,
+        tokenExpiresAt:
+          provider === "codex"
+            ? tokens.expiresIn
+              ? Math.floor(Date.now() / 1000) + tokens.expiresIn
+              : null
+            : tokens.copilotTokenExpiresAt ?? null,
+      },
+    });
+
+    return c.json({
+      success: true,
+      data: {
+        accountId: updated.id,
+        tokenExpiresAt: updated.tokenExpiresAt,
+        message: "Token renewed successfully",
+      },
+    });
+  } catch (err: any) {
+    return c.json(
+      { success: false, error: { code: "RENEWAL_FAILED", message: err.message } },
+      502,
+    );
+  }
 });

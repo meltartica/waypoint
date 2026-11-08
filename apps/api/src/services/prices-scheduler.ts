@@ -1,5 +1,8 @@
 import { prisma } from "./prisma.js";
 import { syncPrices } from "./pricing.js";
+import { invalidateModelCatalog } from "./model-catalog.js";
+import { settingNumber } from "./instance-settings.js";
+import { withLease } from "./lease.js";
 
 /**
  * Keeps the models.dev price snapshot from going stale.
@@ -41,8 +44,14 @@ function parseIntervalHours(raw: string | undefined): number {
   return parsed;
 }
 
-const INTERVAL_HOURS = parseIntervalHours(process.env.PRICES_SYNC_INTERVAL_HOURS);
-const INTERVAL_MS = INTERVAL_HOURS * 60 * 60 * 1000;
+/*
+ * Read per use, not at import: the interval is a setting now, and the environment variable
+ * only seeds its default (see `instance-settings.ts`). The parse-and-warn path still guards
+ * the env seed, so an install configured that way keeps its validation.
+ */
+const intervalHours = () =>
+  settingNumber("prices.syncIntervalHours", parseIntervalHours(process.env.PRICES_SYNC_INTERVAL_HOURS));
+const intervalMs = () => intervalHours() * 60 * 60 * 1000;
 
 /**
  * How often the *staleness check* runs, independent of the refresh threshold.
@@ -52,11 +61,22 @@ const INTERVAL_MS = INTERVAL_HOURS * 60 * 60 * 1000;
  * a short configured interval still takes effect promptly — which also makes the
  * behaviour testable with a small interval instead of waiting a day.
  */
-const CHECK_EVERY_MS = Math.min(INTERVAL_MS, 30 * 60 * 1000);
+/*
+ * A getter for the same reason: an import-time value would be computed before the
+ * settings snapshot is loaded and would therefore always be the default.
+ */
+const checkEveryMs = () => Math.min(intervalMs(), 30 * 60 * 1000);
 
 /** Guards against overlapping runs: a slow sync must not stack on the next tick. */
 let running = false;
 let timer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * How long the shared lease is held. A refresh is a handful of models.dev calls
+ * and one big upsert; 15 minutes is far longer than that, and `withLease` renews
+ * while it runs, so the number only has to survive a holder that died.
+ */
+const LEASE_TTL_MS = 15 * 60_000;
 
 export interface SnapshotStatus {
   /** Newest `syncedAt` across all price rows; null when the table is empty. */
@@ -80,7 +100,7 @@ export async function priceSnapshotStatus(): Promise<SnapshotStatus> {
     ageHours,
     // No rows at all counts as stale: a fresh database must populate itself, or
     // nothing is routable.
-    stale: ageHours === null || ageHours >= INTERVAL_HOURS,
+    stale: ageHours === null || ageHours >= intervalHours(),
   };
 }
 
@@ -92,7 +112,7 @@ export async function refreshPricesIfStale(): Promise<{
   refreshed: boolean;
   reason: string;
 }> {
-  if (INTERVAL_HOURS === 0) {
+  if (intervalHours() === 0) {
     return { refreshed: false, reason: "disabled (PRICES_SYNC_INTERVAL_HOURS=0)" };
   }
   if (running) {
@@ -103,7 +123,7 @@ export async function refreshPricesIfStale(): Promise<{
   if (!status.stale) {
     return {
       refreshed: false,
-      reason: `snapshot is ${status.ageHours?.toFixed(1)}h old (threshold ${INTERVAL_HOURS}h)`,
+      reason: `snapshot is ${status.ageHours?.toFixed(1)}h old (threshold ${intervalHours()}h)`,
     };
   }
 
@@ -114,6 +134,8 @@ export async function refreshPricesIfStale(): Promise<{
     status.ageHours === null ? "no snapshot existed" : `age was ${status.ageHours.toFixed(1)}h`;
   try {
     const report = await syncPrices();
+    // The refresh rewrites the names and limits the cached listing is built from.
+    invalidateModelCatalog();
     console.info(
       `[prices] snapshot refreshed in ${Date.now() - started}ms — ` +
         `${report.upserted} rows upserted, ${report.skippedUnpriced} skipped without cost`,
@@ -143,26 +165,40 @@ function formatCadence(ms: number): string {
  * same state a fresh install was already in.
  */
 export function startPriceSnapshotScheduler(): void {
-  if (INTERVAL_HOURS === 0) {
+  if (intervalHours() === 0) {
     console.info("[prices] automatic snapshot refresh disabled (PRICES_SYNC_INTERVAL_HOURS=0)");
     return;
   }
 
   console.info(
-    `[prices] snapshot refresh: refresh when older than ${INTERVAL_HOURS}h, ` +
-      `checking every ${formatCadence(CHECK_EVERY_MS)}`,
+    `[prices] snapshot refresh: refresh when older than ${intervalHours()}h, ` +
+      `checking every ${formatCadence(checkEveryMs())}`,
   );
 
+  // Both triggers take a shared lease first. The in-process `running` flag above
+  // only stops this replica overlapping itself; two workers, or an old and a new
+  // one during a restart, would each fetch models.dev and each upsert the whole
+  // snapshot. The loser skips the tick and tries again on its own cadence.
+  const guarded = (report: boolean) =>
+    withLease("prices-snapshot", LEASE_TTL_MS, async () => {
+      const result = await refreshPricesIfStale();
+      if (report) {
+        console.info(
+          `[prices] boot check: ${result.refreshed ? "refreshed" : "no refresh"} — ${result.reason}`,
+        );
+      }
+    });
+
   // Boot check.
-  void refreshPricesIfStale()
-    .then((r) => console.info(`[prices] boot check: ${r.refreshed ? "refreshed" : "no refresh"} — ${r.reason}`))
-    .catch((err) => console.error("[prices] boot check failed:", err?.message ?? err));
+  void guarded(true).catch((err) =>
+    console.error("[prices] boot check failed:", err?.message ?? err),
+  );
 
   timer = setInterval(() => {
-    void refreshPricesIfStale().catch((err) =>
+    void guarded(false).catch((err) =>
       console.error("[prices] scheduled refresh failed:", err?.message ?? err),
     );
-  }, CHECK_EVERY_MS);
+  }, checkEveryMs());
   // Do not hold the process open purely for this timer.
   timer.unref?.();
 }

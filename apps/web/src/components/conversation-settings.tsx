@@ -15,11 +15,13 @@ import { useUpdateConversation, type ConversationDetail } from "@/hooks/useConve
 /**
  * Per-conversation generation settings.
  *
- * Scoped to ONE conversation rather than to the account: a system prompt that
- * shapes a coding thread is wrong for a translation thread, so making it global
- * would mean clearing it constantly. The defaults stay in the client, so an unset
- * field here means "use whatever the app normally does" rather than pinning a
- * value that would then freeze if the app's default changed.
+ * Scoped to ONE conversation rather than to the account: instructions that
+ * shape a coding thread are wrong for a translation thread, so making them
+ * global would mean clearing them constantly. (Account-wide instructions live on
+ * the Personalization page instead, and are a different setting with a different
+ * lifetime.) The defaults stay in the client, so an unset field here means "use
+ * whatever the app normally does" rather than pinning a value that would then
+ * freeze if the app's default changed.
  *
  * Settings need somewhere to live, so saving on a conversation that does not
  * exist yet creates one. That is the one case where visiting a settings dialog
@@ -89,13 +91,19 @@ export function ConversationSettings({
           <DialogDescription>
             {conversationId
               ? "These apply to this conversation only. Leave a field empty to use the default."
-              : "Send a message first — settings attach to a conversation, and this one has not started yet."}
+              : "Send a message first. Settings attach to a conversation, and this one has not started yet."}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        {/*
+          `@container/settings` makes the two numeric fields stack when the dialog
+          itself is narrow. The dialog is capped at `sm:max-w-md` on desktop but is
+          full-width minus a small gutter on a phone, and two inputs plus their
+          labels do not fit side by side below ~24rem of dialog width.
+        */}
+        <div className="@container/settings space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="setting-system">System prompt</Label>
+            <Label htmlFor="setting-system">Custom instructions</Label>
             <textarea
               id="setting-system"
               value={systemPrompt}
@@ -106,11 +114,14 @@ export function ConversationSettings({
               className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50"
             />
             <p className="text-xs text-muted-foreground">
-              Prepended to every request in this conversation.
+              Prepended to every request in this conversation. For instructions that should apply to
+              every conversation, use Personalization in the console.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          {/* One column until the dialog is at least @sm (24rem), then the pair
+              sits side by side exactly as before. */}
+          <div className="grid grid-cols-1 gap-3 @sm/settings:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="setting-temp">Temperature</Label>
               <Input

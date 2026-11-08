@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react"
+﻿import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import api from "@/lib/api"
-import { toast } from "sonner"
+import { toast } from "@/lib/notify"
 import {
   ServerIcon,
   PlusIcon,
@@ -408,6 +408,15 @@ export default function Mcp() {
     return {
       name: form.name.trim(),
       slug: form.slug.trim(),
+      /*
+       * `transport` is REQUIRED by the API and was previously omitted here.
+       *
+       * The payload used to spread only the transport-specific fields, so every
+       * create and edit failed validation with
+       * `transport: Required` — and because http servers have only a `url`, the
+       * error read as "http is broken" rather than "a field is missing".
+       */
+      transport: form.transport,
       ...(form.transport === "stdio"
         ? {
             command: form.command.trim(),
@@ -544,7 +553,7 @@ export default function Mcp() {
           <h2 className="text-lg font-semibold">MCP Servers</h2>
           <p className="text-sm text-muted-foreground">
             Register a local MCP server and Waypoint serves it to any client at a public
-            <span className="font-mono"> /mcp/&lt;slug&gt;</span> URL — so agents point at Waypoint
+            <span className="font-mono"> /mcp/&lt;slug&gt;</span> URL, so agents point at Waypoint
             instead of configuring each server themselves.
           </p>
         </div>
@@ -573,41 +582,71 @@ export default function Mcp() {
             </DialogHeader>
 
             <div className="grid gap-4 py-2">
-              <div className="grid gap-2">
-                <Label htmlFor="mcp-name">Name</Label>
-                <Input
-                  id="mcp-name"
-                  value={form.name}
-                  onChange={(e) => set({ name: e.target.value })}
-                  placeholder="Filesystem"
-                />
+              {/*
+                Name and slug share a row.
+
+                They are both short, they are both required, and they describe the
+                same thing from two angles — a display name and its URL segment —
+                so stacking them wasted a row and pushed the connection fields
+                below the fold. The slug's served-path hint sits under the pair,
+                spanning both, because it refers to the slug but reads as the
+                server's address.
+              */}
+              <div className="grid grid-cols-2 gap-4">
+                <div className="grid gap-2">
+                  <Label htmlFor="mcp-name">Name</Label>
+                  <Input
+                    id="mcp-name"
+                    value={form.name}
+                    onChange={(e) => set({ name: e.target.value })}
+                    placeholder="Filesystem"
+                  />
+                </div>
+
+                <div className="grid gap-2">
+                  <Label htmlFor="mcp-slug">Slug</Label>
+                  <Input
+                    id="mcp-slug"
+                    value={form.slug}
+                    onChange={(e) => set({ slug: e.target.value.toLowerCase() })}
+                    placeholder="shadcn"
+                    className="font-mono"
+                  />
+                </div>
               </div>
 
-              <div className="grid gap-2">
-                <Label htmlFor="mcp-slug">Slug</Label>
-                <Input
-                  id="mcp-slug"
-                  value={form.slug}
-                  onChange={(e) => set({ slug: e.target.value.toLowerCase() })}
-                  placeholder="shadcn"
-                  className="font-mono"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Served at <span className="font-mono">/mcp/{form.slug || "<slug>"}</span>
-                  {editing && editing.slug !== form.slug ? (
-                    // Renaming a slug breaks any client already pointed at the old
-                    // path, so say so rather than letting it be discovered later.
-                    <span className="text-amber-500">
-                      {" "}
-                      · changing this breaks clients using the old URL
-                    </span>
-                  ) : null}
-                </p>
-              </div>
+              <p className="-mt-2 text-xs text-muted-foreground">
+                Served at <span className="font-mono">/mcp/{form.slug || "<slug>"}</span>
+                {editing && editing.slug !== form.slug ? (
+                  // Renaming a slug breaks any client already pointed at the old
+                  // path, so say so rather than letting it be discovered later.
+                  <span className="text-amber-500">
+                    {" "}
+                    · changing this breaks clients using the old URL
+                  </span>
+                ) : null}
+              </p>
 
               <div className="grid gap-2">
-                <Label>Transport</Label>
+                <Label>Type</Label>
+                {/*
+                  Labelled just Local / Remote — not stdio / http.
+
+                  Those are the WIRE PROTOCOLS, and they leaked into the UI as the
+                  primary choice, asking the operator to know MCP transport names
+                  in order to register a server. Local and Remote say where the
+                  server is, which is the decision actually being made.
+
+                  The labels are deliberately bare: the fields below already show
+                  the mechanism, since picking one reveals exactly the input it
+                  needs. The stored values stay `stdio`/`http` — display only, no
+                  schema change.
+                */}
                 <Select
+                  items={[
+                    { value: "stdio", label: "Local" },
+                    { value: "http", label: "Remote" },
+                  ]}
                   value={form.transport}
                   onValueChange={(v) => set({ transport: v as "stdio" | "http" })}
                 >
@@ -615,8 +654,8 @@ export default function Mcp() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="stdio">stdio — spawn a local command</SelectItem>
-                    <SelectItem value="http">http — proxy to an existing URL</SelectItem>
+                    <SelectItem value="stdio">Local</SelectItem>
+                    <SelectItem value="http">Remote</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -632,16 +671,6 @@ export default function Mcp() {
                       placeholder="bunx"
                       className="font-mono"
                     />
-                    {/*
-                      Points at the mistake that broke both registered servers:
-                      `npx` is absent from the API image, and the failure only
-                      appeared later as a red status.
-                    */}
-                    <p className="text-xs text-muted-foreground">
-                      Must exist inside the API container. There is no{" "}
-                      <code className="font-mono">npx</code> — use{" "}
-                      <code className="font-mono">bunx</code> instead.
-                    </p>
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="mcp-args">Arguments</Label>
@@ -671,15 +700,6 @@ export default function Mcp() {
                       API's own environment.
                     </p>
                   </div>
-                  <Marker variant="border">
-                    <MarkerIcon>
-                      <ServerIcon className="size-4" />
-                    </MarkerIcon>
-                    <MarkerContent>
-                      stdio servers run as a local process with this API's privileges. Only register
-                      commands you trust.
-                    </MarkerContent>
-                  </Marker>
                 </>
               ) : (
                 <div className="grid gap-2">
@@ -760,6 +780,14 @@ export default function Mcp() {
               loading={isLoading}
               emptyLabel="No MCP servers registered yet."
               getRowId={(row) => row.id}
+              /* Required when the list can exceed the page size — see the note
+                 on Users. DataTable slices rows regardless but only renders a
+                 pager when this is set, so without it rows past the page size
+                 become unreachable. */
+              pagination
+              initialPageSize={25}
+              /* Name, slug, type, status, tools, model access. */
+              minWidth={820}
             />
           )}
         </CardContent>
@@ -767,3 +795,4 @@ export default function Mcp() {
     </div>
   )
 }
+

@@ -1,7 +1,9 @@
 import { Hono } from "hono";
-import { requireCaller, protocolError } from "../middleware/protocol-auth.js";
+import { requireCaller, protocolError, callerOf } from "../middleware/protocol-auth.js";
 import { may } from "../middleware/roles.js";
 import { providerService } from "../services/provider.js";
+import { guardedController } from "../services/stream-response.js";
+import { isGatewayPolicyError } from "../services/policy-error.js";
 import { buildModelCatalog, type CatalogEntry } from "../services/model-catalog.js";
 import type { Message } from "@waypoint/types";
 
@@ -111,8 +113,6 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
     return protocolError(c, "ollama", "messages must contain at least one entry.", 400);
   }
 
-  const userId = c.get("userId") as string;
-
   // MCP opt-in + permission gate, in Ollama's own error envelope.
   /*
    * `mcpDefault` on the GatewayKey implies MCP for clients that cannot send this
@@ -142,53 +142,66 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
     : undefined;
 
   try {
-    const response = await providerService.chat(userId, {
-      model: body.model,
-      messages,
-      ...optionsToParams(body.options),
-      stream: false,
-      ...(tools?.length ? { tools } : {}),
-    });
+    /*
+     * Buffered and streaming are exclusive paths, each making its own call.
+     *
+     * Ollama clients stream by DEFAULT (`body.stream !== false`), so contacting
+     * the provider here first meant nearly every Ollama request paid for a full
+     * buffered generation that was then thrown away — the client saw nothing
+     * until that finished. See the same fix in `routes/chat.ts`.
+     */
+    if (!wantsStream) {
+      const response = await providerService.chat(callerOf(c), {
+        model: body.model,
+        messages,
+        signal: c.req.raw.signal,
+        ...optionsToParams(body.options),
+        stream: false,
+        ...(tools?.length ? { tools } : {}),
+      });
 
-    const payload = {
-      model: body.model,
-      created_at: nowIso(),
-      message: {
-        role: "assistant",
-        content: response.content,
-        // Ollama's tool_calls carry only `function`; there is no `id`.
-        ...(response.toolCalls?.length
-          ? {
-              tool_calls: response.toolCalls.map((call) => ({
-                function: { name: call.name, arguments: safeParse(call.arguments) },
-              })),
-            }
-          : {}),
-      },
-      done: true,
-      done_reason: response.toolCalls?.length
-        ? "stop"
-        : response.finishReason === "length"
-          ? "length"
-          : "stop",
-      total_duration: Math.round(response.latencyMs * 1_000_000),
-      prompt_eval_count: response.usage.inputTokens,
-      eval_count: response.usage.outputTokens,
-    };
-
-    if (!wantsStream) return c.json(payload);
+      return c.json({
+        model: body.model,
+        created_at: nowIso(),
+        message: {
+          role: "assistant",
+          content: response.content,
+          // Ollama's tool_calls carry only `function`; there is no `id`.
+          ...(response.toolCalls?.length
+            ? {
+                tool_calls: response.toolCalls.map((call) => ({
+                  function: { name: call.name, arguments: safeParse(call.arguments) },
+                })),
+              }
+            : {}),
+        },
+        done: true,
+        done_reason: response.toolCalls?.length
+          ? "stop"
+          : response.finishReason === "length"
+            ? "length"
+            : "stop",
+        total_duration: Math.round(response.latencyMs * 1_000_000),
+        prompt_eval_count: response.usage.inputTokens,
+        eval_count: response.usage.outputTokens,
+      });
+    }
 
     // Streaming: emit one incremental NDJSON line per event, then a final line
     // with `done:true`. Ollama's wire format is NDJSON, never SSE.
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
-      async start(controller) {
+      async start(raw) {
+        // A disconnected client is a cancelled stream; writing to it throws.
+        const controller = guardedController(raw, c.req.raw.signal);
+
         const line = (obj: unknown) => encoder.encode(`${JSON.stringify(obj)}\n`);
         const stamp = () => nowIso();
         try {
-          for await (const event of providerService.chatStream(userId, {
+          for await (const event of providerService.chatStream(callerOf(c), {
             model: body.model,
             messages,
+            signal: c.req.raw.signal,
             ...optionsToParams(body.options),
             ...(tools?.length ? { tools } : {}),
             // Ollama clients opt in with `mcp: true`; gated above.
@@ -200,6 +213,21 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
                   model: body.model,
                   created_at: stamp(),
                   message: { role: "assistant", content: event.delta },
+                  done: false,
+                }),
+              );
+            } else if (event.type === "reasoning") {
+              /*
+               * Ollama surfaces chain-of-thought on the message's own `thinking`
+               * field (the same one `ollama run` prints), never in `content`.
+               * Dropping it made a thinking model look like it was stalled on
+               * nothing — the wait was real work the client could not see.
+               */
+              controller.enqueue(
+                line({
+                  model: body.model,
+                  created_at: stamp(),
+                  message: { role: "assistant", content: "", thinking: event.delta },
                   done: false,
                 }),
               );
@@ -248,6 +276,9 @@ ollamaRoutes.post("/chat", requireCaller("ollama"), async (c) => {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" },
     });
   } catch (err: any) {
+    if (isGatewayPolicyError(err)) {
+      return protocolError(c, "ollama", err.message, err.status, { code: err.code });
+    }
     return protocolError(c, "ollama", err?.message ?? "Upstream provider error.", 502);
   }
 });
@@ -263,12 +294,11 @@ ollamaRoutes.post("/generate", requireCaller("ollama"), async (c) => {
     return protocolError(c, "ollama", "prompt is required.", 400);
   }
 
-  const userId = c.get("userId") as string;
-
   try {
-    const response = await providerService.chat(userId, {
+    const response = await providerService.chat(callerOf(c), {
       model: body.model,
       messages,
+      signal: c.req.raw.signal,
       ...optionsToParams(body.options),
       stream: false,
     });
@@ -297,6 +327,9 @@ ollamaRoutes.post("/generate", requireCaller("ollama"), async (c) => {
       headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" },
     });
   } catch (err: any) {
+    if (isGatewayPolicyError(err)) {
+      return protocolError(c, "ollama", err.message, err.status, { code: err.code });
+    }
     return protocolError(c, "ollama", err?.message ?? "Upstream provider error.", 502);
   }
 });

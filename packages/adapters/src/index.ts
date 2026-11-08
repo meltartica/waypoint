@@ -1,19 +1,33 @@
-export { OpenAIAdapter } from "./providers/openai-adapter.js";
-export { AnthropicAdapter } from "./providers/anthropic-adapter.js";
-export { GeminiAdapter } from "./providers/gemini-adapter.js";
-export { GroqAdapter } from "./providers/groq-adapter.js";
-export { DeepSeekAdapter } from "./providers/deepseek-adapter.js";
-export { MistralAdapter } from "./providers/mistral-adapter.js";
-export { XiaomiMiMoAdapter } from "./providers/xiaomi-mimo-adapter.js";
-export { OpenCodeZenAdapter } from "./providers/opencode-zen-adapter.js";
-export { OpenCodeGoAdapter } from "./providers/opencode-go-adapter.js";
-export { DeepSeekWebAdapter } from "./providers/deepseek-web-adapter.js";
-export { GitHubCopilotAdapter } from "./providers/github-copilot-adapter.js";
+export { OpenAICompatibleAdapter } from "./openai-compatible.js";
+export type { OpenAICompatibleOptions } from "./openai-compatible.js";
+
+export {
+  PROVIDER_SPECS,
+  PROVIDER_SPECS_BY_ID,
+  providerSpec,
+} from "./providers/index.js";
+export type {
+  CredentialKind,
+  DiscoveryKind,
+  ProviderCapabilities,
+  ProviderCatalogEntry,
+  ProviderEndpoint,
+  ProviderSpec,
+  QuotaSource,
+} from "./provider-spec.js";
+export { toCatalogEntry } from "./provider-spec.js";
+
+// The four adapters that keep their own implementation. Everything OpenAI-shaped
+// is built by `OpenAICompatibleAdapter` from a spec instead.
+export { AnthropicAdapter } from "./providers/anthropic/adapter.js";
+export { GeminiAdapter } from "./providers/google/adapter.js";
+export { DeepSeekWebAdapter } from "./providers/deepseek-web/adapter.js";
+export { GitHubCopilotAdapter } from "./providers/github-copilot/adapter.js";
 export {
   OpenAICodexAdapter,
   CODEX_CLIENT_VERSION,
   withClientVersion,
-} from "./providers/codex-adapter.js";
+} from "./providers/codex/adapter.js";
 
 export {
   OPENCODE_SESSION_HEADER,
@@ -22,7 +36,9 @@ export {
   opencodeHeaders,
 } from "./opencode-session.js";
 
-export { ProviderRouter, upstreamStatus } from "./router.js";
+export { ProviderRouter, upstreamStatus, isAbortError, abortError } from "./router.js";
+export { withCustomHeaders, withCustomHeadersInline } from "./provider-headers.js";
+export type { RouteObserver } from "./router.js";
 export { TokenCounter } from "./token-counter.js";
 export { OAuthManager, oauthManager, oauthClientIds } from "./oauth-manager.js";
 export type { DeviceCodeGrant, OAuthTokens, PollResult } from "./oauth-manager.js";

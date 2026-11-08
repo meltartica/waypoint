@@ -50,6 +50,11 @@ export interface RecentRequest {
   ttftMs?: number | null
   /** Output tokens per second over the generation window; null when unknown. */
   tokensPerSecond?: number | null
+  /** Which gateway key made the call. Null for a dashboard JWT. */
+  gatewayKeyPrefix?: string | null
+  /** Caller address, and their `User-Agent`. */
+  clientIp?: string | null
+  userAgent?: string | null
   timestamp: string
 }
 
@@ -83,7 +88,7 @@ function ProviderCell({ provider }: { provider: string }) {
  * the status string (the API derives a code for them, so this is a safety net).
  */
 function StatusCodeBadge({ code, fallback }: { code?: number | null; fallback?: string }) {
-  if (code == null) return <Badge variant="outline">{fallback ?? "—"}</Badge>
+  if (code == null) return <Badge variant="outline">{fallback ?? "-"}</Badge>
   return (
     <Badge variant={code < 400 ? "default" : "destructive"} className="tabular-nums">
       {code}
@@ -164,7 +169,7 @@ const columns = columnHelper.columns([
       <div className="text-right tabular-nums">
         {row.original.tokensPerSecond != null
           ? `${row.original.tokensPerSecond.toFixed(0)} tok/s`
-          : "—"}
+          : "-"}
       </div>
     ),
   }),
@@ -254,6 +259,12 @@ export function RecentRequestsDataTable({
       pagination
       columnToggle
       initialPageSize={10}
+      /*
+       * The widest table in the app: model, provider, tokens, duration, speed,
+       * cost, status and time. A phone cannot show eight columns legibly, so it
+       * scrolls sideways rather than squeezing each one into unreadability.
+       */
+      minWidth={980}
     />
   )
 }
