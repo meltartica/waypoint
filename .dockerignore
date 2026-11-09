@@ -10,7 +10,12 @@ build
 **/build
 
 # VCS and tooling
-.git
+#
+# `.git` is NOT excluded: the About dialog reports this build's real commit count
+# and SHA, and the `waypoint:about-manifest` plugin reads them from the
+# repository at build time. Without it the dialog shipped "0 commits" and an
+# empty hash on localhost:3000 while the dev server showed the truth. It is a few
+# MB and only the build stages see it (the runners copy `dist` / `src`).
 .gitignore
 .github
 
@@ -20,7 +25,6 @@ build
 .home
 .agent-test
 browser-screenshots
-docs/superpowers
 
 # Environment files: secrets must come from the runtime environment, never the image
 .env

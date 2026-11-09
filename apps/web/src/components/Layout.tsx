@@ -2,7 +2,6 @@ import { useEffect, useState } from "react"
 import { NotificationBell } from "@/components/notification-center"
 import { PageHeaderSlotProvider } from "@/components/page-header-actions"
 import { ChatSidebar } from "@/components/chat-sidebar"
-import { ScrollArea } from "@/components/ui/scroll-area"
 import { readSidebarCookie } from "@/hooks/use-local-storage"
 import { Separator } from "@/components/ui/separator"
 import {
@@ -63,7 +62,13 @@ export default function Layout() {
       }
     >
       <ChatSidebar variant="inset" />
-      <SidebarInset className="h-[calc(100svh-1rem)] overflow-hidden">
+      {/*
+        `100dvh`, not `100svh`: on a phone the keyboard changes the DYNAMIC
+        viewport, and `svh` (the smallest, keyboard-closed height) would leave
+        the composer sitting under the keyboard. The inset keeps its 1rem
+        margin so the card-in-shell look survives.
+      */}
+      <SidebarInset className="h-[calc(100dvh-1rem)] overflow-hidden">
         <header className="flex h-(--header-height) shrink-0 items-center gap-2 overflow-hidden border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
           {/*
             The page name shrinks and truncates; the controls on the right yield
@@ -97,16 +102,20 @@ export default function Layout() {
           <div className="flex flex-1 flex-col min-h-0">
             <div className="@container/main flex flex-1 flex-col gap-2 min-h-0">
               <div className="flex flex-col gap-4 md:gap-6 flex-1 min-h-0">
-                <ScrollArea className="flex-1 min-h-0">
-                  {/*
-                    A DEFINITE HEIGHT, not a floor: Chat manages its own scrolling,
-                    so its `h-full` root needs a parent with a resolved height.
-                    See console-layout.tsx for the full explanation.
-                  */}
-                  <div className="flex h-full flex-col px-4 lg:px-6 pt-4 pb-4">
-                    <Outlet />
-                  </div>
-                </ScrollArea>
+                {/*
+                  NO ScrollArea here.
+
+                  Chat owns the only scroller (the message list). A page-level
+                  scroll container was a second one: it painted a scrollbar
+                  track even when it never overflowed, and on a short window it
+                  could move the composer instead of the transcript. The page
+                  fills the inset exactly instead - `flex-1 min-h-0` with the
+                  padding inside - and the chat root's `h-full` resolves against
+                  this definite height.
+                */}
+                <div className="flex min-h-0 flex-1 flex-col px-4 lg:px-6 pt-4 pb-4">
+                  <Outlet />
+                </div>
               </div>
             </div>
           </div>

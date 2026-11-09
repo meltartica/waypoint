@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo, useRef } from "react"
+import { useState, useEffect, useMemo, useRef, memo } from "react"
 import { useAccounts } from "@/hooks/useApi"
-import { buildCitationIndex, type CitationIndex } from "@/lib/citations"
+import { buildCitationIndex, primaryCitation, type CitationIndex } from "@/lib/citations"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -23,7 +23,6 @@ import { ConversationSettings } from "@/components/conversation-settings"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Brain, ChevronDown } from "lucide-react"
 import {
   MessageScrollerProvider,
@@ -33,6 +32,8 @@ import {
   MessageScrollerItem,
   MessageScrollerButton,
 } from "@/components/ui/message-scroller"
+import { useMessageScroller, useMessageScrollerVisibility } from "@shadcn/react/message-scroller"
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import {
   Combobox,
   ComboboxContent,
@@ -48,6 +49,7 @@ import {
   Zap,
   Wrench,
   Globe,
+  SquareTerminal,
   Paperclip,
   Plus,
   X,
@@ -56,9 +58,33 @@ import {
   MessageSquarePlus,
   Settings2,
   History as HistoryIcon,
+  Copy,
+  Check,
+  ThumbsUp,
+  ThumbsDown,
+  RotateCcw,
+  Share2,
 } from "lucide-react"
-import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
 import { Spinner } from "@/components/ui/spinner"
+import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import {
+  Message,
+  MessageAvatar,
+  MessageContent,
+  MessageFooter,
+  MessageHeader,
+} from "@/components/ui/message"
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace"
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
 import {
   InputGroup,
   InputGroupAddon,
@@ -290,167 +316,116 @@ function appendText(segments: Segment[], text: string): Segment[] {
   return [...segments, { kind: "text", key: `t${++nextId}`, text }]
 }
 
-/** The user's own message: verbatim, never markdown-reinterpreted. */
+/**
+ * The user's own message: verbatim, never markdown-reinterpreted.
+ *
+ * The ai-elements Message pattern puts the user's text in a muted Bubble (the
+ * docs' own example: `Bubble align="end" variant="muted"`), not a primary one.
+ * The bubble is the only surface either side gets; the assistant answer is
+ * plain text in the content column.
+ */
 function UserBubble({ msg }: { msg: Message }) {
   return (
-    <BubbleContent className="whitespace-pre-line">{msg.content}</BubbleContent>
+    <Bubble align="end" variant="muted">
+      <BubbleContent className="whitespace-pre-line">{msg.content}</BubbleContent>
+    </Bubble>
   )
 }
 
 /**
- * One collapsible marker row, shared by thoughts and tool calls.
+ * The model's reasoning, as a Trace row (the Reasoning ai-element).
  *
- * Each instance owns its own `open`, so expanding one never expands another.
- * That is the whole reason this is a component rather than a mapped list inside
- * a single `<Collapsible>` — the previous version had one shared state for every
- * tool call in the turn.
- *
- * Closed by default, for finished and in-flight rows alike. The row's label
- * carries everything needed to scan a turn (which tool ran, whether it failed,
- * how long it thought), and reasoning plus tool payloads are process rather than
- * answer, so they open on request instead of by default. Nothing expands itself
- * as a new turn arrives, which is what made a long transcript jump.
+ * Each row owns its collapse state, so expanding one never expands another —
+ * that was the whole reason the previous version was a component rather than a
+ * mapped list inside a single `<Collapsible>`. Closed by default, live or not:
+ * the label announces that the model thought (and for how long) while the text
+ * stays one click away, and nothing expands itself as a new turn arrives, which
+ * is what made a long transcript jump.
  */
-function MarkerRow({
-  icon,
-  label,
-  live,
-  tone,
-  children,
-}: {
-  icon: React.ReactNode
-  label: React.ReactNode
-  live?: boolean
-  /** Paints the label red for a failed tool call. */
-  tone?: "destructive"
-  children: React.ReactNode
-}) {
-  /*
-   * `manual` is an explicit toggle and wins over the default, so a reader who
-   * opens a finished thought keeps it open while they read.
-   */
-  const [manual, setManual] = useState<boolean | null>(null)
-  const open = manual ?? false
-
+function ThoughtRow({ seg }: { seg: Extract<Segment, { kind: "thought" }> }) {
   return (
-    <Collapsible open={open} onOpenChange={setManual} className="w-fit max-w-full">
-      <CollapsibleTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-auto gap-1.5 px-1.5 py-1 text-xs font-normal text-muted-foreground hover:text-foreground"
-          />
-        }
-      >
-        {icon}
-        <span className={cn(live && "shimmer", tone === "destructive" && "text-destructive")}>
-          {label}
-        </span>
-        <ChevronDown className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} />
-      </CollapsibleTrigger>
-      <CollapsibleContent className="mt-1.5 border-s-2 border-muted-foreground/25 ps-3">
-        {children}
-      </CollapsibleContent>
-    </Collapsible>
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={seg.live ? "running" : "pending"}>
+          <TraceIcon>
+            <Brain className="size-3.5" />
+          </TraceIcon>
+          <TraceTitle>{seg.live ? "Thinking…" : "Thought"}</TraceTitle>
+          {seg.durationMs ? (
+            <TraceDescription>{(seg.durationMs / 1000).toFixed(1)}s</TraceDescription>
+          ) : null}
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        {/*
+          `whitespace-pre-wrap`: reasoning is raw tokens with no markdown contract,
+          and models emit numbered asides and stray indentation that markdown would
+          reflow into something they did not write.
+        */}
+        <div className="max-h-64 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed">
+          {seg.text}
+        </div>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   )
 }
 
 /**
- * The model's reasoning.
+ * A tool call, as a Trace row with a CodeBlock payload (the Tool ai-element).
  *
- * Folded away by default like every other marker: the row announces that it
- * thought (and for how long) while the reasoning itself stays one click away.
+ * One row per call. The status is readable without expanding: a spinner while
+ * the call is in flight, a green dot once it answered, a red line if it failed —
+ * a failed call is the single most useful thing to see without clicking.
  */
-function ThoughtMarker({ seg }: { seg: Extract<Segment, { kind: "thought" }> }) {
-  return (
-    <MarkerRow
-      icon={<Brain className="size-3.5 shrink-0" />}
-      live={seg.live}
-      label={
-        seg.live
-          ? "Thinking…"
-          : `Thought${seg.durationMs ? ` for ${(seg.durationMs / 1000).toFixed(1)}s` : ""}`
-      }
-    >
-      {/*
-        `whitespace-pre-wrap`: reasoning is raw tokens with no markdown contract,
-        and models emit numbered asides and stray indentation that markdown would
-        reflow into something they did not write.
-      */}
-      <div className="max-h-64 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-        {seg.text}
-      </div>
-    </MarkerRow>
-  )
-}
-
-/**
- * A tool call, one marker per call.
- *
- * Label is `Tool Call · <name>` so the row is scannable without expanding, and
- * a green/red dot reports the outcome at a glance — a failed call is the single
- * most useful thing to see without clicking.
- *
- * The label and both payload blocks use the same type as a thought row: mono was
- * only ever applied here, which made one turn's process rows look like two
- * different kinds of thing.
- */
-function ToolCallMarker({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
+function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
   const pending = seg.ok === undefined
 
   return (
-    <MarkerRow
-      icon={
-        <span className="flex size-3.5 shrink-0 items-center justify-center">
-          {pending ? (
-            <Spinner className="size-3" />
-          ) : (
-            <span
-              className={`size-1.5 rounded-full ${seg.ok ? "bg-emerald-500" : "bg-destructive"}`}
-            />
+    /*
+      Open by default. The row sits collapsed in the registry's Tool pattern,
+      but here the payload IS the point of the feature: the person opted into
+      letting the model run code, so the script and its output must be readable
+      without a second click. The chevron still folds it away once read.
+    */
+    <TraceCollapsible defaultOpen>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={pending ? "running" : seg.ok === false ? "error" : "pending"}>
+          <TraceIcon>
+            {pending ? (
+              <Spinner className="size-3" />
+            ) : (
+              <span
+                className={`size-1.5 rounded-full ${seg.ok ? "bg-emerald-500" : "bg-destructive"}`}
+              />
+            )}
+          </TraceIcon>
+          <TraceTitle>{seg.name}</TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <div className="space-y-2">
+          {seg.args && seg.args !== "{}" && (
+            <CodeBlock size="sm">
+              <CodeBlockContent wrap className="font-sans text-xs leading-relaxed">
+                {prettyJson(seg.args)}
+              </CodeBlockContent>
+            </CodeBlock>
           )}
-        </span>
-      }
-      tone={seg.ok === false ? "destructive" : undefined}
-      label={
-        <span>
-          Tool Call <span className="text-muted-foreground/60">·</span> {seg.name}
-        </span>
-      }
-    >
-      <div className="space-y-2">
-        {seg.args && seg.args !== "{}" && (
-          <div>
-            <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
-              Arguments
-            </div>
-            {/* Tailwind's preflight puts `pre` in the mono family; these two carry
-                prose and JSON, and the thought row above them is set in the UI font. */}
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 text-xs leading-relaxed font-sans">
-              {prettyJson(seg.args)}
-            </pre>
-          </div>
-        )}
-        {seg.content !== undefined ? (
-          <div>
-            <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
-              Result
-            </div>
-            {/*
+          {seg.content !== undefined ? (
+            /*
               Raw text: tool output is JSON, file contents or command output, and
               reflowing it would destroy its structure.
-            */}
+            */
             <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs leading-relaxed font-sans text-muted-foreground">
               {seg.content.slice(0, 4000)}
               {seg.content.length > 4000 ? "\n… truncated for display" : ""}
             </pre>
-          </div>
-        ) : (
-          <div className="text-xs text-muted-foreground">Running…</div>
-        )}
-      </div>
-    </MarkerRow>
+          ) : (
+            <div className="text-xs text-muted-foreground">Running…</div>
+          )}
+        </div>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
   )
 }
 
@@ -465,79 +440,198 @@ function prettyJson(raw: string): string {
 }
 
 /**
- * One piece of the model's visible output, as its own bubble.
+ * One piece of the model's visible output.
  *
- * The newest turn shows the whole answer; older turns clamp to a preview so a
- * long reply does not dominate a transcript you have already read past.
+ * The answer is PLAIN TEXT in the message column, not a bubble: the ai-elements
+ * Message pattern gives the bubble to the user's message only, and a reply in
+ * a bubble reads as a quotation rather than the conversation itself.
+ *
+ * Always the whole answer - no preview clamp and no "Show more". A transcript
+ * that folds old replies hides the thing people scroll back for, and the cost
+ * of rendering it in full is paid by memoization instead: `React.memo` here
+ * plus `React.memo` on `AssistantTurn` means a streaming commit re-renders only
+ * the turn that is actually changing, not every settled answer above it.
  */
-function TextBubble({
+const TextBubble = memo(function TextBubble({
   text,
-  expanded,
   citations,
 }: {
   text: string
-  expanded: boolean
   citations?: CitationIndex
 }) {
-  // Same manual-wins rule as `MarkerRow`: a deliberate "Show more" sticks.
-  const [manual, setManual] = useState<boolean | null>(null)
-  const open = manual ?? expanded
-  const isLong = text.length > PREVIEW_LENGTH
+  return (
+    <div className="min-w-0 max-w-full text-sm leading-relaxed">
+      <Markdown content={text} citations={citations} />
+    </div>
+  )
+})
+
+/**
+ * The actions under an assistant turn: copy, like, dislike, regenerate, share.
+ *
+ * Copy and Share are honest about what they can do: Share uses the Web Share
+ * API where it exists (a phone) and falls back to the clipboard, because this
+ * dashboard has no public conversation URL to hand out - inventing one would
+ * promise a link that 404s.
+ *
+ * Like and Dislike are session-local: there is no feedback table on the
+ * gateway, and a switch that silently writes nowhere would be worse than one
+ * that visibly remembers your click for this visit.
+ */
+function MessageActions({
+  text,
+  disabled,
+  onRegenerate,
+}: {
+  text: string
+  disabled?: boolean
+  onRegenerate?: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  const [shared, setShared] = useState(false)
+  const [reaction, setReaction] = useState<"up" | "down" | null>(null)
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      /* Clipboard refused; leave the button unflipped. */
+    }
+  }
+
+  const share = async () => {
+    const nav = navigator as Navigator & { share?: (data: ShareData) => Promise<void> }
+    if (nav.share) {
+      try {
+        await nav.share({ title: "Waypoint reply", text })
+        return
+      } catch {
+        // The user dismissed the sheet; nothing to report.
+        return
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      setShared(true)
+      setTimeout(() => setShared(false), 1500)
+    } catch {
+      /* Clipboard refused; leave the button unflipped. */
+    }
+  }
 
   return (
-    <Bubble variant="muted" align="start">
-      <BubbleContent>
-        <Collapsible open={open} onOpenChange={setManual}>
-          {/* Markdown for model output, clamped only while collapsed. */}
-          {open || !isLong ? (
-            <Markdown content={text} citations={citations} />
-          ) : (
-            <div className="line-clamp-5">
-              <Markdown content={text} citations={citations} />
-            </div>
-          )}
-          {isLong ? (
-            <CollapsibleTrigger
-              render={<Button variant="link" className="h-auto gap-1 p-0 text-muted-foreground" />}
-            >
-              {open ? "Show less" : "Show more"}
-              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} />
-            </CollapsibleTrigger>
-          ) : null}
-        </Collapsible>
-      </BubbleContent>
-    </Bubble>
+    <div className="flex items-center gap-0.5">
+      <Button variant="ghost" size="icon-sm" aria-label="Copy" title={copied ? "Copied" : "Copy message"} onClick={copy}>
+        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      </Button>
+      <Button
+        variant={reaction === "up" ? "secondary" : "ghost"}
+        size="icon-sm"
+        aria-label="Like"
+        aria-pressed={reaction === "up"}
+        title="Good answer"
+        onClick={() => setReaction((r) => (r === "up" ? null : "up"))}
+      >
+        <ThumbsUp className="size-3.5" />
+      </Button>
+      <Button
+        variant={reaction === "down" ? "secondary" : "ghost"}
+        size="icon-sm"
+        aria-label="Dislike"
+        aria-pressed={reaction === "down"}
+        title="Bad answer"
+        onClick={() => setReaction((r) => (r === "down" ? null : "down"))}
+      >
+        <ThumbsDown className="size-3.5" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Regenerate"
+        title="Regenerate this answer"
+        disabled={disabled}
+        onClick={onRegenerate}
+      >
+        <RotateCcw className="size-3.5" />
+      </Button>
+      <Button variant="ghost" size="icon-sm" aria-label="Share" title={shared ? "Copied" : "Share"} onClick={share}>
+        {shared ? <Check className="size-3.5" /> : <Share2 className="size-3.5" />}
+      </Button>
+    </div>
+  )
+}
+
+/**
+ * The numbered sources of the turn, as a Trace of links (the Sources
+ * ai-element).
+ *
+ * `web_search` answers with a numbered list, and the reply cites `[1]`, `[2]`;
+ * the in-text chips stay where they are, and this list gives the whole set one
+ * scannable place under the answer. Each row is an anchor wrapping a TraceLine,
+ * which Trace styles for exactly that shape.
+ */
+function SourcesRow({ citations }: { citations: CitationIndex }) {
+  const entries = [...citations.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .flatMap(([index, sources]) => {
+      const src = primaryCitation(sources)
+      return src ? [{ index, src }] : []
+    })
+
+  if (entries.length === 0) return null
+
+  return (
+    <div className="mt-1 flex flex-col gap-1">
+      <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
+        Sources
+      </div>
+      <Trace>
+        {entries.map(({ index, src }) => (
+          <a key={index} href={src.url} target="_blank" rel="noreferrer" className="w-fit max-w-full">
+            <TraceLine>
+              <TraceIcon>
+                <Globe className="size-3.5" />
+              </TraceIcon>
+              <TraceTitle>
+                [{index}] {src.title}
+              </TraceTitle>
+            </TraceLine>
+          </a>
+        ))}
+      </Trace>
+    </div>
   )
 }
 
 /**
  * An assistant turn: its segments in order, each on its own row.
  *
- * Thoughts and tool calls render OUTSIDE a bubble, as markers — they are process,
- * not the reply, and putting them in the same container as the answer made them
- * read as part of it.
+ * The process rows (thoughts, tool calls) render inside one `Trace` — the
+ * Chain-of-Thought / Whole-Turn shape, ordered steps with per-row state — and
+ * stay OUTSIDE the answer bubble, because they are process rather than reply
+ * and inside a bubble they read as part of the answer.
  *
- * `expanded` applies to the ANSWER only: the newest reply renders in full and
- * older ones clamp to a preview, while process rows are collapsed by default
- * everywhere (see `MarkerRow`).
+ * Memoized: `msg` keeps its object identity once a turn settles (the streaming
+ * commit replaces only the turn being written), so a long transcript does not
+ * re-parse every settled answer on each delta.
  */
-function AssistantTurn({
+const AssistantTurn = memo(function AssistantTurn({
   msg,
   waiting,
-  expanded,
 }: {
   msg: Message
   waiting: boolean
-  expanded: boolean
 }) {
   const segments = msg.segments ?? []
+  const process = segments.filter((seg) => seg.kind !== "text")
 
   /*
    * The turn's citation lookup, built from its own tool results.
    *
-   * `web_search` answers with a numbered list of sources, and the reply cites
-   * them as `[1]`, `[2]`; without this the numbers are dead text. Keyed on
-   * `segments` so it is built once per turn rather than once per streamed delta.
+   * Keyed on `segments` so it is built once per turn rather than once per
+   * streamed delta.
    */
   const citations = useMemo(
     () =>
@@ -549,28 +643,100 @@ function AssistantTurn({
 
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5">
-      {segments.map((seg) => {
-        if (seg.kind === "thought") return <ThoughtMarker key={seg.key} seg={seg} />
-        if (seg.kind === "tool") return <ToolCallMarker key={seg.key} seg={seg} />
-        return <TextBubble key={seg.key} text={seg.text} expanded={expanded} citations={citations} />
-      })}
+      {process.length > 0 && (
+        <Trace className="w-full">
+          {process.map((seg) => {
+            if (seg.kind === "thought") return <ThoughtRow key={seg.key} seg={seg} />
+            return <ToolRow key={seg.key} seg={seg} />
+          })}
+        </Trace>
+      )}
+      {segments
+        .filter((seg): seg is Extract<Segment, { kind: "text" }> => seg.kind === "text")
+        .map((seg) => (
+          <TextBubble key={seg.key} text={seg.text} citations={citations} />
+        ))}
+      <SourcesRow citations={citations} />
       {/*
         Before the first segment exists there is nothing to show, so an explicit
-        wait marker stands in. Without it a slow first token looks like the
+        wait row stands in. Without it a slow first token looks like the
         request did nothing at all.
       */}
       {waiting && segments.length === 0 && (
-        <Marker role="status">
-          <MarkerIcon>
-            <Spinner />
-          </MarkerIcon>
-          <MarkerContent className="shimmer">Thinking…</MarkerContent>
-        </Marker>
+        <TraceLine status="running" className="w-fit">
+          <TraceIcon>
+            <Spinner className="size-3.5" />
+          </TraceIcon>
+          <TraceTitle>Thinking…</TraceTitle>
+        </TraceLine>
       )}
     </div>
   )
-}
+})
 
+
+/**
+ * The jump rail: one tick per user message, on the right edge of the transcript.
+ *
+ * A long conversation is hard to navigate by scrolling, and the user's own
+ * messages are the natural landmarks. Each tick jumps through the scroller's
+ * own `scrollToMessage`, so the scroller keeps its bookkeeping (auto-scroll,
+ * previous-item peek) instead of a raw `scrollIntoView` fighting it.
+ *
+ * The tick for the message you are CURRENTLY at is painted `bg-foreground`
+ * (near-white in the dark theme) and taller, read from the scroller's own
+ * `currentAnchorId` - the items carry `scrollAnchor` for user messages, so the
+ * scroller already tracks which one the viewport sits under. Highlighting is
+ * therefore scroll-spy, not a guess.
+ *
+ * Ticks are 36px tall on a phone and 24px on a pointer device: a 4px dot is
+ * unhittable with a thumb, and the visual bar stays thin while the hit area
+ * grows around it. Hovering a tick grows the bar (animated) and opens a
+ * HoverCard with the message text, so a tick can be identified before jumping.
+ */
+function MessageJumpRail({ messages }: { messages: Message[] }) {
+  const { scrollToMessage } = useMessageScroller()
+  const { currentAnchorId } = useMessageScrollerVisibility()
+  const users = messages.filter((m) => m.role === "user")
+  if (users.length < 2) return null
+
+  return (
+    <div className="pointer-events-none absolute end-1 top-1/2 z-10 flex max-h-[70%] -translate-y-1/2 flex-col items-center justify-center gap-0.5">
+      {users.map((m) => {
+        const active = m.id === currentAnchorId
+        return (
+          <HoverCard key={m.id}>
+            <HoverCardTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={() => scrollToMessage(m.id, { behavior: "smooth" })}
+                  aria-label={`Jump to: ${m.content.slice(0, 40) || "message"}`}
+                  aria-current={active ? "true" : undefined}
+                  className="group/jump pointer-events-auto flex h-9 w-5 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-6 md:w-4"
+                >
+                  <span
+                    className={cn(
+                      "block w-1 rounded-full transition-all duration-200 ease-out",
+                      active
+                        ? "h-4 bg-foreground"
+                        : "h-1.5 bg-muted-foreground/30 group-hover/jump:h-4 group-hover/jump:bg-foreground/70",
+                    )}
+                  />
+                </button>
+              }
+            />
+            <HoverCardContent side="left" align="center" className="w-72">
+              <div className="line-clamp-6 whitespace-pre-wrap text-xs leading-relaxed">
+                {m.content || "(attachment only)"}
+              </div>
+            </HoverCardContent>
+          </HoverCard>
+        )
+      })}
+    </div>
+  )
+}
 
 export default function QuickChat() {
   const { data: accounts, isLoading } = useAccounts()
@@ -630,6 +796,17 @@ export default function QuickChat() {
   const [modelNames, setModelNames] = useState<Record<string, string>>({})
   const [isStreaming, setIsStreaming] = useState(false)
   /**
+   * Whether the composer textarea holds focus.
+   *
+   * On a phone the on-screen keyboard claims half the viewport, and the control
+   * row under the textarea (Tools, Search, the model picker) wraps across two
+   * or three lines of exactly the space the keyboard just took. While the user
+   * is in the box those three collapse (`max-md:hidden`, applied below); what
+   * is left, the provider picker and Send, always fits one row. Tracked in JS
+   * because focus is not observable from CSS.
+   */
+  const [composerFocused, setComposerFocused] = useState(false)
+  /**
    * Whether to let the gateway offer MCP tools to the model.
    *
    * Persisted, so a reload does not silently drop tools mid-session — the user's
@@ -652,6 +829,16 @@ export default function QuickChat() {
    */
   const [useSearch, setUseSearch] = usePersistedFlag("waypoint.quickchat.search", false)
   /**
+   * Let the model run short Python scripts in the gateway's sandbox container.
+   *
+   * Persisted like the other tool toggles, and safe for the same reason: it
+   * only decides whether the REQUEST advertises the `python` tool. The script
+   * runs in a dedicated container (stdlib only, no network, rlimits), so a
+   * stale `true` cannot reach anything the operator has not deployed - an
+   * instance without the sandbox reports that through the tool result itself.
+   */
+  const [usePython, setUsePython] = usePersistedFlag("waypoint.quickchat.python", false)
+  /**
    * Files staged for the next message.
    *
    * Held in memory only — never persisted, and deliberately. An attachment is
@@ -665,6 +852,16 @@ export default function QuickChat() {
   const providerAnchor = useComboboxAnchor()
 
   const activeAccounts = (accounts ?? []).filter((a: any) => a.active)
+
+  /**
+   * True only while the textarea holds focus, i.e. while the on-screen
+   * keyboard is up. The moment the user taps away the three wide controls come
+   * back, even mid-message: staged text no longer keeps them hidden, because a
+   * collapse that survives the blur read as "the buttons vanished because I
+   * typed something". Drives `max-md:hidden` on those controls; desktop never
+   * hits it.
+   */
+  const composerCompact = composerFocused
 
   /**
    * Logo for the live-event row, taken from the provider being streamed to.
@@ -853,6 +1050,8 @@ export default function QuickChat() {
     usage: any
     elapsed: number
     firstTokenAt: number | null
+    /** Regenerate: the prompt is already saved, so only the answer is appended. */
+    assistantOnly?: boolean
   }) => {
     try {
       let id = conversationId
@@ -862,29 +1061,33 @@ export default function QuickChat() {
         setConversationId(id)
       }
 
-      const outgoing: OutgoingMessage[] = [
-        {
-          role: "user",
-          content: args.text,
-          ...(args.fileSummaries.length ? { attachments: args.fileSummaries } : {}),
-        },
-        {
-          role: "assistant",
-          // The segments ARE the reply; `content` is kept as the plain-text
-          // fallback so an export or a future non-segment renderer still works.
-          content: args.segments
-            .filter((s): s is Extract<Segment, { kind: "text" }> => s.kind === "text")
-            .map((s) => s.text)
-            .join("\n"),
-          segments: args.segments,
-          ...(provider ? { provider } : {}),
-          ...(model ? { model } : {}),
-          ...(args.usage?.total_tokens ? { tokens: args.usage.total_tokens } : {}),
-          latency: args.elapsed,
-          ...(args.usage?.completion_tokens ? { outputTokens: args.usage.completion_tokens } : {}),
-          ...(args.firstTokenAt ? { ttftMs: args.firstTokenAt - (Date.now() - args.elapsed) } : {}),
-        },
-      ]
+      const answer: OutgoingMessage = {
+        role: "assistant",
+        // The segments ARE the reply; `content` is kept as the plain-text
+        // fallback so an export or a future non-segment renderer still works.
+        content: args.segments
+          .filter((s): s is Extract<Segment, { kind: "text" }> => s.kind === "text")
+          .map((s) => s.text)
+          .join("\n"),
+        segments: args.segments,
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        ...(args.usage?.total_tokens ? { tokens: args.usage.total_tokens } : {}),
+        latency: args.elapsed,
+        ...(args.usage?.completion_tokens ? { outputTokens: args.usage.completion_tokens } : {}),
+        ...(args.firstTokenAt ? { ttftMs: args.firstTokenAt - (Date.now() - args.elapsed) } : {}),
+      }
+
+      const outgoing: OutgoingMessage[] = args.assistantOnly
+        ? [answer]
+        : [
+            {
+              role: "user",
+              content: args.text,
+              ...(args.fileSummaries.length ? { attachments: args.fileSummaries } : {}),
+            },
+            answer,
+          ]
 
       await appendMessages.mutateAsync({ id, messages: outgoing })
     } catch (err: any) {
@@ -892,42 +1095,27 @@ export default function QuickChat() {
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    /*
-     * Commands are handled BEFORE the send guard. Sent with no provider selected,
-     * `/help` must still work — refusing it because no model is chosen would make
-     * the one command you need when stuck the one you cannot run.
+  /**
+   * Run one turn: stream the answer for `text` over `history`.
+   *
+   * Extracted from the submit handler so Regenerate re-runs a turn instead of
+   * pretending to type it. The two paths differ only in where `history` and
+   * `text` come from; everything below this comment is the one streaming
+   * implementation both use.
+   */
+  const runTurn = async (args: {
+    text: string
+    files: PendingFile[]
+    fileSummaries: { name: string; size: number }[]
+    history: Message[]
+    /**
+     * Regenerate: the prompt is already in the saved conversation, so only the
+     * new answer is appended. Re-posting the user message would file the same
+     * question twice.
      */
-    if (runCommand(input)) {
-      setInput("")
-      return
-    }
-
-    // A message with only files and no text is legitimate ("what is this?"),
-    // so the text field is not required when something is attached.
-    if ((!input.trim() && pendingFiles.length === 0) || !provider || !model || isStreaming) return
-
-    const text = input.trim()
-    const files = pendingFiles
-    /*
-     * Only the NAME and size are kept for history.
-     *
-     * The extracted text was already folded into the request that is about to be
-     * answered, and storing document contents would mean retaining a copy of the
-     * user's file indefinitely for no functional gain — the transcript only needs
-     * to record that a file was attached.
-     */
-    const fileSummaries = files.map((f) => ({ name: f.name, size: f.size }))
-
-    const userMessage: Message = { id: newId(), role: "user", content: text, createdAt: Date.now() }
-    const history = [...messages, userMessage]
-    setMessages(history)
-    setInput("")
-    // Cleared immediately: the files are captured in `files` above, and leaving
-    // them staged would attach them again to the next message too.
-    setPendingFiles([])
+    assistantOnly?: boolean
+  }) => {
+    const { text, files, fileSummaries, history, assistantOnly } = args
     setIsStreaming(true)
 
     /*
@@ -996,6 +1184,9 @@ export default function QuickChat() {
           ...(useMcp ? { mcp: true } : {}),
           // Gateway extension: let the model search. Independent of `mcp`.
           ...(useSearch ? { web_search: true } : {}),
+          // Gateway extension: let the model run Python in the sandbox.
+          // Independent of both `mcp` and `web_search`.
+          ...(usePython ? { python: true } : {}),
           /*
            * Attachments ride on the request rather than a separate upload.
            * Extraction happens in memory and belongs to this one turn, so an
@@ -1214,7 +1405,7 @@ export default function QuickChat() {
        * Awaited so the sidebar's title and ordering update with the answer rather
        * than a turn behind it. Failure is surfaced but not fatal — see below.
        */
-      await persistTurn({ text, fileSummaries, segments, usage, elapsed, firstTokenAt })
+      await persistTurn({ text, fileSummaries, segments, usage, elapsed, firstTokenAt, assistantOnly })
     } catch (err: any) {
       const errMsg = err?.message ?? "Request failed"
       segments = appendText(segments, `Error: ${errMsg}`)
@@ -1223,6 +1414,82 @@ export default function QuickChat() {
     } finally {
       setIsStreaming(false)
     }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+
+    /*
+     * Commands are handled BEFORE the send guard. Sent with no provider selected,
+     * `/help` must still work — refusing it because no model is chosen would make
+     * the one command you need when stuck the one you cannot run.
+     */
+    if (runCommand(input)) {
+      setInput("")
+      return
+    }
+
+    // A message with only files and no text is legitimate ("what is this?"),
+    // so the text field is not required when something is attached.
+    if ((!input.trim() && pendingFiles.length === 0) || !provider || !model || isStreaming) return
+
+    const text = input.trim()
+    const files = pendingFiles
+    /*
+     * Only the NAME and size are kept for history.
+     *
+     * The extracted text was already folded into the request that is about to be
+     * answered, and storing document contents would mean retaining a copy of the
+     * user's file indefinitely for no functional gain — the transcript only needs
+     * to record that a file was attached.
+     */
+    const fileSummaries = files.map((f) => ({ name: f.name, size: f.size }))
+
+    const userMessage: Message = { id: newId(), role: "user", content: text, createdAt: Date.now() }
+    const history = [...messages, userMessage]
+    setMessages(history)
+    setInput("")
+    // Cleared immediately: the files are captured in `files` above, and leaving
+    // them staged would attach them again to the next message too.
+    setPendingFiles([])
+
+    await runTurn({ text, files, fileSummaries, history })
+  }
+
+  /**
+   * Re-run an assistant turn from its own prompt.
+   *
+   * The turn is replaced in the transcript: everything from the prompt onward is
+   * dropped before the new answer streams in, so the old answer does not sit
+   * above the new one. Attachments are not re-sent — the extracted text is not
+   * retained (see `persistTurn`), and re-uploading bytes the user already sent
+   * would be a surprise.
+   */
+  const handleRegenerate = async (assistantMsg: Message) => {
+    if (isStreaming) return
+    const idx = messages.findIndex((m) => m.id === assistantMsg.id)
+    if (idx < 0) return
+
+    // The prompt that produced this turn: nearest user message BEFORE it.
+    let userIdx = -1
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        userIdx = i
+        break
+      }
+    }
+    if (userIdx < 0) return
+
+    const prompt = messages[userIdx]
+    const history = messages.slice(0, userIdx + 1)
+    setMessages(history)
+    await runTurn({
+      text: prompt.content,
+      files: [],
+      fileSummaries: [],
+      history,
+      assistantOnly: true,
+    })
   }
 
   if (isLoading) {
@@ -1279,121 +1546,162 @@ export default function QuickChat() {
             <MessageScrollerViewport>
               <MessageScrollerContent className="gap-0">
                 {messages.map((msg) => {
-                      const urlName = msg.provider ? toUrlName(msg.provider) : ""
-                      const logo = urlName ? providerLogos[urlName] : null
-                      const label = msg.provider ? providerLabels[urlName] ?? msg.provider : ""
-                      return (
-                        <MessageScrollerItem
-                          key={msg.id}
-                          messageId={msg.id}
-                          scrollAnchor={msg.role === "user"}
-                          className="py-2"
-                        >
-                          <div className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-                            {msg.role === "assistant" && (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted overflow-hidden self-start">
-                                {logo ? (
-                                  <img src={logo} alt={label} className="h-5 w-5 object-contain dark:grayscale dark:brightness-0 dark:invert" />
-                                ) : (
-                                  <span className="text-xs font-bold">AI</span>
-                                )}
-                              </div>
+                  const urlName = msg.provider ? toUrlName(msg.provider) : ""
+                  const logo = urlName ? providerLogos[urlName] : null
+                  const label = msg.provider ? providerLabels[urlName] ?? msg.provider : ""
+                  const isUser = msg.role === "user"
+                  return (
+                    <MessageScrollerItem
+                      key={msg.id}
+                      messageId={msg.id}
+                      scrollAnchor={isUser}
+                      className="py-2"
+                    >
+                      {/*
+                        One Message per transcript row: avatar and content
+                        column, reversed for the user so the avatar sits on the
+                        right.
+                      */}
+                      <Message align={isUser ? "end" : "start"}>
+                        {/*
+                          Avatar at the START of the row, beside the header.
+
+                          The USER gets an Avatar (a container, because the
+                          fallback is a glyph). The MODEL gets the logo itself:
+                          wrapping it in an Avatar put a ring and a muted disc
+                          around a mark that already is the identity, so the
+                          logo renders bare at the same 32px slot.
+
+                          `MessageAvatar` defaults to `self-end` (and lifts
+                          itself by 2rem when a footer exists), which put the
+                          avatar next to the stats line and left the provider
+                          name floating on its own. `self-start` wins over the
+                          component's `self-end` through `cn`, and the footer
+                          lift is cancelled for the same reason.
+                        */}
+                        {isUser ? (
+                          <MessageAvatar className="self-start group-has-data-[slot=message-footer]/message:translate-y-0">
+                            <Avatar className="size-8">
+                              <AvatarFallback>
+                                <User className="size-4" />
+                              </AvatarFallback>
+                            </Avatar>
+                          </MessageAvatar>
+                        ) : logo ? (
+                          <img
+                            src={logo}
+                            alt={label}
+                            className="mt-0.5 size-8 shrink-0 self-start object-contain dark:grayscale dark:brightness-0 dark:invert"
+                          />
+                        ) : (
+                          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center self-start text-xs font-bold text-muted-foreground">
+                            AI
+                          </span>
+                        )}
+                        <MessageContent className="gap-1.5">
+                          {/*
+                            `px-0`: the header labels the content, so it starts
+                            where the content starts. The component's default
+                            `px-3` indented the provider name 12px right of the
+                            answer text, and pulled "You" 12px left of the
+                            bubble's right edge - the two "shifted" edges.
+                          */}
+                          <MessageHeader className="px-0">
+                            <span>{isUser ? "You" : label || "AI"}</span>
+                            {msg.provider && (
+                              <Badge variant="secondary">
+                                {modelNames[msg.model ?? ""] ?? msg.model}
+                              </Badge>
                             )}
-                            <div className="flex w-full flex-col gap-1">
-                              <div className={`flex items-center gap-1.5 text-xs font-medium text-muted-foreground ${msg.role === "user" ? "self-end" : ""}`}>
-                                <span>{msg.role === "user" ? "You" : (label || "AI")}</span>
-                                {msg.provider && <Badge variant="secondary">{modelNames[msg.model ?? ""] ?? msg.model}</Badge>}
-                              </div>
-                              {/*
-                                Only the USER message is wrapped in a Bubble.
+                          </MessageHeader>
+                          {isUser ? (
+                            <UserBubble msg={msg} />
+                          ) : (
+                            <AssistantTurn
+                              msg={msg}
+                              /*
+                               * `waiting` only for the turn still streaming: a
+                               * settled turn with no segments must stay empty
+                               * rather than shimmer forever.
+                               */
+                              waiting={isStreaming && msg.id === messages[messages.length - 1]?.id}
+                            />
+                          )}
+                          {/*
+                            Footer: the stats line ABOVE the action buttons, for
+                            the assistant turn only. The user's message has no
+                            measurements and nothing to copy that is not already
+                            in the box they typed it into.
 
-                                An assistant turn renders its segments directly
-                                into the message column, because thoughts and tool
-                                calls are process rather than reply — inside the
-                                bubble they read as part of the answer, and the
-                                bubble's `max-w-[80%]` squeezed the tool output.
-                                Each text segment brings its own Bubble; one
-                                answer split by a tool call becomes two bubbles,
-                                which is exactly what it is.
-                              */}
-                              {msg.role === "user" ? (
-                                <Bubble variant="default" align="end">
-                                  <UserBubble msg={msg} />
-                                </Bubble>
-                              ) : (
-                                <AssistantTurn
-                                  msg={msg}
-                                  /*
-                                   * "Newest" means the LAST MESSAGE, not the last
-                                   * assistant message — so sending a question
-                                   * immediately folds the reply you just read,
-                                   * which is the point.
-                                   */
-                                  expanded={msg.id === messages[messages.length - 1]?.id}
-                                  /*
-                                   * `waiting` only for the turn still streaming: a
-                                   * settled turn with no segments must stay empty
-                                   * rather than shimmer forever.
-                                   */
-                                  waiting={isStreaming && msg.id === messages[messages.length - 1]?.id}
-                                />
-                              )}
-                              {/*
-                                Stats line.
+                            Stacked, not inline: the stats are a caption for the
+                            turn while the buttons are controls, and a single
+                            row of five buttons plus a timestamp put the two on
+                            the same footing.
 
-                                Gated on having MEASUREMENTS, not on `provider`:
-                                now that provider is set from the first commit,
-                                keying it on provider showed a lone timestamp for
-                                the whole streaming phase, before any number
-                                existed.
+                            Stats are gated on having MEASUREMENTS, not on
+                            `provider`: now that provider is set from the first
+                            commit, keying it on provider showed a lone
+                            timestamp for the whole streaming phase, before any
+                            number existed.
 
-                                Kept short — it sits under every reply, so a long
-                                sentence repeated down the page is noise. The full
-                                detail (exact date, total latency, time to first
-                                token) is in the `title`, and permanently in the
-                                Request Log's drawer.
-                              */}
+                            Kept short — it sits under every reply, so a long
+                            sentence repeated down the page is noise. The full
+                            detail (exact date, total latency, time to first
+                            token) is in the `title`, and permanently in the
+                            Request Log's drawer.
+                          */}
+                          {!isUser && (
+                            <MessageFooter
+                              className="flex-col items-start gap-1 px-0"
+                              title={[
+                                new Date(msg.createdAt).toLocaleString(),
+                                msg.tokens ? `${msg.tokens} total tokens` : null,
+                                msg.latency ? `${msg.latency}ms total` : null,
+                                msg.ttftMs ? `${msg.ttftMs}ms to first token` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            >
                               {(msg.tokens || msg.latency) && (
-                                <div
-                                  className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground"
-                                  title={[
-                                    new Date(msg.createdAt).toLocaleString(),
-                                    msg.tokens ? `${msg.tokens} total tokens` : null,
-                                    msg.latency ? `${msg.latency}ms total` : null,
-                                    msg.ttftMs ? `${msg.ttftMs}ms to first token` : null,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                >
-                                  <span>
-                                    {new Date(msg.createdAt).toLocaleTimeString("en-US", {
-                                      hour: "numeric",
-                                      minute: "2-digit",
-                                    })}
-                                    {msg.tokens ? ` · ${msg.tokens} tok` : ""}
-                                    {msg.latency ? ` · ${(msg.latency / 1000).toFixed(1)}s` : ""}
-                                    {/*
-                                      Only rendered when it is a real measurement.
-                                      A provider that reports no usage would otherwise
-                                      show "0 tok/s", which reads as a fact rather than
-                                      a gap.
-                                    */}
-                                    {msg.tps ? ` · ${msg.tps.toFixed(1)} tok/s` : ""}
-                                  </span>
-                                </div>
+                                <span>
+                                  {new Date(msg.createdAt).toLocaleTimeString("en-US", {
+                                    hour: "numeric",
+                                    minute: "2-digit",
+                                  })}
+                                  {msg.tokens ? ` · ${msg.tokens} tok` : ""}
+                                  {msg.latency ? ` · ${(msg.latency / 1000).toFixed(1)}s` : ""}
+                                  {/*
+                                    Only rendered when it is a real measurement.
+                                    A provider that reports no usage would otherwise
+                                    show "0 tok/s", which reads as a fact rather than
+                                    a gap.
+                                  */}
+                                  {msg.tps ? ` · ${msg.tps.toFixed(1)} tok/s` : ""}
+                                </span>
                               )}
-                            </div>
-                            {msg.role === "user" && (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted self-start">
-                                <User className="h-4 w-4" />
-                              </div>
-                            )}
-                          </div>
-                        </MessageScrollerItem>
-                      )
-                    })}
+                              <MessageActions
+                                text={(msg.segments ?? [])
+                                  .filter((seg): seg is Extract<Segment, { kind: "text" }> => seg.kind === "text")
+                                  .map((seg) => seg.text)
+                                  .join("\n\n")}
+                                disabled={isStreaming}
+                                onRegenerate={() => void handleRegenerate(msg)}
+                              />
+                            </MessageFooter>
+                          )}
+                        </MessageContent>
+                      </Message>
+                    </MessageScrollerItem>
+                  )
+                })}
                   </MessageScrollerContent>
                 </MessageScrollerViewport>
+                {/*
+                  Inside the provider: the rail reads the scroller's context.
+                  After the viewport so it paints above the transcript, before
+                  the scroll-to-bottom button so the two never overlap.
+                */}
+                <MessageJumpRail messages={messages} />
                 <MessageScrollerButton className="rounded-full" />
               </MessageScroller>
             </MessageScrollerProvider>
@@ -1450,6 +1758,8 @@ export default function QuickChat() {
                 id="chat-input"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onFocus={() => setComposerFocused(true)}
+                onBlur={() => setComposerFocused(false)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault()
@@ -1483,6 +1793,12 @@ export default function QuickChat() {
                 pickers carry `flex-1` with a `min-w-28` floor so they truncate
                 rather than push, and the secondary labels (counter, "Tools",
                 "Search", "Send") drop out below `@lg/@2xl` of composer width.
+
+                On a phone there is one further step: while the user is composing
+                (in the box, or text already staged) Tools, Search and the model
+                picker hide outright (`composerCompact` + `max-md:hidden`), so the
+                row keeps a single line under the on-screen keyboard instead of
+                wrapping into the space it just claimed.
               */}
               <InputGroupAddon align="block-end" className="flex-wrap justify-end gap-1.5">
                 {/* The count is the least useful thing in the row, so it is the
@@ -1500,7 +1816,7 @@ export default function QuickChat() {
                   type="button"
                   variant={useMcp ? "secondary" : "ghost"}
                   size="sm"
-                  className="h-7 gap-1.5 px-2 text-xs"
+                  className={cn("h-7 gap-1.5 px-2 text-xs", composerCompact && "max-md:hidden")}
                   onClick={() => setUseMcp((v) => !v)}
                   aria-pressed={useMcp}
                   aria-label="Tools"
@@ -1528,7 +1844,7 @@ export default function QuickChat() {
                   type="button"
                   variant={useSearch ? "secondary" : "ghost"}
                   size="sm"
-                  className="h-7 gap-1.5 px-2 text-xs"
+                  className={cn("h-7 gap-1.5 px-2 text-xs", composerCompact && "max-md:hidden")}
                   onClick={() => setUseSearch((v) => !v)}
                   aria-pressed={useSearch}
                   aria-label="Search"
@@ -1540,6 +1856,32 @@ export default function QuickChat() {
                 >
                   <Globe className="size-3.5" />
                   <span className="hidden @2xl/composer:inline">Search</span>
+                </Button>
+                {/*
+                  Python, beside Search.
+
+                  A third gateway capability with its own mechanism: the sandbox
+                  container. Like Search it is request-level opt-in, and like
+                  Search a stale `true` cannot execute anything the instance has
+                  not deployed - if the sandbox container is missing the tool
+                  reports that back to the model instead of failing the turn.
+                */}
+                <Button
+                  type="button"
+                  variant={usePython ? "secondary" : "ghost"}
+                  size="sm"
+                  className={cn("h-7 gap-1.5 px-2 text-xs", composerCompact && "max-md:hidden")}
+                  onClick={() => setUsePython((v) => !v)}
+                  aria-pressed={usePython}
+                  aria-label="Python"
+                  title={
+                    usePython
+                      ? "Python sandbox enabled. The model may run short stdlib-only scripts"
+                      : "Let the model run Python in the sandbox"
+                  }
+                >
+                  <SquareTerminal className="size-3.5" />
+                  <span className="hidden @2xl/composer:inline">Python</span>
                 </Button>
                 {/*
                   The provider wrapper is the flex item, not the combobox.
@@ -1594,35 +1936,43 @@ export default function QuickChat() {
                     </ComboboxContent>
                   </Combobox>
                 </div>
-                <Combobox
-                  items={models}
-                  value={model}
-                  onValueChange={(v) => setModel(v ?? "")}
-                  disabled={!provider || models.length === 0}
-                  autoHighlight
-                  // The input and the typeahead both use this, but item filtering
-                  // matches on the rendered text, so typing the name narrows the
-                  // list while the selected value stays the id sent to the API.
-                  itemToStringLabel={modelLabel}
-                >
-                  {/*
-                    Same floor/cap as the provider picker. `flex-1` gives it a
-                    zero basis, so its `min-w-28` (not `w-44`) is what decides how
-                    the row breaks; `max-w-44` keeps it at its old width when there
-                    is room.
-                  */}
-                  <ComboboxInput placeholder={models.length === 0 ? "No models" : "Model"} className="min-w-28 max-w-44 flex-1" />
-                  <ComboboxContent className="w-72">
-                    <ComboboxEmpty>No models found.</ComboboxEmpty>
-                    <ComboboxList>
-                      {(item: any) => (
-                        <ComboboxItem key={item} value={item}>
-                          <span className="truncate">{modelLabel(item)}</span>
-                        </ComboboxItem>
-                      )}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
+                {/*
+                  The wrapper is the flex item (same shape as the provider
+                  picker above) and carries the floor/cap: `flex-1` gives it a
+                  zero basis, so its `min-w-28` (not `w-44`) is what decides how
+                  the row breaks; `max-w-44` keeps it at its old width when
+                  there is room.
+
+                  While the user is composing on a phone the whole picker
+                  collapses (`max-md:hidden`) instead of wrapping under the
+                  keyboard; it comes back as soon as the box is empty and
+                  unfocused, so the model is still changeable from a phone.
+                */}
+                <div className={cn("min-w-28 max-w-44 flex-1", composerCompact && "max-md:hidden")}>
+                  <Combobox
+                    items={models}
+                    value={model}
+                    onValueChange={(v) => setModel(v ?? "")}
+                    disabled={!provider || models.length === 0}
+                    autoHighlight
+                    // The input and the typeahead both use this, but item filtering
+                    // matches on the rendered text, so typing the name narrows the
+                    // list while the selected value stays the id sent to the API.
+                    itemToStringLabel={modelLabel}
+                  >
+                    <ComboboxInput placeholder={models.length === 0 ? "No models" : "Model"} className="w-full" />
+                    <ComboboxContent className="w-72">
+                      <ComboboxEmpty>No models found.</ComboboxEmpty>
+                      <ComboboxList>
+                        {(item: any) => (
+                          <ComboboxItem key={item} value={item}>
+                            <span className="truncate">{modelLabel(item)}</span>
+                          </ComboboxItem>
+                        )}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
+                </div>
                 {/*
                   Actions, kept together as one group.
 
@@ -1867,3 +2217,4 @@ export default function QuickChat() {
     </div>
   )
 }
+

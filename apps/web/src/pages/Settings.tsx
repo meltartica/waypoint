@@ -110,8 +110,9 @@ export default function Settings() {
   /*
    * Legal is the only tab an operator without `settings.manage` never sees. The others are
    * read-only for that role (the fields are disabled), but a legal editor has no read-only
-   * mode worth showing: its whole content is three textareas, and a textarea that refuses to
-   * accept a keystroke reads as a broken page rather than as a permission.
+   * mode worth showing: its whole content is a list of documents and their text, and a
+   * textarea that refuses to accept a keystroke reads as a broken page rather than as a
+   * permission.
    */
   const canManage = hasPermission(me?.permissions ?? [], "settings.manage")
 

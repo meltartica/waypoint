@@ -95,8 +95,9 @@ function git(args: string[]): string | null {
     return execFileSync("git", args, {
       cwd: repoRoot,
       encoding: "utf8",
-      // git is not present in every build context (a Docker build copies the
-      // working tree, not the repository), so this must never throw.
+      // Never throw: a source tarball has no repository, and the callers have
+      // fallbacks. The Docker build DOES have both `.git` and a git binary (see
+      // apps/web/Dockerfile), because the About dialog reports the real commit.
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   } catch {

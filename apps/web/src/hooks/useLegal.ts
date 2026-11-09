@@ -9,6 +9,10 @@ import api from "@/lib/api"
  * shared by the dialog and the footer, cached for the session because the text changes when
  * someone saves it and at no other time.
  *
+ * The list is an ARRAY, not a pair of named documents. That is what lets an operator add a
+ * third policy, and it is why every card on the settings page is addressed by its key rather
+ * than by a field name.
+ *
  * `retry: false` is deliberate. This request is made while the login page is rendering, and
  * it already has a captcha config and an SSO config in flight; retrying a failure four times
  * would keep the legal line flickering in and out while the real problem (the API is down)
@@ -21,13 +25,17 @@ export interface LegalSection {
 }
 
 export interface LegalDocumentContent {
+  id: string
   title: string
   sections: LegalSection[]
+  /** An external page this document points at, or null. */
+  link: string | null
+  /** A mark shown above the title, or null. */
+  logo: string | null
 }
 
 export interface LegalContent {
-  terms: LegalDocumentContent
-  privacy: LegalDocumentContent
+  documents: LegalDocumentContent[]
   footer: { text: string }
 }
 
@@ -43,25 +51,34 @@ export function useLegalContent() {
 /* ------------------------------------------------------------------ admin */
 
 export interface LegalAdminDocument {
+  id: string
   title: string
   body: string
-  /** `default` means no row is stored and the shipped template is being shown. */
-  source: "default" | "stored"
+  link: string
+  logo: string
+  /** True for the documents this build ships with, which are the ones that can be reset. */
+  templated: boolean
+  /** True when the stored text differs from the shipped text, or the document is the operator's own. */
+  customized: boolean
 }
 
 export interface LegalAdminView {
-  terms: LegalAdminDocument
-  privacy: LegalAdminDocument
+  documents: LegalAdminDocument[]
   footer: { text: string; source: "default" | "stored" }
   template: {
-    terms: { title: string; body: string }
-    privacy: { title: string; body: string }
+    documents: { id: string; title: string; body: string }[]
     footer: { text: string }
   }
-  limits: { title: number; body: number; footer: number }
+  limits: { documents: number; id: number; title: number; body: number; footer: number; url: number }
 }
 
-export type LegalName = "terms" | "privacy" | "footer"
+/** The fields a document card edits. */
+export interface LegalDocumentFields {
+  title: string
+  body: string
+  link: string
+  logo: string
+}
 
 export function useLegalAdmin() {
   return useQuery({
@@ -76,22 +93,69 @@ function useLegalInvalidation() {
   return () => qc.invalidateQueries({ queryKey: ["legal"] })
 }
 
-export function useSaveLegal() {
+/**
+ * Create or update one document.
+ *
+ * Creating one also appends its marker to the footer on the server, because a document the
+ * sentence never names cannot be opened from the login page. The response is the whole view
+ * rather than the document, since the footer it returns has changed too.
+ */
+export function useSaveLegalDocument() {
   const invalidate = useLegalInvalidation()
   return useMutation({
-    mutationFn: async ({ name, fields }: { name: LegalName; fields: Record<string, string> }) => {
-      const response = await api.put<{ data: LegalAdminView }>(`/settings/legal/${name}`, fields)
+    mutationFn: async ({ id, fields }: { id: string; fields: LegalDocumentFields }) => {
+      const response = await api.put<{ data: LegalAdminView }>(
+        `/settings/legal/documents/${encodeURIComponent(id)}`,
+        fields,
+      )
       return response.data.data
     },
     onSuccess: () => invalidate(),
   })
 }
 
-export function useResetLegal() {
+export function useDeleteLegalDocument() {
   const invalidate = useLegalInvalidation()
   return useMutation({
-    mutationFn: async (name: LegalName) => {
-      const response = await api.delete<{ data: LegalAdminView }>(`/settings/legal/${name}`)
+    mutationFn: async (id: string) => {
+      const response = await api.delete<{ data: LegalAdminView }>(
+        `/settings/legal/documents/${encodeURIComponent(id)}`,
+      )
+      return response.data.data
+    },
+    onSuccess: () => invalidate(),
+  })
+}
+
+export function useResetLegalDocument() {
+  const invalidate = useLegalInvalidation()
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const response = await api.post<{ data: LegalAdminView }>(
+        `/settings/legal/documents/${encodeURIComponent(id)}/reset`,
+      )
+      return response.data.data
+    },
+    onSuccess: () => invalidate(),
+  })
+}
+
+export function useSaveLegalFooter() {
+  const invalidate = useLegalInvalidation()
+  return useMutation({
+    mutationFn: async (text: string) => {
+      const response = await api.put<{ data: LegalAdminView }>("/settings/legal/footer", { text })
+      return response.data.data
+    },
+    onSuccess: () => invalidate(),
+  })
+}
+
+export function useReorderLegal() {
+  const invalidate = useLegalInvalidation()
+  return useMutation({
+    mutationFn: async (ids: string[]) => {
+      const response = await api.put<{ data: LegalAdminView }>("/settings/legal/order", { ids })
       return response.data.data
     },
     onSuccess: () => invalidate(),

@@ -8,6 +8,11 @@
  *
  * WHAT IS STORED
  *
+ * A LIST of documents, not two named ones. The list used to be the pair `terms` and `privacy`
+ * with a fixed column each, which meant a third policy - cookies, an SLA, an imprint - had
+ * nowhere to go and no way to be linked from the login page. Each document is now an entry
+ * with its own key, and the footer names them by that key.
+ *
  * A small, plain-text format rather than rendered HTML or a JSON tree:
  *
  *     ## What this service is
@@ -22,21 +27,32 @@
  * dashboard, and it can be validated here. A JSON tree of headings and paragraphs would be
  * either un-editable by hand or un-validatable.
  *
+ * A document can also carry a LOGO and a LINK, because the three things an operator actually
+ * has are: a paragraph of text they wrote, a mark a brand or logo service gave them, and a
+ * page that already exists elsewhere. Any subset of those is a valid document, and the login
+ * page renders whichever ones are present.
+ *
  * The bodies below were constants in `apps/web/src/components/legal-dialog.tsx`. They are the
  * TEMPLATE: `GET /settings/legal` returns them next to the stored documents so the settings
  * page can offer "insert template" and "reset to template" without a copy in the web bundle.
  */
 
-export type LegalDocumentName = "terms" | "privacy";
+export type LegalDocumentId = string;
 
 export interface LegalSection {
   heading: string;
   paragraphs: string[];
 }
 
+/** One document, as the login page renders it. */
 export interface LegalDocumentContent {
+  id: string;
   title: string;
   sections: LegalSection[];
+  /** An absolute URL (or a site-relative path) the document points at, or null. */
+  link: string | null;
+  /** An image URL for the mark shown above the title, or null. */
+  logo: string | null;
 }
 
 export interface LegalFooter {
@@ -45,27 +61,53 @@ export interface LegalFooter {
 
 /** Everything the login page needs, in one response. */
 export interface LegalContent {
-  terms: LegalDocumentContent;
-  privacy: LegalDocumentContent;
+  documents: LegalDocumentContent[];
   footer: LegalFooter;
 }
 
+/** One document, as the settings page edits it. */
+export interface LegalDocumentInput {
+  id: string;
+  title: string;
+  body: string;
+  link: string;
+  logo: string;
+}
+
 /**
- * The markers the footer uses to place its two links.
+ * The markers the footer uses to place its links.
  *
  * A footer that names the documents inline ("our {terms} and {privacy}") stays a sentence the
- * operator can rewrite, reorder or translate, while the two documents remain clickable. The
+ * operator can rewrite, reorder or translate, while the documents remain clickable. The
  * alternative - a plain string with the links appended afterwards - would put the links
  * wherever we decided, which is the part an operator would most want to move.
+ *
+ * The marker is the document's own key, so adding a document needs no new token syntax and
+ * the footer can name a document that did not exist when the footer was written.
  */
-export const FOOTER_TERMS_TOKEN = "{terms}";
-export const FOOTER_PRIVACY_TOKEN = "{privacy}";
+export function footerToken(id: string): string {
+  return `{${id}}`;
+}
+
+/** Kept as named constants because the shipped footer and the tests both spell them. */
+export const FOOTER_TERMS_TOKEN = footerToken("terms");
+export const FOOTER_PRIVACY_TOKEN = footerToken("privacy");
 
 export const LIMITS = {
+  /**
+   * A bound on the response the login page downloads, not a policy about how many documents
+   * an operator may have. Twenty is far past the handful a real instance carries, and it is
+   * reported to the settings page so the count can be shown rather than hit by surprise.
+   */
+  documents: 20,
+  /** The key is a footer marker and a URL segment in the admin API, so keep it short. */
+  id: 32,
   title: 120,
   /** Long enough for a real policy, short enough that the login page stays fast. */
   body: 20_000,
   footer: 500,
+  /** Applies to both the link and the logo. */
+  url: 500,
 } as const;
 
 export const DEFAULT_TERMS_BODY = `## What this service is
@@ -128,7 +170,7 @@ Sessions expire and can be revoked; a revoked session row is kept so the revocat
 
 You can change your password, enable or disable a second factor, revoke sessions and delete conversations from your account page. Deleting your account is an operator action on this deployment, not a self-service one.`;
 
-export const DEFAULT_TITLES: Record<LegalDocumentName, string> = {
+export const DEFAULT_TITLES: Record<string, string> = {
   terms: "Terms of Service",
   privacy: "Privacy Policy",
 };
@@ -141,12 +183,25 @@ export const DEFAULT_TITLES: Record<LegalDocumentName, string> = {
  */
 export const DEFAULT_FOOTER_TEXT = `By clicking continue, you agree to our ${FOOTER_TERMS_TOKEN} and ${FOOTER_PRIVACY_TOKEN}.`;
 
-/** The template, as the settings page shows it. */
+/**
+ * The documents this build ships with.
+ *
+ * They are the two an operator almost always wants, and they are the only ones with a
+ * template to reset to. A document the operator adds is theirs alone: there is nothing to
+ * reset it to, so the settings page offers Delete instead of Reset.
+ */
 export const LEGAL_TEMPLATE = {
-  terms: { title: DEFAULT_TITLES.terms, body: DEFAULT_TERMS_BODY },
-  privacy: { title: DEFAULT_TITLES.privacy, body: DEFAULT_PRIVACY_BODY },
+  documents: [
+    { id: "terms", title: DEFAULT_TITLES.terms!, body: DEFAULT_TERMS_BODY },
+    { id: "privacy", title: DEFAULT_TITLES.privacy!, body: DEFAULT_PRIVACY_BODY },
+  ],
   footer: { text: DEFAULT_FOOTER_TEXT },
 } as const;
+
+/** The shipped text for a document key, or null when the key is the operator's own. */
+export function templateDocument(id: string): { id: string; title: string; body: string } | null {
+  return LEGAL_TEMPLATE.documents.find((document) => document.id === id) ?? null;
+}
 
 /**
  * Turn the stored body into sections.
@@ -186,28 +241,156 @@ export function parseSections(body: string): LegalSection[] {
   return sections;
 }
 
+/* --------------------------------------------------------------- footer text */
+
+/** The marker syntax, shared by the parser, the validators and the two text helpers. */
+const TOKEN_SOURCE = "\\{([a-z0-9][a-z0-9-]*)\\}";
+
+/** Every document key the footer mentions, in the order it mentions them, deduped. */
+export function footerTokens(text: string): string[] {
+  const ids: string[] = [];
+  for (const match of text.matchAll(new RegExp(TOKEN_SOURCE, "gi"))) {
+    const id = match[1]!.toLowerCase();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Append a marker to the footer sentence.
+ *
+ * Used when a document is created: the footer must name every document, so a new one that
+ * nobody links to would be unreachable from the login page. The marker goes before a closing
+ * full stop when there is one, because "agree to our Terms, Privacy, Cookies." is a sentence
+ * and "agree to our Terms and Privacy. {cookies}" is not.
+ */
+export function appendFooterToken(text: string, id: string): string {
+  if (footerTokens(text).includes(id)) return text;
+  const token = footerToken(id);
+  const trimmed = text.trimEnd();
+  if (!trimmed) return token;
+  const punctuation = /[.!?]$/.exec(trimmed);
+  if (punctuation) {
+    return `${trimmed.slice(0, -1).trimEnd()}, ${token}${punctuation[0]}`;
+  }
+  return `${trimmed} ${token}`;
+}
+
+/**
+ * Remove a marker from the footer sentence, and tidy what it leaves behind.
+ *
+ * Deleting a document must not leave a marker naming a document that no longer exists: the
+ * footer would render a link to nothing.
+ *
+ * A plain replace is not enough, because the markers sit inside a sentence and a list. The
+ * default footer is "our {terms} and {privacy}.", so removing the terms marker with a bare
+ * replace leaves "our and {privacy}." - a sentence with a conjunction pointing at nothing.
+ * The rules below remove the marker TOGETHER with the list punctuation that joined it, and
+ * the first one that applies wins:
+ *
+ *     ", {x} and "  ->  " and "     a middle item of a three-item list
+ *     "{x} and "    ->  ""          the first item of a list
+ *     " and {x}"    ->  ""          the last item of a list
+ *     ", {x}"       ->  ""          a comma-separated item
+ *     "{x}"         ->  ""          a marker on its own
+ *
+ * The id is already constrained to `[a-z0-9-]` by `validateDocumentId`, so it needs no
+ * escaping before it goes into a pattern.
+ */
+export function removeFooterToken(text: string, id: string): string {
+  const token = `\\{${id}\\}`;
+  const rules: [RegExp, string][] = [
+    [new RegExp(`,\\s*${token}\\s+(and|or)\\s+`, "gi"), " $1 "],
+    [new RegExp(`${token}\\s+(and|or)\\s+`, "gi"), ""],
+    [new RegExp(`\\s+(and|or)\\s+${token}`, "gi"), ""],
+    [new RegExp(`,\\s*${token}`, "gi"), ""],
+    [new RegExp(`\\s*${token}`, "gi"), ""],
+  ];
+
+  let next = text;
+  for (const [pattern, replacement] of rules) {
+    const candidate = text.replace(pattern, replacement);
+    if (candidate !== text) {
+      next = candidate;
+      break;
+    }
+  }
+
+  return next
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/([,;:])\s*(?=[.!?]|$)/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/* -------------------------------------------------------------- validation */
+
+export type Validated<T> = { ok: true; value: T } | { ok: false; errors: Record<string, string> };
+
 export interface ValidDocument {
+  id: string;
   title: string;
-  /** The operator's own text, normalised (CRLF collapsed, trimmed). */
+  /** The operator's own text, normalised (CRLF collapsed, trimmed). Empty for a link-only document. */
   body: string;
   /** Derived from `body`; returned so a caller does not have to parse twice. */
   sections: LegalSection[];
+  link: string;
+  logo: string;
 }
 
-export type LegalValidation =
-  | { ok: true; value: ValidDocument | LegalFooter }
-  | { ok: false; errors: Record<string, string> };
+/**
+ * A key an operator may use for a document.
+ *
+ * Restricted to lowercase letters, digits and hyphens because the key appears inside a footer
+ * marker and in the admin URL, and because a key with a space or a brace in it would make the
+ * marker syntax ambiguous.
+ */
+export function validateDocumentId(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const id = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (!id) return { ok: false, error: "Give the document a key; it becomes the marker used in the footer." };
+  if (id.length > LIMITS.id) return { ok: false, error: `Keep the key under ${LIMITS.id} characters.` };
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
+    return { ok: false, error: "Use lowercase letters, digits and hyphens, starting with a letter or a digit." };
+  }
+  return { ok: true, value: id };
+}
+
+/**
+ * A URL an operator may put in a document.
+ *
+ * Only `http(s)` and a site-relative path are accepted. The value ends up in an `href` and an
+ * `img src` on an unauthenticated page, so `javascript:` and `data:` are exactly the schemes
+ * that must not pass, and an allow-list is the only way to be sure a future scheme does not.
+ */
+export function validateUrl(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) return { ok: true, value: "" };
+  if (value.length > LIMITS.url) return { ok: false, error: `Keep the URL under ${LIMITS.url} characters.` };
+  if (/\s/.test(value)) return { ok: false, error: "A URL cannot contain spaces." };
+  if (/^https?:\/\/[^\s/]+/i.test(value)) return { ok: true, value };
+  if (/^\/[^\s]*$/.test(value)) return { ok: true, value };
+  return {
+    ok: false,
+    error: "Use an https:// URL (or a path starting with /). Other schemes are not allowed here.",
+  };
+}
 
 /**
  * Validate one document, and return the parsed form so the caller stores what it validated.
  *
  * Every rejection names the fix rather than the rule: an operator who pastes a policy
  * without a heading needs to be told to add one, not that "body" is invalid.
+ *
+ * The body is now OPTIONAL. A document that is only a link (a page the operator already
+ * publishes elsewhere) and a document that is only a logo are both legitimate, so the rule is
+ * that a document must have something to show: text, a link, or a logo.
  */
-export function validateDocument(
-  name: LegalDocumentName,
-  input: { title?: unknown; body?: unknown },
-): LegalValidation {
+export function validateDocument(input: {
+  title?: unknown;
+  body?: unknown;
+  link?: unknown;
+  logo?: unknown;
+}): Validated<Omit<ValidDocument, "id">> {
   const errors: Record<string, string> = {};
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const body = typeof input.body === "string" ? input.body.replace(/\r\n/g, "\n").trim() : "";
@@ -215,8 +398,19 @@ export function validateDocument(
   if (!title) errors.title = "Give the document a title; it is the link text and the dialog heading.";
   else if (title.length > LIMITS.title) errors.title = `Keep the title under ${LIMITS.title} characters.`;
 
-  if (!body) errors.body = "The document cannot be empty. Insert the template to start from the shipped text.";
-  else if (body.length > LIMITS.body) {
+  const link = validateUrl(input.link);
+  if (!link.ok) errors.link = link.error;
+
+  const logo = validateUrl(input.logo);
+  if (!logo.ok) errors.logo = logo.error;
+
+  if (!body) {
+    if (!link.ok || !link.value) {
+      if (!logo.ok || !logo.value) {
+        errors.body = "Add the text, a link, or a logo. A document with none of the three has nothing to show.";
+      }
+    }
+  } else if (body.length > LIMITS.body) {
     errors.body = `Keep the text under ${LIMITS.body.toLocaleString("en-US")} characters; it is sent with the login page.`;
   } else {
     const firstLine = body.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
@@ -236,37 +430,56 @@ export function validateDocument(
   }
 
   if (Object.keys(errors).length > 0) return { ok: false, errors };
-  return { ok: true, value: { title, body, sections: parseSections(body) } };
+  return {
+    ok: true,
+    value: {
+      title,
+      body,
+      sections: parseSections(body),
+      link: link.ok ? link.value : "",
+      logo: logo.ok ? logo.value : "",
+    },
+  };
 }
 
-export function validateFooter(input: { text?: unknown }): LegalValidation {
+/**
+ * Validate the footer sentence against the documents that exist.
+ *
+ * Two rules, and both are about reachability rather than style. A marker naming a document
+ * that does not exist would render as a link to nothing, and a document the sentence never
+ * mentions has no way to be opened from the login page at all, so the operator would have
+ * written a policy nobody can read.
+ */
+export function validateFooter(input: { text?: unknown }, ids: string[]): Validated<LegalFooter> {
   const text = typeof input.text === "string" ? input.text.replace(/\r\n/g, "\n").trim() : "";
 
   if (!text) {
     return {
       ok: false,
-      errors: {
-        text: `Write the sentence shown under the form, including ${FOOTER_TERMS_TOKEN} and ${FOOTER_PRIVACY_TOKEN}.`,
-      },
+      errors: { text: "Write the sentence shown under the form, with a marker for each document." },
     };
   }
   if (text.length > LIMITS.footer) {
     return { ok: false, errors: { text: `Keep the footer under ${LIMITS.footer} characters.` } };
   }
 
-  /*
-   * Both markers are required, and the reason is reachability rather than style: a footer
-   * that names only one document leaves the other with no way to be opened anywhere in the
-   * dashboard, so the operator would have written a policy nobody can read.
-   */
-  const missing: string[] = [];
-  if (!text.includes(FOOTER_TERMS_TOKEN)) missing.push(FOOTER_TERMS_TOKEN);
-  if (!text.includes(FOOTER_PRIVACY_TOKEN)) missing.push(FOOTER_PRIVACY_TOKEN);
+  const mentioned = footerTokens(text);
+  const unknown = mentioned.filter((id) => !ids.includes(id));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      errors: {
+        text: `There is no document called ${unknown.map((id) => `"${id}"`).join(" or ")}. Remove ${unknown.length > 1 ? "those markers" : "that marker"} or add the document first.`,
+      },
+    };
+  }
+
+  const missing = ids.filter((id) => !mentioned.includes(id));
   if (missing.length > 0) {
     return {
       ok: false,
       errors: {
-        text: `Include ${missing.join(" and ")} where the link${missing.length > 1 ? "s go" : " goes"}; without ${missing.length > 1 ? "them" : "it"} that document cannot be opened from this page.`,
+        text: `Include ${missing.map(footerToken).join(" and ")} where ${missing.length > 1 ? "those links go" : "that link goes"}; without ${missing.length > 1 ? "them" : "it"} ${missing.length > 1 ? "those documents cannot" : "that document cannot"} be opened from this page.`,
       },
     };
   }

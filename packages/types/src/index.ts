@@ -148,6 +148,16 @@ export interface ChatRequest {
    */
   webSearch?: boolean;
   /**
+   * Advertise the gateway's `python` tool to the model.
+   *
+   * Runs the model's script in a dedicated sandbox container (stdlib only, no
+   * network, rlimits, hard kill at the deadline). Independent of `mcp` exactly
+   * like `webSearch`: the containment is the sandbox container itself, so no
+   * MCP permission gates it, and a request that never sends this field never
+   * gets the tool.
+   */
+  python?: boolean;
+  /**
    * The user this request came from. Not part of any wire protocol — it travels
    * with the request so adapters can key per-caller state (OpenCode's prompt-cache
    * session) now that provider accounts are shared instance-wide rather than

@@ -25,6 +25,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
@@ -35,6 +36,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   # ─── Opt-in: connection pooling ────────────────────────────────────────────
   #
@@ -312,6 +314,10 @@ services:
       # Web search backend for the QuickChat toggle. Points at the compose-network
       # address, not localhost, because the api runs in its own container.
       SEARXNG_URL: ${SEARXNG_URL:-http://searxng:8080}
+      # Python sandbox for the QuickChat toggle. Also a compose-network address:
+      # the sandbox is only attached to the internal network this api shares
+      # with it, so the name resolves here and nowhere else.
+      PYTHON_SANDBOX_URL: ${PYTHON_SANDBOX_URL:-http://sandbox-python:3988}
       # Human check on the login form (Cap). BOTH keys are needed to switch it on;
       # with either missing the login route behaves exactly as it did before, so a
       # half-configured captcha is not a locked door.
@@ -384,6 +390,17 @@ services:
       timeout: 10s
       retries: 5
       start_period: 20s
+    # The gateway itself. Without this, a Docker daemon restart (host reboot, a Docker
+    # Desktop update) left the API down until someone ran docker compose up -d again.
+    restart: unless-stopped
+    # default keeps every existing service-to-service name (postgres, redis,
+    # searxng, cap) resolving exactly as before; sandbox-internal adds the one
+    # private link to the sandbox pair. The sandbox is NOT on the default
+    # network, which is the whole point: a script running in it cannot reach
+    # this api's siblings, only this api.
+    networks:
+      - default
+      - sandbox-internal
 
   # ── One-shot: apply the schema, then exit ─────────────────────────────
   #
@@ -505,6 +522,67 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    # nginx answers even when the API behind it is down, so this proves the SPA shell is
+    # being served, not that the gateway works. That is the right question for a health
+    # check on this container: a broken API is the api service's failure to report, and
+    # making web unhealthy for it would take the login page down twice.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # ── Python sandbox: where model-authored code actually runs ──────────
+  #
+  # The api asks this container to execute a script and reports the output back
+  # to the model. Containment is layered, and the network rule is the first:
+  #
+  #  - `sandbox-internal` is an INTERNAL network. Internal networks have no
+  #    route to the outside world, and nothing else is attached to this one
+  #    except the api, so a script can reach its runner and nothing else: no
+  #    internet, no Postgres, no Redis, no provider accounts.
+  #  - read-only rootfs. The script's writes land on a 64MB tmpfs under /tmp
+  #    (noexec, nosuid), wiped when the container restarts and freshly
+  #    per-run inside the runner (each /run gets its own workdir).
+  #  - every capability dropped, no privilege escalation, 256MB RAM, half a
+  #    CPU, 96 processes. The runner tightens this further per execution with
+  #    rlimits (CPU, AS, file size) and SIGKILLs the script's whole process
+  #    group at the deadline.
+  #
+  # Deliberately NOT a dependency of `api` (see the searxng note): search and
+  # chat keep working when this container is down, and the python tool simply
+  # reports its absence to the model.
+  sandbox-python:
+    build:
+      context: ./docker/sandbox-python
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 256m
+    pids_limit: 96
+    cpus: 0.5
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    networks:
+      - sandbox-internal
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:3988/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+networks:
+  # The implicit default network stays implicit: declaring services on it
+  # explicitly is only needed for the sandbox pair below, and naming it here
+  # would freeze its name and driver for every future reader.
+  sandbox-internal:
+    internal: true
 
 volumes:
   postgres_data:

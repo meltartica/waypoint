@@ -369,6 +369,14 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
      */
     web_search: z.boolean().optional(),
     /*
+     * Gateway extension: advertise the `python` tool to the model.
+     *
+     * Same independence as `web_search`: the sandbox container is the
+     * containment, not a role check, so no MCP permission gates it. Absent or
+     * false, no script ever runs and nothing about the request changes.
+     */
+    python: z.boolean().optional(),
+    /*
      * Gateway extension: attachments to ingest before routing.
      *
      * Deliberately a field on the chat request rather than a separate upload
@@ -631,6 +639,7 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
               ...(wantsMcp ? { mcp: true } : {}),
               ...(parsed.data.mcp_servers?.length ? { mcpServers: parsed.data.mcp_servers } : {}),
               ...(parsed.data.web_search ? { webSearch: true } : {}),
+              ...(parsed.data.python ? { python: true } : {}),
             })) {
               if (event.type === "text") {
                 controller.enqueue(frame(chunk({ content: event.delta })));
@@ -743,6 +752,7 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
       ...(wantsMcp ? { mcp: true } : {}),
       ...(parsed.data.mcp_servers?.length ? { mcpServers: parsed.data.mcp_servers } : {}),
       ...(parsed.data.web_search ? { webSearch: true } : {}),
+      ...(parsed.data.python ? { python: true } : {}),
     });
 
     return c.json({

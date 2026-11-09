@@ -195,4 +195,11 @@ export {
   ResponsiveDialogFooter,
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
+  /*
+   * Exported so a caller can branch on the shell that ACTUALLY rendered instead of
+   * re-deriving it from a breakpoint. `useIsMobile()` would answer the same today, but it
+   * would be a second copy of the rule: change the shell's condition and the caller's
+   * padding silently stops matching the thing it is padding for.
+   */
+  useResponsiveDialog,
 }

@@ -1,6 +1,7 @@
 import type { ChatRequest, Message, ToolCall, ToolDefinition } from "@waypoint/types";
 import { prisma } from "./prisma.js";
 import { WEB_SEARCH_TOOL, resultsToToolText, webSearch } from "./web-search.js";
+import { PYTHON_TOOL, pythonResultToToolText, runPython } from "./python-sandbox.js";
 import { logger } from "@waypoint/utils";
 import {
   collectInvocableTools,
@@ -155,7 +156,8 @@ export function partitionToolCalls(calls: ToolCall[]): {
      * result, and the user got an empty turn. Verified by tracing the stream:
      * one tool_call, zero tool_results, one done.
      */
-    if (parseMcpToolName(call.name) || call.name === WEB_SEARCH_TOOL.name) gateway.push(call);
+    if (parseMcpToolName(call.name) || call.name === WEB_SEARCH_TOOL.name || call.name === PYTHON_TOOL.name)
+      gateway.push(call);
     else client.push(call);
   }
   return { gateway, client };
@@ -218,6 +220,25 @@ export async function runToolCalls(
           // so instead of inventing an answer.
           ok: response.results.length > 0,
           content: resultsToToolText(response),
+          durationMs: Date.now() - started,
+        };
+      }
+
+      /*
+       * The other gateway built-in: model-authored Python, run in the sandbox
+       * container. Like search, dispatched before `executeMcpTool` (which
+       * would reject the name) and like search it needs no MCP permission —
+       * the containment is the sandbox container itself, not a role check,
+       * and a run that fails there is reported to the model as a result
+       * rather than failing the request.
+       */
+      if (call.name === PYTHON_TOOL.name) {
+        const code = String((args as any)?.code ?? "");
+        const result = await runPython(code, (args as any)?.timeoutMs);
+        return {
+          call,
+          ok: result.ok,
+          content: pythonResultToToolText(result),
           durationMs: Date.now() - started,
         };
       }

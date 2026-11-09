@@ -17,7 +17,12 @@
 # omitted files bun install needs and failed with "Cannot find type definition
 # file for 'node'". Installing over the real context is slower but correct.
 # ─────────────────────────────────────────────────────────────────────
-FROM oven/bun:1 AS base
+# PINNED, not oven/bun:1. A floating minor tag silently changes the runtime a rebuild
+# produces: :1 resolved to 1.4.4 while .bun-version (and therefore CI) pins 1.4.0, so the
+# container that runs the code and the runtime that typechecks and tests it were two
+# different Bun versions with no file saying so. Keep this tag and .bun-version in step;
+# they are the same decision written in two places, and a bump is a deliberate commit to both.
+FROM oven/bun:1.4.4 AS base
 WORKDIR /app
 
 # ── deps ──
@@ -32,7 +37,7 @@ RUN bunx prisma generate
 RUN bun run --filter @waypoint/api build
 
 # ── runner ──
-FROM oven/bun:1 AS runner
+FROM oven/bun:1.4.4 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3001

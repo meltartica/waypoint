@@ -18,9 +18,10 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Captcha, useCaptchaConfig } from "@/components/captcha"
+import { GithubMark } from "@/components/brand-marks"
 import { useLegalContent } from "@/hooks/useLegal"
-import { footerLabel, footerParts } from "@/lib/legal-text"
-import { LegalDialog, type LegalDocument } from "@/components/legal-dialog"
+import { footerParts, opensExternally } from "@/lib/legal-text"
+import { LegalDialog } from "@/components/legal-dialog"
 import { TriangleAlert, Zap } from "lucide-react"
 import { toast } from "@/lib/notify"
 import {
@@ -54,7 +55,7 @@ interface SsoConfig {
  * The block's markup is kept as it ships. Four things differ, each because the block's
  * version would be false here: the mark and name are Waypoint's rather than Acme's, a
  * password step follows the email because this gateway authenticates with one, the
- * Apple/Google pair are placeholders this instance cannot honour (they say so when
+ * GitHub/Google pair are placeholders this instance cannot honour (they say so when
  * pressed), and the real identity provider is the OIDC button the server reports. Its
  * "Sign up" line is gone for the same reason - registration is closed once the first user
  * exists (`POST /auth/register` answers 403 REGISTRATION_DISABLED), so the link would be a
@@ -97,19 +98,22 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
   // on the slow path - but a button that looks dead for a second invites a second click,
   // and the second click spends a token the first one already used.
   const [ssoStarting, setSsoStarting] = useState(false)
-  // Which legal document, if any, is open. `null` means none, and the dialog is only
-  // mounted while one is chosen, so the two links cannot leave an empty overlay behind.
-  const [legal, setLegal] = useState<LegalDocument | null>(null)
+  // Which legal document, if any, is open, by key. `null` means none, and the dialog is only
+  // mounted while one is chosen, so a marker cannot leave an empty overlay behind.
+  const [legal, setLegal] = useState<string | null>(null)
 
   /*
-   * The footer sentence and the two document titles, which are instance content. One query
+   * The footer sentence and the documents it names, which are instance content. One query
    * serves both the footer and the dialog (they share the cache entry), so opening a
    * document after the page has loaded costs no request.
+   *
+   * The list is the operator's: there is no `terms`/`privacy` pair here to fall back to, which
+   * is what lets a third document be linked without touching this file.
    */
   const legalContent = useLegalContent()
-  const titles = legalContent.data
-    ? { terms: legalContent.data.terms.title, privacy: legalContent.data.privacy.title }
-    : undefined
+  const openDocument = legal
+    ? legalContent.data?.documents.find((document) => document.id === legal) ?? null
+    : null
 
   // Whether to offer SSO at all. Public, because a login page has no session to read one
   // with.
@@ -443,14 +447,15 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
           ) : null}
           <FieldSeparator>Or</FieldSeparator>
           <Field className="grid gap-4 sm:grid-cols-2">
-            <Button variant="outline" type="button" onClick={() => toast.info("Apple sign-in is not configured on this instance.")}>
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                <path
-                  d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"
-                  fill="currentColor"
-                />
-              </svg>
-              Continue with Apple
+            <Button variant="outline" type="button" onClick={() => toast.info("GitHub sign-in is not configured on this instance.")}>
+              {/*
+                * `GithubMark` rather than an inline `<svg>`: the mark already exists in
+                * `brand-marks.tsx` as a single `currentColor` drawing, so it follows the
+                * button's text colour in both themes. A second copy of the path here would be
+                * the one that goes stale the next time the icon is touched.
+                */}
+              <GithubMark />
+              Continue with GitHub
             </Button>
             <Button variant="outline" type="button" onClick={() => toast.info("Google sign-in is not configured on this instance.")}>
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
@@ -480,39 +485,61 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
       <FieldDescription className="px-6 text-center">
         {/*
           * The sentence is instance content, not a string in this file: an operator has to be
-          * able to write their own, including where the two links sit inside it. The stored
-          * text carries `{terms}` and `{privacy}` as markers, and each one becomes a button
-          * whose label is that document's own title, so renaming a document renames the link
-          * without a second edit here.
+          * able to write their own, including where each link sits inside it. The stored text
+          * carries a marker per document (`{terms}`, `{privacy}`, and whatever key they gave a
+          * document they added), and each one becomes a link whose label is that document's own
+          * title, so renaming a document renames the link without a second edit here.
+          *
+          * A document that is only a URL has no text to open, so its marker is an anchor
+          * straight to that page. Everything else opens the dialog.
           *
           * While the text is loading the markers are not yet available, so nothing renders
           * rather than a half-sentence with dead link text in it.
           */}
         {legalContent.data
-          ? footerParts(legalContent.data.footer.text).map((part, index) =>
-              part.kind === "text" ? (
-                <span key={index}>{part.text}</span>
-              ) : (
+          ? footerParts(legalContent.data.footer.text).map((part, index) => {
+              if (part.kind === "text") return <span key={index}>{part.text}</span>
+              const document = legalContent.data.documents.find((entry) => entry.id === part.id)
+              /*
+               * A marker naming a document that no longer exists is shown as it was written.
+               * Dropping it would silently delete part of the operator's sentence, and a
+               * visible marker is the one thing that makes the mismatch obvious.
+               */
+              if (!document) return <span key={index}>{`{${part.id}}`}</span>
+              if (opensExternally(document)) {
+                return (
+                  <a
+                    key={`${part.id}-${index}`}
+                    href={document.link}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="underline underline-offset-3 hover:text-foreground"
+                  >
+                    {document.title}
+                  </a>
+                )
+              }
+              return (
                 <button
-                  key={`${part.kind}-${index}`}
+                  key={`${part.id}-${index}`}
                   type="button"
-                  onClick={() => setLegal(part.kind)}
+                  onClick={() => setLegal(document.id)}
                   className="underline underline-offset-3 hover:text-foreground"
                 >
-                  {footerLabel(part.kind, titles)}
+                  {document.title}
                 </button>
-              ),
-            )
+              )
+            })
           : null}
       </FieldDescription>
       {/*
-       * One dialog, rendered once and told which document to show. Two separate dialogs
+       * One dialog, rendered once and told which document to show. A dialog per document
        * would each need their own open state and their own mount, and the second one would
        * be invisible in review while being the one that is subtly different.
        */}
-      {legal ? (
+      {openDocument ? (
         <LegalDialog
-          document={legal}
+          document={openDocument}
           open
           onOpenChange={(next) => {
             if (!next) setLegal(null)

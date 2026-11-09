@@ -16,10 +16,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned, not `latest`. `latest` re-resolves the newest tag on every run, so CI
+      # downloaded a freshly published asset each time and any hiccup on GitHub's release
+      # CDN failed the build (a 504 on bun-linux-x64.zip). A fixed version also makes
+      # setup-bun's cache key stable, so after the first successful run the executable
+      # comes from the Actions cache and no download happens at all.
       - name: Install Bun
+        id: bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: ".bun-version"
+        continue-on-error: true
+
+      # setup-bun's downloader retries a 5xx twice on its own and then gives up, which is
+      # not enough when the CDN stalls for longer than that. A second attempt opens a
+      # fresh connection; if it also fails the job still fails, so nothing is masked.
+      - name: Install Bun (retry)
+        if: steps.bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: ".bun-version"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

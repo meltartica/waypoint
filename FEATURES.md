@@ -1271,3 +1271,511 @@ configuration. Recreating the container wiped the key, and every sign-in began f
 page that breaks on `docker compose up`. It now runs with `--appendonly yes --appendfsync
 everysec` on a `cap_redis_data` volume; verified by restarting `cap-redis` and re-requesting
 a challenge (200) with the key still in `keys`.
+
+**The body padding is drawer-only, and the dialog was double-padded.** The structural
+padding described above was applied to both shells through `px-4 py-6 md:px-0`, which was
+wrong for the dialog: `DialogContent` already pads all four sides (`p-4`) and its footer
+bleeds back out with `-mx-4 -mb-4`, so the group added a second 24px on top of the dialog's
+own 16px and pushed the first heading further from the title than the grid asked for. The
+drawer's content is flush to its edges (header `p-4 pb-0`, footer `p-4 pt-0`), so it is the
+shell that has to supply the body padding itself.
+
+`LegalBodyFrame` now branches on `useResponsiveDialog()` rather than a `md:` prefix, so the
+padding follows the shell that ACTUALLY rendered instead of a second copy of the breakpoint:
+
+```tsx
+const { isMobile } = useResponsiveDialog()
+<div className={cn("flex min-h-0 flex-1 flex-col", isMobile && "px-4 py-6")}>
+  <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+</div>
+```
+
+`useResponsiveDialog` was exported from `ui/responsive-dialog.tsx` for this. `useIsMobile()`
+would have answered the same today, but it would be a second copy of the rule: change the
+shell's condition and the caller's padding silently stops matching the thing it pads for.
+
+Measured on the built stack after the change:
+
+| | dialog (1440) | drawer (390) |
+|---|---|---|
+| group padding | `0px / 0px / 0px` | `24px / 24px / 16px` |
+| scroller padding | `0px` | `0px` |
+| title bottom to first heading | 16px (the dialog's own `gap-4`) | 24px |
+| heading left vs title left | 480 / 480 | 16 / 16 |
+| last paragraph at max scroll | 752 = scroller bottom 752, 16px to footer | 772 = scroller bottom 772, 24px to footer |
+| footer visible | yes | yes, `window.scrollY` 0 |
+
+The drawer keeps the property the padding exists for: the numbers are identical at both
+scroll extremes, so the text cannot reach either edge. `bun run test` → 149 pass / 0 fail.
+
+## Round: the placeholder pair is GitHub and Google
+
+The login block ships an Apple/Google pair of provider buttons that this instance cannot
+honour, and pressing one says so. Apple was the wrong placeholder to keep: nothing in this
+codebase can ever authenticate with it, while GitHub is the identity half of the provider
+set the gateway already integrates (`github_copilot` mints its token from a GitHub one), so
+the button now names a provider an operator could plausibly wire up.
+
+The mark comes from `brand-marks.tsx` (`GithubMark`) rather than a new inline `<svg>`. That
+component already draws it in `currentColor`, so it follows the button's text colour in both
+themes, and a second copy of the path here would be the one that goes stale the next time
+the icon is touched.
+
+Measured on the built stack: label `Continue with GitHub`, mark 16x16 inheriting
+`oklch(0.985 0 0)` (the same colour as the label), one `<path>`, both buttons 184x32 with a
+16px gap at 1440 and stacked full-width (384px) at 390, and the refusal toast reads
+"GitHub sign-in is not configured on this instance." The shipped bundle contains no
+"Continue with Apple" and one "Continue with GitHub". `bun run test` → 149 pass / 0 fail.
+
+## Round: the Bun version stopped drifting between CI and the container
+
+The API image was built `FROM oven/bun:1`, a floating minor tag. It had silently moved to
+**1.4.4** while `.bun-version` (and therefore CI, and the host) pinned **1.4.0** - so the
+runtime that executed the code and the runtime that typechecked and tested it were two
+different Bun versions, with no file saying so. That is the same failure shape as
+`WIDGET_VERSION: latest` on Cap, which was pinned for the same reason: a rebuild at a
+different time changes the runtime without a commit.
+
+Both Dockerfiles now pin `oven/bun:1.4.4` and `.bun-version` says `1.4.4`, so one version
+runs everywhere. The pin went UP rather than down deliberately: the running stack has been
+verified on 1.4.4 (Prisma, Hono, streaming, Cap, the legal endpoints), and moving the
+container to 1.4.0 would have invalidated that evidence for no functional gain. A comment in
+`apps/api/Dockerfile` records that the image tag and `.bun-version` are the same decision
+written twice and must move together.
+
+`bun install --frozen-lockfile` succeeds under both versions, so the lockfile was not a
+factor either way.
+
+Verified: `docker compose build api` then `--force-recreate` (the container was still running
+the previous image id, so a plain `up -d` had not picked the new one up - worth knowing:
+compose compares the service config, and the image tag did not change). After the recreate
+the container's image id matches `waypoint-api:latest`, `bun --version` inside is `1.4.4`,
+the image label `org.opencontainers.image.version` is `1.4.4`, `/api/legal` answers 200 and
+`/api/auth/captcha` still reports site key `22ef54e637`. `bun run test` → 149 pass / 0 fail.
+
+The host still runs 1.4.0 (`bun --version` on the machine, not in a container); that is the
+developer's own runtime, not the project's pin, and it is the one thing left to align if
+local runs should match CI exactly.
+
+## Round: every long-lived container now restarts itself
+
+The stack had restart policies on the WRONG services. `cap`, `cap-redis`, `searxng`, `oauth`,
+`worker` and `pgbouncer` were `unless-stopped`, while `postgres`, `redis`, `api` and `web` had
+none at all - so a Docker daemon restart (host reboot, a Docker Desktop update) brought the
+optional services back and left the database, the cache, the gateway and the UI down until
+someone ran `docker compose up -d` by hand. That is exactly backwards.
+
+All nine long-lived services are now `unless-stopped`. `migrate` stays `restart: "no"` on
+purpose: it is a one-shot that applies the schema and exits, and a restart policy on it would
+loop it. `web` also gained the healthcheck it never had (`wget --spider http://127.0.0.1/`),
+so `docker compose ps` reports it and anything that ever needs to wait on it can.
+
+`unless-stopped` rather than `always`, deliberately: it survives a crash, a reboot and a
+daemon restart, but it does NOT resurrect a container that was stopped on purpose
+(`docker compose stop`). `always` would fight you every time you meant to stop something.
+One word changes it if that is what is wanted.
+
+Verified by restarting the whole engine (`docker desktop restart`) with no compose command
+afterwards: all nine containers came back on their own and reported healthy within about a
+minute, `waypoint-migrate-1` stayed `Exited (0)` as it should, `/api/healthz` 200,
+`/api/legal` 200, `/api/auth/captcha` still reporting site key `22ef54e637`, the login page
+rendering with its footer and captcha widget, and `select count(*) from users` still 2.
+
+**Two false negatives worth recording, because both look like the policy failing.**
+`docker kill` does NOT test this: it marks the container as manually stopped, and
+`unless-stopped` skips exactly those - the first run of this check reported "killed -> exited"
+for api, web and redis on containers whose policy was correct. `docker exec <c> kill -9 1`
+does not test it either: PID 1 in a namespace ignores signals raised inside that namespace,
+so the container keeps running and nothing is restarted. The only honest test is restarting
+the daemon, or killing the container process from the host.
+
+What is still outside compose's control: Docker Desktop itself must be running. Its restart
+policy applies once the daemon is up, so "start Docker Desktop at login" is the one setting
+that decides whether a reboot brings the stack back at all.
+
+## Round: the legal document scrolls on the shadcn ScrollArea
+
+The terms and privacy body was a plain `overflow-y-auto` div, so it carried the browser's own
+scrollbar and none of the app's scrolling behaviour. It is now the shadcn `ScrollArea`
+(`@base-ui/react/scroll-area`), the same component the sidebar, the request drawer and the
+gateway-keys pane already use: one overlay bar, hover-only, keyboard reachable.
+
+**The frame had to become a grid, and that is the whole bug.** `ScrollArea`'s viewport is
+`size-full`, i.e. `height: 100%`, and a percentage height only resolves against a DEFINITE one.
+The frame was `flex flex-col` with the scroller as `flex-1`, and a flex item's flexed height is
+not definite for its children: measured in the drawer shell, the viewport came out at the
+content's **1147px** while the row was **599px**, so the drawer's own `overflow-hidden` clipped
+the document and there was nothing to scroll. A `1fr` grid track IS definite, so the frame is
+`grid grid-rows-[minmax(0,1fr)]` and the viewport resolves in both shells. Two other fixes were
+tried and both failed the same way: `height: 100%` on the root (resolved to the content's
+1147px) and an absolutely positioned viewport (the frame collapsed to its padding, 48px).
+
+Measured on the built stack (`localhost:3000`):
+
+| Check | Result |
+|---|---|
+| drawer 500x844, Terms | viewport `clientHeight 599` / `scrollHeight 1147`, scrolls |
+| dialog 1280x900, Terms | `clientHeight 638` / `scrollHeight 1147`, `Close` still inside the viewport |
+| dialog 1280x900, Privacy | `clientHeight 638` / `scrollHeight 1307`, 5 sections |
+| scrollbar | `[data-slot=scroll-area-scrollbar]` 10px wide at the root's right edge, thumb 354px tall at `scrollTop 200` |
+| gutter | viewport right edge 869, root right edge 881: 12px, so the thumb never lies on the text |
+| native bar | `scrollbarWidth: none` on the viewport (Base UI injects the rule), so there is exactly one bar |
+| horizontal | no horizontal scrollbar: the track is mounted but Base UI hides it with no `overflow-x` |
+| keyboard | viewport `tabIndex 0`; `PageDown` reaches the end (`scrollTop 508.8`, last paragraph fully visible) |
+
+**`pr-3` is the thumb's gutter, not a margin.** Base UI positions its scrollbar absolutely
+against the root's inline end, and the dialog's own `p-4` sits underneath it, so a flush
+viewport would put the thumb on the last few pixels of every line. 12px clears the 10px track
+and leaves the bar riding in the dialog's padding, where it belongs.
+
+**Paragraphs got `break-words`.** An unbroken URL in operator-written policy text would
+otherwise draw an overlay horizontal bar across the last line. The old native bar could not do
+that because it took layout space instead of covering the text.
+
+## Round: the legal tab is a list of documents, not two hardcoded ones
+
+The Legal tab could only ever hold two documents. `legal.terms` and `legal.privacy` were
+separate `system_settings` rows, each with its own card, its own route branch and its own
+fixed slot in the footer sentence, so a third policy (cookies, an SLA, an imprint) had nowhere
+to go and no way to be linked from the login page. The number of policies was a constant in
+four files.
+
+It is now a LIST. One row, `legal.documents`, holds an array of
+`{ id, title, body, link, logo }`, and everything downstream iterates it: the public
+`GET /legal` returns `documents[]`, the login footer renders one link per marker, and the
+settings page renders one card per document with "Add document" above them.
+
+**The footer marker is the document's key.** `{terms}` and `{privacy}` are no longer special;
+`{cookies}` works because a document with id `cookies` exists. That is what makes the marker
+syntax survive a document the operator invents, and it is why `footerParts` needs no list of
+known documents.
+
+**A document can be text, a link, a logo, or any combination.** The three things an operator
+actually has are a paragraph they wrote, a page that already exists elsewhere, and a mark a
+brand or logo service issued them. So:
+
+| The document has | The footer marker renders as | The popup shows |
+|---|---|---|
+| text | a button | the logo (if any), the title, the sections |
+| a link, no text | an anchor to that URL (`target=_blank`) | never opens |
+| a link and text | a button | the logo, the sections, and an "Open page" action |
+| a logo only | a button | the logo and the title |
+
+The body is therefore OPTIONAL, which is the one validation rule that changed shape: a
+document with no text, no link and no logo is rejected ("Add the text, a link, or a logo"),
+and a document with any one of them is accepted.
+
+**URLs are allow-listed, not sanitised.** `link` and `logo` end up in an `href` and an
+`img src` on the unauthenticated login page, so only `https?://…` and a site-relative `/path`
+pass. `javascript:` and `data:` are refused by the validator rather than escaped at render
+time, because an allow-list is the only version of that check a future scheme cannot slip past.
+
+**Adding a document appends its marker; deleting one strips it.** The old rule was that the
+footer had to name both documents, because a document nobody links to cannot be opened from
+the login page. That rule generalised: `validateFooter` now compares the markers against the
+document list in BOTH directions, and the write path keeps the invariant true by itself, so
+adding a document is one click instead of "add it, then remember to edit the sentence". The
+strip is not a plain replace: removing `{terms}` from "our {terms} and {privacy}." leaves
+"our and {privacy}." unless the conjunction goes with it, so the removal rules take the list
+punctuation that joined the marker.
+
+**The old rows are still read.** An instance that has been running since the pair version has
+`legal.terms` / `legal.privacy` in `system_settings`; `documentsFrom` reads them per document
+and falls back to the template for whichever one is missing, so customised text is not
+silently replaced by the shipped text on upgrade. The first write of the array deletes them,
+because from then on they are stale copies. A stored array is authoritative even when EMPTY,
+or deleting the last document would resurrect the template pair.
+
+**Reset is only offered where there is something to reset to.** `terms` and `privacy` keep
+their shipped text and get a Reset button; a document the operator added has no template, so
+it gets Delete and `POST /documents/:id/reset` answers 404 for it.
+
+Verified on the built stack (`localhost:3000`, images rebuilt for this round), driving the
+real HTTP surface with a session and the real page with a browser:
+
+| Check | Result |
+|---|---|
+| `GET /api/legal` | `documents` array of 2, each `{id,title,sections,link,logo}`, footer text |
+| `GET /api/settings/legal` unauthenticated | 401 |
+| `PUT /documents/cookies` (link + logo, no text) | 200, document in the list, `link` and `logo` kept |
+| footer after that create | `…our {terms} and {privacy}, {cookies}.` (marker appended before the full stop) |
+| `GET /api/legal` for it | `sections: []`, `link` and `logo` set, so the footer renders an anchor |
+| `PUT /documents/terms` with `javascript:alert(1)` | 400, `fields.link` = "Use an https:// URL…" |
+| `PUT /footer` missing `{cookies}` | 400, `fields.text` names `{cookies}` |
+| `PUT /footer` containing `{nope}` | 400, names the unknown marker |
+| `PUT /footer` naming all three | 200, stored verbatim |
+| `PUT /order` `["cookies","terms","privacy"]` | 200, order applied |
+| `POST /documents/cookies/reset` | 404 (no template) |
+| `POST /documents/terms/reset` | 200, `customized: false`, shipped body back |
+| `DELETE /documents/cookies` | 200, document gone, `{cookies}` stripped from the footer |
+| `DELETE` a second time | 404 |
+| settings page, Legal tab | three cards: Terms `template {terms}`, Privacy `template {privacy}`, Login footer `template` |
+| Add document (key `cookies`, link + logo) | card appears as `custom {cookies}`, footer flips to `customized` and gains the marker |
+| login page, anonymous | "Cookie Policy" renders as `<a href="https://example.com/cookies">`, not a dialog button |
+| Delete through the UI | card gone, footer back to `…our {terms} and {privacy}.` |
+| login page, Terms | dialog opens with the title and 5 sections |
+| page errors during the whole run | one 404, the deliberately-bogus logo URL in the preview |
+
+## Round: the phone composer gives the keyboard its space back
+
+**Tools, Search and the model picker collapse while composing on a phone.** The composer's
+control row already wraps at a narrow column, but a phone with the on-screen keyboard open is a
+different problem: the row wraps into the very space the keyboard just claimed, two or three
+lines deep, with the box you are typing in squeezed above it. `QuickChat` now tracks whether the
+textarea holds focus (`onFocus`/`onBlur` on `InputGroupTextarea`; focus is not observable from
+CSS) and derives `composerCompact = composerFocused || input.trim().length > 0`. While that is
+true the Tools button, the Search button and the model picker carry `max-md:hidden`, so the row
+is one line: the provider picker (who you are talking to), attach and Send.
+
+The text-staged half of the condition is deliberate: dismissing the keyboard mid-message must
+not hand the room back while the message is still being written. The three controls return as
+soon as the box is empty AND unfocused, so a phone can still change the model or opt into tools
+between messages. Desktop never sees any of this (`max-md` fires below 768px, the same line the
+sidebar's `useIsMobile` draws).
+
+The model picker also moved its floor/cap onto a wrapper div (`min-w-28 max-w-44 flex-1`, the
+input now `w-full`) - the shape the provider picker already used - because a conditional
+`max-md:hidden` needs one element that owns the flex-item role; hiding the input alone would
+leave the row reserving space for nothing.
+
+Verified on the built stack (`localhost:3000`, bundle published into `waypoint-web-1` by copy,
+since rebuilding the web image on this machine OOM-kills the running stack), driving the real
+page with Playwright Chromium under a minted token for the existing `test_user_1` fixture (HS256,
+instance `JWT_SECRET`, claims `{userId}`, injected into `persist:waypoint-auth`):
+
+| State | Tools | Search | Model | Provider | Send |
+|---|---|---|---|---|---|
+| mobile 390px, idle, box empty | visible | visible | visible | visible | visible |
+| mobile, focused, box empty | hidden | hidden | hidden | visible | visible |
+| mobile, typing | hidden | hidden | hidden | visible | visible |
+| mobile, blurred, text staged | hidden | hidden | hidden | visible | visible |
+| mobile, blurred, box cleared | visible | visible | visible | visible | visible |
+| desktop 1280px, typing | visible | visible | visible | visible | visible |
+
+`bun --filter @waypoint/web lint` and `bun --filter @waypoint/web build` exit 0, and no console
+errors were logged during the browser run.
+
+## Round: the chat transcript rebuilt from ai-elements
+
+**The message, its thinking and its tool rows now come from the ai-elements composition
+patterns instead of three hand-rolled marker components.** The registry's ai-elements pages
+(`message`, `reasoning`, `tool`, `sources`, `chain-of-thought`) are compositions over three base
+pieces, so the page installed those once (`bunx shadcn@latest add trace message code-block`) and
+built the same shapes from them:
+
+| Old (deleted) | New |
+|---|---|
+| `ThoughtMarker` | `ThoughtRow`: `TraceCollapsible` + `TraceLine`, status `running` while the stream is live, title flips `Thinking…` to `Thought`, description carries the duration |
+| `ToolCallMarker` | `ToolRow`: `TraceLine` per call (`running` while pending, `error` on failure), arguments pretty-printed in a `CodeBlock`, result truncated at 4000 chars |
+| citation footnote lines | `SourcesRow`: the `Sources` pattern, `[n] title` links under the answer |
+| per-message hand-built flex | `Message` + `MessageAvatar` + `MessageHeader`/`MessageFooter` (provider label, model badge, the `time · tok · s · tok/s` line with TTFT in the title) |
+
+Every non-text segment of one assistant turn renders inside a single `Trace` (the
+chain-of-thought shape), text after it, then sources.
+
+**The user's message is a muted Bubble; the assistant answer is plain text.** That is the
+ai-elements Message pattern's own composition (`Bubble align="end" variant="muted"` for the
+user, bare content plus a `MessageFooter` for the assistant), and the first pass got it wrong:
+it kept both sides in bubbles, so the page looked unchanged. The bubble is now the only surface
+either side gets, and the reply reads as the conversation rather than a quotation. Avatars are
+kept for both sides as `Avatar` (the component's own example), with the provider logo as
+`AvatarImage` and a glyph fallback; the footer carries the stats line and a Copy action that
+copies the turn's answer text.
+
+Two registry frictions handled: the CLI re-imported `cn` from the `cn` package in `button.tsx`
+(normalized back to `@/lib/utils`, dependency dropped), and `BubbleContent` standalone has no
+background of its own (variant colors come from the `Bubble` parent), so a first pass that
+dropped the wrapper had to paint the colors by hand - which is what made the redesign invisible
+until the wrapper came back.
+
+**Live-turn verification needed a working provider, and every real credential on this instance
+was dead** (groq 403, opencode_zen 402 funds, opencode_go 403 subscription, codex 401
+re-authorize, mistral exhausted) - all upstream state, none of it this change. So the turn was
+verified against a local mock OpenAI-compatible server: a python SSE stub on the host
+(`127.0.0.1:3987`, `reasoning_content` chunks then content deltas then a usage chunk), exposed
+to the api container as a temporary `xiaomi_mimo` account whose `endpoint` override pointed at
+`host.docker.internal:3987/v1`, named by a temporary `model_prices` row (inserted under the
+models.dev id `xiaomi` - the catalog reads the mapped id, not the Waypoint id; the row under
+`xiaomi_mimo` alone named nothing and the sync stored 0). Account, price rows and the server
+were removed after the run.
+
+Playwright drove the published bundle:
+
+| Check | Result |
+|---|---|
+| streamed assistant text | `elements check ok`, arrives as deltas |
+| reasoning trace | one `Trace` with the `Thought` row |
+| footer | `5:12 PM · 20 tok · 0.0s · 320.0 tok/s` (mock usage 12+8 tokens) |
+| user row | `Bubble` with `data-variant="muted"`, `data-align="end"`, `Avatar` with icon fallback |
+| assistant row | no `Bubble` at all, plain text, `Avatar` with the provider logo image |
+| footer actions | stats line plus a Copy button; the user row has no footer |
+| message alignment | `data-align` `end`/`start` on user/assistant |
+| mobile 390px | idle shows provider+model+Tools+Search; focused and typing hide Tools/Search/model; blur restores |
+| console | no errors |
+
+`bun run lint` (all workspaces) and `@waypoint/web build` exit 0; bundle published into
+`waypoint-web-1` by copy. The redesign was re-verified end to end (14/14 checks) against the
+mock provider with the Python toggle on: the turn completes, the user bubble is muted, the
+assistant answer is plain text under its trace, and the footer carries stats and Copy.
+
+## Round: a python sandbox the model can use, and cannot escape
+
+**QuickChat gained a third tool toggle: Python.** It rides the tool loop exactly like
+`web_search` — a gateway-owned built-in, request-opt-in (`python: true`), no `mcp.invoke`
+permission. That last point is deliberate: the containment is the sandbox container, not a role
+check, and a request that never sends the field never gets the tool. A sandbox that is down
+answers the model with a tool RESULT ("the python sandbox container is unreachable") instead of
+failing the turn, the same choice search made.
+
+**The container is the boundary, and it is layered.** `docker/sandbox-python/` holds a
+stdlib-only runner (`runner.py`, no pip, no apt — every package in that image is a package
+model-authored code could reach) and the compose service applies the rest:
+
+| Layer | Setting | What it stops |
+|---|---|---|
+| Network | `sandbox-internal` network, `internal: true` | No egress and no sibling services: the sandbox reaches the api and nothing else. Postgres, Redis, provider accounts and the internet are not routable from it. |
+| Filesystem | `read_only: true` + tmpfs `/tmp` (64MB, noexec, nosuid) | Writes outside the per-run workdir fail; the workdir is created per `/run` and removed after. |
+| Privileges | `cap_drop: ALL`, `no-new-privileges`, uid 10001 | No capability, no setuid path, non-root identity inherited by the script. |
+| Resources | 256MB RAM, 0.5 CPU, 96 pids | A runaway script cannot starve the stack. |
+| Per run | rlimits CPU/AS/FSIZE/NPROC + SIGKILL of the whole process group at the deadline | A script that sleeps, forks or allocates its way out is killed rather than waited on. |
+
+The runner clamps every request: code <= 128KB, body <= 160KB, timeout 0.5s..30s (default 10s),
+stdout/stderr each capped at 16KB with a truncation marker. `python3 -I` (isolated mode) means
+`PYTHONPATH` and environment variables cannot change what the script imports.
+
+**The api is the only bridge.** `apps/api/src/services/python-sandbox.ts` posts to
+`PYTHON_SANDBOX_URL` (compose default `http://sandbox-python:3988`), which resolves only on the
+internal network the api shares with the sandbox. `mcp-agent.ts` dispatches the `python` tool
+before `executeMcpTool` and keeps its calls out of the client-forwarded set, and `provider.ts`
+appends `PYTHON_TOOL` to the request's tool surface only when `python: true`.
+
+Verified on the running stack. Direct probes through the real api-to-sandbox path:
+
+| Probe | Result |
+|---|---|
+| `print(2**12)` | `{"ok":true,"exitCode":0,"stdout":"4096\n","durationMs":16}` |
+| `urllib.request.urlopen("http://example.com")` | `blocked: URLError` (no egress) |
+| `open("/etc/escape-proof","w")` | `blocked: OSError` (read-only rootfs) |
+| `time.sleep(60)` with a 5s budget | `{"ok":false,"exitCode":null}` — killed at the deadline |
+
+End-to-end through the tool loop, with a stateful mock provider (round 1 asks the gateway to run
+`print(2 ** 12)`, round 2 echoes the tool result), 9/9 checks: the Python toggle is visible and
+turns on, the answer is `Sandbox said: 4096`, the ToolRow renders in a Trace with the script
+visible in its CodeBlock, the footer reports usage summed across both rounds (`42 tok`,
+33+9), the raw SSE tail carries the usage frame and `[DONE]`, and no page errors. The temp
+account, its `model_prices` rows and the mock server were removed after the run.
+
+**Operational note for this machine.** The api container runs the compiled `dist/`, so an api
+change is published by `bun run --filter @waypoint/api build` then copying the changed
+`dist/**` files in; `docker compose up -d api` is still required once after a compose edit
+(env vars and networks), because `docker restart` does not apply compose changes, and it
+recreates the container from the image — so copy the dist files AFTER it, then restart.
+`docker compose config --quiet` exits 0 and `sandbox-python` reports healthy.
+
+## Round: message actions under every answer, and the avatar back at the start
+
+**The assistant footer grew the five actions a chat reply is expected to carry**: Copy, Like,
+Dislike, Regenerate and Share. Copy and Share are honest about their reach - Share uses the Web
+Share API where it exists and falls back to the clipboard, because this dashboard has no public
+conversation URL to hand out and inventing one would promise a link that 404s. Like and Dislike
+are session-local: the gateway has no feedback table, and a switch that silently writes nowhere
+would be worse than one that visibly remembers the click for this visit.
+
+**Regenerate re-runs the turn instead of pretending to type it.** The streaming body moved out
+of `handleSubmit` into `runTurn({ text, files, fileSummaries, history, assistantOnly })`, so the
+submit path and the regenerate path share one implementation and differ only in where `history`
+and `text` come from. Regenerate drops everything from the prompt onward, re-streams the answer,
+and persists the new answer ALONE (`assistantOnly`) - re-posting the user message would file the
+same question twice in the saved conversation. Attachments are not re-sent: their extracted text
+is not retained by design.
+
+**The avatar moved back to the start of the row.** `MessageAvatar` defaults to `self-end` and
+lifts itself 2rem when a footer exists, which parked the avatar next to the stats line and left
+the provider name floating alone. `self-start` (plus cancelling the footer lift) restores the
+old layout: avatar, provider name and model badge as one row at the top, content below.
+
+Verified on the published bundle with the mock provider (14/14): avatar `align-self: flex-start`,
+header shows `Xiaomi MiMo` + the `Mock Model` badge, all five buttons present, Like toggles
+`aria-pressed` and Dislike takes over from it, Share writes the answer to the clipboard (no Web
+Share in headless), Regenerate replaces the turn without duplicating it (2 messages before and
+after), and no console errors. Fixture account, price rows and mock server removed afterwards.
+
+## Round: the transcript gets out of the way - bare logo, aligned headers, a jump rail
+
+**The model logo is the logo.** Wrapping it in an `Avatar` put a ring and a muted disc around a
+mark that already is the identity, so the assistant row now renders the provider image bare in
+the same 32px slot (a plain `AI` glyph when the catalog has no logo). The user's avatar keeps
+its `Avatar` container, because there the fallback IS a glyph.
+
+**Headers align with what they label.** `MessageHeader`'s default `px-3` indented the provider
+name 12px right of the answer text and pulled "You" 12px left of the bubble's right edge - the
+two "shifted" edges. `px-0` puts the provider name at the answer's x and "You" at the bubble's
+right edge (measured: header 352 vs text 352; You 1208 vs bubble 1208).
+
+**"Show more" is gone; the answer always renders in full.** The clamp existed to keep old
+replies short, but it hid the thing people scroll back for. The cost is paid by memoization
+instead: `TextBubble` and `AssistantTurn` are `React.memo`, and a settled turn keeps its object
+identity (the streaming commit replaces only the turn being written), so a long transcript does
+not re-parse every settled answer on each delta.
+
+**A jump rail on the right edge.** One tick per user message; clicking one calls the scroller's
+own `scrollToMessage(id, { behavior: "smooth" })`, so the scroller keeps its bookkeeping
+(auto-scroll, previous-item peek) instead of a raw `scrollIntoView` fighting it. Hidden below two
+user messages - a rail with one tick is decoration.
+
+**Stats moved above the action buttons.** The footer is now a column: the `time · tok · s ·
+tok/s` line is a caption for the turn, the five buttons are controls, and stacking them stops
+the two from sharing one row.
+
+Verified on the published bundle with the mock provider (9/9): assistant row has no
+`[data-slot=avatar]` and one `img`; header/text and You/bubble edges match within 1px; no "Show
+more" anywhere; the rail renders four ticks for four questions and the first tick scrolled the
+viewport 1217 -> 0; the stats line sits above the Copy button; no console errors. Fixture
+account, price rows and mock server removed afterwards.
+
+## Round: the jump rail becomes a scroll-spy with previews
+
+**The rail now shows where you are.** Each tick reads the scroller's own
+`currentAnchorId` (items carry `scrollAnchor` for user messages), so the tick for the message
+the viewport sits under is painted `bg-foreground` and taller - near-white in the dark theme,
+which is the "white" the rail was missing. Verified: after jumping to the first message its tick
+reports `aria-current="true"`, the others do not, the active bar measures 16px and computes to
+`oklch(0.985 0 0)`.
+
+**Ticks are thumb-sized on a phone.** The visible bar stays 4px wide, but the hit area around it
+is 36px tall on touch and 24px on a pointer device, so a thumb can actually land on it.
+
+**Hovering a tick grows the bar and previews the message.** The bar animates from 6px to 16px
+(`transition-all duration-200`) and a `HoverCard` (base-ui PreviewCard, the shadcn component for
+rich hover previews) opens to the left with the user's message text, clamped to six lines. The
+trigger is the tick's own button through the `render` prop, so click-to-jump and hover-to-preview
+are the same element.
+
+Verified on the published bundle (9/9): four ticks for four questions, scroll-spy highlight
+follows the jump, active bar height/colour, hover growth to 16px, HoverCard opens with the
+message text, mobile tick measures 20x36, no console errors. Fixture cleaned up afterwards.
+
+## Round: one scroller, and it is the transcript
+
+**The chat shell no longer wraps the page in a `ScrollArea`.** `Layout.tsx` is the chat-only shell,
+and it put the page inside a page-level scroll container. Even when that container never
+overflowed it painted a scrollbar track, and on a short window it could move the composer instead
+of the transcript. It is gone: the page now fills the inset exactly (`flex-1 min-h-0`, padding
+inside), so the chat root's `h-full` resolves against a definite height and the message list is
+the only scroller on the page.
+
+**The shell height follows the dynamic viewport.** `SidebarInset` was `100svh` (the smallest,
+keyboard-closed height), which left the composer sitting under the on-screen keyboard on a
+phone. It is `100dvh` now, so the layout shrinks with the keyboard and the composer stays
+visible above it. The 1rem inset margin is kept.
+
+The sidebar was already correct and stays so: `SidebarContent` is `min-h-0 flex-1
+overflow-hidden` and the history has its own scroller, so a long conversation list cannot push
+the console link or the user row off the bottom (measured: sidebar height equals the viewport at
+every size).
+
+Verified on the published bundle at four viewports (16/16): 390x844 mobile, 1280x500, 1024x768
+and 1280x800. At each one the document and body do not scroll (`scrollHeight == clientHeight`),
+there is no page-level scroll area, the message list is the scroller (`scrollHeight >
+clientHeight`), and the composer's bottom edge stays inside the viewport. Fixture cleaned up
+afterwards.

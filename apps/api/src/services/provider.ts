@@ -1,4 +1,4 @@
-﻿import {
+import {
   ProviderRouter,
   PROVIDER_SPECS,
   upstreamStatus,
@@ -37,6 +37,7 @@ import {
   runToolCalls,
 } from "./mcp-agent.js";
 import { WEB_SEARCH_TOOL } from "./web-search.js";
+import { PYTHON_TOOL } from "./python-sandbox.js";
 
 const tokenCounter = new TokenCounter();
 
@@ -730,27 +731,40 @@ export class ProviderService {
     const wantsSearch = request.webSearch === true;
 
     /*
-     * The gateway's own tool surface: MCP tools (when enabled) plus web search.
+     * Python is the second gateway built-in, independent of MCP exactly like
+     * search: opt-in per request (`python: true`), no registered server, no
+     * `mcp.invoke` permission. The containment is the sandbox container the
+     * runner lives in, not a role check; if it is down the tool RESULT says
+     * so and the turn still completes.
+     */
+    const wantsPython = request.python === true;
+
+    /*
+     * The gateway's own tool surface: MCP tools (when enabled) plus web search
+     * and the python sandbox.
      *
      * Built as normalized `ToolDefinition`s rather than mixing shapes. MCP tools
      * arrive as `McpToolDefinition` and go through `mergeTools`, which converts
-     * and namespaces them; web search is already a plain definition, so it is
-     * merged in afterwards. Keeping the two conversions separate is what avoids
-     * one function needing to understand both.
+     * and namespaces them; web search and python are already plain definitions,
+     * so they are merged in afterwards. Keeping the conversions separate is what
+     * avoids one function needing to understand all of them.
      *
-     * `hasGatewayTools` is what lets the loop continue for a SEARCH call on a
-     * request that never asked for MCP — previously the loop stopped whenever
-     * `mcpCtx` was null, so a search call would have been returned to the caller
-     * as an unknown tool instead of being executed.
+     * `hasGatewayTools` is what lets the loop continue for a SEARCH or PYTHON
+     * call on a request that never asked for MCP — previously the loop stopped
+     * whenever `mcpCtx` was null, so such a call would have been returned to the
+     * caller as an unknown tool instead of being executed.
      */
     const merged = mcpCtx ? mergeTools(request.tools, mcpCtx.tools) : (request.tools ?? []);
     const takenNames = new Set(merged.map((t) => t.name));
-    const withSearch =
+    let withBuiltins =
       wantsSearch && !takenNames.has(WEB_SEARCH_TOOL.name)
         ? [...merged, WEB_SEARCH_TOOL as ToolDefinition]
         : merged;
-    const hasGatewayTools = (mcpCtx?.tools.length ?? 0) > 0 || wantsSearch;
-    const effectiveTools = withSearch.length > 0 ? withSearch : undefined;
+    if (wantsPython && !takenNames.has(PYTHON_TOOL.name)) {
+      withBuiltins = [...withBuiltins, PYTHON_TOOL as ToolDefinition];
+    }
+    const hasGatewayTools = (mcpCtx?.tools.length ?? 0) > 0 || wantsSearch || wantsPython;
+    const effectiveTools = withBuiltins.length > 0 ? withBuiltins : undefined;
 
     let messages = request.messages;
     let round = 0;

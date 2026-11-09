@@ -8,7 +8,10 @@
 # per-workspace node_modules (with @waypoint symlinks) and devDependencies such
 # as @types/node are needed by tsc, and a partial tree breaks them.
 # ─────────────────────────────────────────────────────────────────────
-FROM oven/bun:1 AS base
+# Pinned to the same version as .bun-version and pps/api/Dockerfile; see the note there.
+# This stage only builds the SPA (the runner is nginx), so the pin matters less here, but a
+# version that differs per Dockerfile is a trap for the next person.
+FROM oven/bun:1.4.4 AS base
 WORKDIR /app
 
 # ── deps ──
@@ -18,6 +21,13 @@ RUN bun install --frozen-lockfile || bun install
 
 # ── build ──
 FROM base AS builder
+# The About dialog reports this build's commit count and SHA, which the
+# `waypoint:about-manifest` plugin reads from `.git` (copied in by the deps
+# stage). The base image ships no git binary, so without this the dialog tells
+# every visitor the build has 0 commits and no hash.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=deps /app ./
 RUN bun run --filter @waypoint/web build
 
