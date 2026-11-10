@@ -29,6 +29,16 @@ interface ProviderModelDetail {
   context_length?: number;
   max_output_tokens?: number;
   pricing?: unknown;
+  /** models.dev says the model can think. */
+  reasoning?: boolean;
+  /** Input/output modalities (text, image, audio, video, pdf). */
+  modalities?: unknown;
+  /**
+   * models.dev's `reasoning_options`, passed through as-is: it is a list of
+   * `{type:"toggle"}` / `{type:"effort", values:[...]}` entries, and the chat
+   * composer turns the effort values into its thinking-level control.
+   */
+  reasoning_options?: unknown;
 }
 
 providerRoutes.use("*", authMiddleware);
@@ -97,15 +107,27 @@ providerRoutes.get("/:provider/models", requirePermission("models.view"), async 
     const details: ProviderModelDetail[] = syncedIds
       .map((id) => byId.get(id))
       .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
-      .map((entry) => ({
-        id: entry.id,
-        name: entry.name,
-        limit: entry.limit,
-        context_length: entry.limit?.context,
-        max_output_tokens: entry.limit?.output,
-        pricing: entry.pricing,
-        enabled: !disabledSet.has(entry.id),
-      }));
+      .map((entry) => {
+        const config = (entry.config ?? null) as {
+          reasoning?: unknown;
+          reasoning_options?: unknown;
+          modalities?: unknown;
+        } | null;
+        return {
+          id: entry.id,
+          name: entry.name,
+          limit: entry.limit,
+          context_length: entry.limit?.context,
+          max_output_tokens: entry.limit?.output,
+          pricing: entry.pricing,
+          enabled: !disabledSet.has(entry.id),
+          ...(config?.reasoning === true ? { reasoning: true } : {}),
+          ...(Array.isArray(config?.reasoning_options)
+            ? { reasoning_options: config.reasoning_options }
+            : {}),
+          ...(config?.modalities ? { modalities: config.modalities } : {}),
+        };
+      });
 
     // A disabled model is filtered out of the catalog, so it would silently
     // vanish from this page — leaving its switch unreachable and the model

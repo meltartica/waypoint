@@ -144,6 +144,8 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         temperature: request.temperature,
         top_p: request.topP,
         stream: false,
+        // `as any`: the SDK's union omits values models.dev publishes ("max").
+        ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort as any } : {}),
         ...this.toolFields(request),
       },
       // The caller's disconnect must cancel the upstream generation, not just
@@ -188,6 +190,8 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         max_tokens: request.maxTokens,
         temperature: request.temperature,
         stream: true,
+        // `as any`: the SDK's union omits values models.dev publishes ("max").
+        ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort as any } : {}),
         ...(this.options.streamUsage ? { stream_options: { include_usage: true } } : {}),
         ...this.toolFields(request),
       },

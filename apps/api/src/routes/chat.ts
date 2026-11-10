@@ -15,6 +15,10 @@ import {
   personalPrompt,
 } from "../services/prompt-personalization.js";
 import { recordQuickAnswerUse } from "./quick-answers.js";
+import { TokenCounter } from "@waypoint/adapters";
+import { WEB_SEARCH_TOOL } from "../services/web-search.js";
+import { PYTHON_TOOL } from "../services/python-sandbox.js";
+import { loadMcpContext } from "../services/mcp-agent.js";
 
 export const chatRoutes = new Hono();
 
@@ -292,6 +296,41 @@ async function buildMessages(
  * own calls are unaffected. It also resolves the caller's role permissions, which
  * the `mcp.invoke` check below depends on.
  */
+/**
+ * What the NEXT message will cost in prompt tokens, split by source.
+ *
+ * The composer's context panel needs three numbers it cannot compute itself:
+ * the personalization system prompt (assembled server-side from the caller's
+ * memories, knowledge, skills and quick answers), the tool definitions the
+ * request will advertise, and the model's window. The transcript's own message
+ * tokens are the client's to add.
+ *
+ * `?tools=web_search,python&mcp=1` mirrors the composer's toggles, so the number
+ * matches the request that is about to be sent rather than a worst case.
+ */
+chatRoutes.get("/chat/context", requireCaller("openai"), async (c) => {
+  const userId = c.get("userId") as string;
+  const requested = (c.req.query("tools") ?? "").split(",").filter(Boolean);
+  const wantsMcp = c.req.query("mcp") === "1";
+  const counter = new TokenCounter();
+
+  const personal = await personalPrompt(userId, "", { personalize: true });
+  const systemPromptTokens = personal.system ? counter.countTokens(personal.system) : 0;
+
+  const definitions: unknown[] = [];
+  if (requested.includes("web_search")) definitions.push(WEB_SEARCH_TOOL);
+  if (requested.includes("python")) definitions.push(PYTHON_TOOL);
+  if (wantsMcp) {
+    const ctx = await loadMcpContext(true);
+    for (const tool of ctx?.tools ?? []) {
+      definitions.push({ name: tool.name, description: tool.description, parameters: tool.inputSchema });
+    }
+  }
+  const toolTokens = definitions.length > 0 ? counter.countTokens(JSON.stringify(definitions)) : 0;
+
+  return c.json({ success: true, data: { systemPromptTokens, toolTokens } });
+});
+
 chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
   const body = await c.req.json();
 
@@ -376,6 +415,12 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
      * false, no script ever runs and nothing about the request changes.
      */
     python: z.boolean().optional(),
+    /*
+     * Gateway extension: reasoning effort for models that expose thinking
+     * levels (models.dev's `reasoning_options` effort values). Passed through to
+     * adapters that understand it; ignored by the rest.
+     */
+    reasoning_effort: z.enum(["low", "medium", "high", "max"]).optional(),
     /*
      * Gateway extension: attachments to ingest before routing.
      *
@@ -640,6 +685,7 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
               ...(parsed.data.mcp_servers?.length ? { mcpServers: parsed.data.mcp_servers } : {}),
               ...(parsed.data.web_search ? { webSearch: true } : {}),
               ...(parsed.data.python ? { python: true } : {}),
+              ...(parsed.data.reasoning_effort ? { reasoningEffort: parsed.data.reasoning_effort } : {}),
             })) {
               if (event.type === "text") {
                 controller.enqueue(frame(chunk({ content: event.delta })));
@@ -753,6 +799,7 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
       ...(parsed.data.mcp_servers?.length ? { mcpServers: parsed.data.mcp_servers } : {}),
       ...(parsed.data.web_search ? { webSearch: true } : {}),
       ...(parsed.data.python ? { python: true } : {}),
+      ...(parsed.data.reasoning_effort ? { reasoningEffort: parsed.data.reasoning_effort } : {}),
     });
 
     return c.json({
@@ -784,6 +831,7 @@ chatRoutes.post("/chat/completions", requireCaller("openai"), async (c) => {
         prompt_tokens: response.usage.inputTokens,
         completion_tokens: response.usage.outputTokens,
         total_tokens: response.usage.totalTokens,
+        cache_read_input_tokens: response.usage.cacheReadTokens ?? 0,
       },
       waypoint: {
         provider: response.provider,

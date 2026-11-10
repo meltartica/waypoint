@@ -318,7 +318,14 @@ export class OpenAICodexAdapter implements ProviderAdapter {
          * it), and an API-key account may name any model at all, so it is left
          * untouched rather than risk turning a working call into a hard failure.
          */
-        ...(usingApiKey ? {} : { reasoning: { summary: "auto" } }),
+        ...(usingApiKey
+          ? {}
+          : {
+              reasoning: {
+                summary: "auto",
+                ...(request.reasoningEffort ? { effort: request.reasoningEffort } : {}),
+              },
+            }),
         // `max_output_tokens` is **not** accepted by the ChatGPT backend — it
         // answers `400 Unsupported parameter: max_output_tokens`, failing the
         // whole request. The platform Responses API does accept it. Codex's own

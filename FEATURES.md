@@ -1779,3 +1779,495 @@ and 1280x800. At each one the document and body do not scroll (`scrollHeight == 
 there is no page-level scroll area, the message list is the scroller (`scrollHeight >
 clientHeight`), and the composer's bottom edge stays inside the viewport. Fixture cleaned up
 afterwards.
+
+## Round: the chat sidebar foot is two rows, not seven
+
+**The five per-tab shortcut rows are gone.** The chat sidebar carried "Assistant" plus one row
+per settings tab (Memory, Quick answers, Knowledge, Skills, Scheduled tasks) plus "Back to
+Console" - seven rows at the foot of the column, roughly 160px, all of it taken from the
+conversation history, which is the only thing this sidebar exists to show. Those five rows
+duplicated the panel's OWN tab bar: every destination was already one click away inside the
+dialog the first row opens. The foot is now "Assistant" and "Back to Console"; the panel's tabs
+are the navigation and the row is the door.
+
+Alternatives considered and rejected: a popover submenu on the Assistant row (a second click for
+destinations the dialog already lists), a horizontal icon strip (still a row, still duplicates
+the tab bar) and moving the entries into the user menu (discoverable only if you already know
+what "Assistant" means). One row plus the dialog's tabs is the smallest surface that keeps every
+destination reachable.
+
+Verified on the published bundle (6/6): none of the five removed titles appear anywhere in the
+sidebar, "Assistant" and "Back to Console" are present, the history scroller now occupies 486px
+of the 800px column (61%), and the Assistant row still opens the panel with its six tabs.
+
+## Round: search becomes a dialog with three scopes, and Settings moves into the user menu
+
+**The sidebar foot is one row now.** "Assistant" was renamed "Settings" and moved into the user
+menu below Notifications - it is an account-level surface, and the sidebar foot is chrome for
+the conversation list. `Back to Console` is the only foot row left.
+
+**Search moved into the sidebar header as a glyph beside "Waypoint".** The field at the foot of
+the history column competed with the list for height and could only search one scope at a time.
+The glyph opens a `ResponsiveDialog`: a centred dialog on a desktop, a bottom drawer on a
+phone, with `snapPoints={[0.5, 0.92]}` so the sheet can rest at half height while typing and be
+pulled up to read results. `ResponsiveDialog` gained an optional `snapPoints` prop for the
+drawer branch; the dialog branch ignores it.
+
+**Three scopes, one row shape.** `GET /conversations/search?q=&scope=chats|messages|documents`
+is registered BEFORE `/:id` (Hono dispatches to the first pattern, so a later `/search` would
+be read as a conversation id). Each scope is bounded at 20 rows:
+- `chats` - conversation titles.
+- `messages` - conversations with a matching message; the FIRST match in each thread plus the
+  surrounding snippet, so a row says why it matched.
+- `documents` - knowledge entries. The body column is AES-256-GCM ciphertext, so `contains`
+  cannot run in SQL; the user's own entries are bounded (200) and matched after decryption, the
+  same shape the prompt builder uses.
+A result row is the requested shape: kind icon, title, the matching line beneath it, and the
+date on the right (time for today, short date otherwise).
+
+**Client side, built for "no matter how many".** Results are cached per `(scope, query)` for
+five minutes in memory AND in `sessionStorage` (40 entries max, dropped silently if the quota
+refuses), so retyping a query or reopening the dialog costs no round trip - verified: the same
+query twice produced ONE network call. Requests are debounced 200ms and stale responses are
+dropped by sequence number, so a fast typist never sees an older answer overwrite a newer one.
+Loading renders shadcn `Skeleton` rows (five), and a Clear button appears only while the field
+has text.
+
+Verified on the published bundle. Desktop (19/19): the glyph sits right of the brand (brand
+16+224, glyph at 244), no search field remains in the history column, the dialog opens, the
+filter group reads Chats/Messages/Documents and sits ABOVE the input, skeletons render while a
+delayed request is in flight, results carry an icon and a date, the messages scope returns the
+matching line, Clear empties the field, the cache lands in sessionStorage and a repeat query is
+served from it, and Settings appears in the user menu directly below Notifications and opens the
+panel. Mobile (5/5): the drawer opens from the sheet-scoped glyph, carries `data-snap-points`,
+shows the swipe handle, renders the filters and returns results. No console errors.
+
+## Round: the scope filter is a ToggleGroup, and All is the default
+
+**The filter was a `ButtonGroup`; the docs draw the line the other way.** A `ButtonGroup` groups
+buttons that PERFORM an action; a `ToggleGroup` groups buttons that TOGGLE A STATE. The scope
+filter is a state (which corpus is being searched), so it is now a single-select `ToggleGroup`
+with `spacing={0}` and `variant="outline"`, which joins the segments into one segmented control.
+The group is labelled `aria-label="Search scope"` as the docs recommend, and clicking the active
+segment does NOT clear the selection - the `onValueChange` guard ignores an empty array, so a
+scope is always chosen.
+
+**All is the first item and the default.** `scope=all` searches conversations by title OR
+message (with the matching line as the snippet) plus knowledge documents, merges the two sides
+and orders by date, so the newest hit is first regardless of corpus. Each side is bounded
+separately before the merge, or one corpus with thousands of matches would crowd the other out.
+
+Verified on the published bundle (7/7): the control is a `ToggleGroup`, the items read
+All/Chats/Messages/Documents, All is pressed on open (`aria-pressed` true, the others false),
+clicking the active segment keeps it pressed, selecting Messages leaves exactly one pressed, and
+results still render through the ToggleGroup-driven scope. API: `scope=all` for "deployment"
+returned the knowledge document, and for "rail" returned the matching message row. No console
+errors.
+
+## Round: rail offset, real identity, and the assistant surfaces move into chat
+
+**The jump rail no longer sits on the text or the scrollbar.** It moved from `end-1` to `end-3`
+(clear of the ~10px scrollbar) and the transcript content reserves `pe-9` (36px) on the right,
+so a message's text stops before the rail instead of running under it. Measured on a four-turn
+conversation: content padding-right 36px, rail at x=1220 against a message column ending at
+1212.
+
+**The user's own row is the real account.** The transcript used a generic `User` glyph and the
+literal word "You"; it now renders `UserAvatar` (the same component the sidebar and profile menu
+use, initials coloured per identity) and the account's name from `/auth/me`. Verified: "Test
+Admin" and the "TA" initials in the user row.
+
+**Provider name and model badge breathe.** `MessageHeader` gained `gap-1.5`; measured 6px
+between the name and the badge.
+
+**Scheduled tasks and Skills moved into chat**, one row below New chat/New folder, same design
+(ghost, half width, glyph plus label). They open the assistant panel on the `tasks` / `skills`
+tab - the panel already owns those surfaces, so the buttons are doors rather than a second
+implementation. Verified: the row sits below New chat (112 > 72) and the panel opens with the
+tasks tab selected.
+
+**The console sidebar's Assistant group is gone** (Personalization, Skills, Scheduled tasks).
+Their console routes still exist for bookmarks; they are simply no longer advertised, because
+they are things you reach for while working in a conversation. Verified: no Personalization,
+Assistant or Skills text in the console nav.
+
+**The user row is a skeleton while `/auth/me` is in flight.** A placeholder name is a claim
+about who is signed in; three `Skeleton` shapes (avatar, name, email) hold the row instead, and
+the real name replaces them when the query lands. Verified at first paint (3 skeletons), then
+"Test Admin".
+
+## Round: Scheduled tasks and Skills are full nav rows, not a split toolbar
+
+**Each surface got its own line and the console's own row design.** They were two half-width
+ghost buttons sharing one row; they are now a `SidebarMenu` block with one `SidebarMenuButton`
+per entry - icon plus label, full width, stacked - which is exactly how the console sidebar
+rendered them before the Assistant group was removed. The chat column reads as the same product
+instead of inventing a compact variant for itself.
+
+Verified on the published bundle (10/10): both rows exist, each sits on its own line (tasks
+y=112 h=32, skills y=144), both are full width (264px) at the same x (12), each is a
+`SidebarMenuButton` carrying an icon and a label span, and clicking Scheduled tasks opens the
+assistant panel with the tasks tab selected.
+
+## Round: tasks and skills become chat pages, and the settings panel gets a real scroll
+
+**Scheduled tasks and Skills are pages, not panel tabs.** `/chat/tasks` and `/chat/skills` render
+the console's own page components inside the chat shell, and the two sidebar rows navigate there
+instead of opening a dialog. The console routes are gone (the legacy `/tasks` and `/skills`
+redirects point at the chat paths), and the panel's `skills`/`tasks` tabs and their components
+were deleted rather than left dead: the tab store now types only the four settings tabs, so a
+caller cannot ask for a surface that no longer lives there.
+
+**Search closes the sidebar on a phone.** The search dialog is a sibling of the `Sidebar`, not a
+child: on mobile the sidebar is a Sheet, and closing the sheet unmounts its subtree - a dialog
+mounted inside it was destroyed by the very click that opened it. `openSearch` calls
+`setOpenMobile(false)` (the mobile state, not the desktop `open`) and then opens the dialog.
+Verified: the sheet's `data-open` is gone and the drawer is present.
+
+**The panel's tab strip is hand-built.** The registry `TabsList` used `flex-none` items, so they
+kept their own widths and left a ragged gap on a wide dialog, and on a phone they wrapped out of
+the strip. The replacement is a `role="tablist"` with `flex-1 min-w-fit` items - equal shares
+when there is room, never narrower than the label - inside `overflow-x-auto`, which scrolls the
+strip inside itself instead of spilling past the dialog. Verified: four tabs at 179px each on a
+1280px window; on a 390px phone the strip measures 326px inside a 358px dialog.
+
+**The body scrolls for real.** `DialogContent` is now `grid-rows-[auto_minmax(0,1fr)]`, so the
+header is the auto row and the tabbed body takes the rest and may shrink; the body is a
+`ScrollArea` (`min-h-0 flex-1`). Before, every grid row sized to its content, the body grew past
+the dialog's max height, and `overflow-hidden` cut the list off with no way to reach the rest.
+Verified in a 500px-tall window: viewport client 281px against scroll 738px.
+
+**The footer is gone**, with its "Personalization mirrors the console. Tasks live at Scheduled
+tasks." note, the "Open Scheduled tasks" button and the border above them.
+
+## Round: the composer is the ai-elements Prompt Input
+
+**The composer now follows the Prompt Input composition** (InputGroup + InputGroupTextarea +
+InputGroupAddon, with Attachment for staged files):
+
+- The textarea carries the docs' `p-3`.
+- **Attach** is a circular `outline` `icon-sm` button with a plus glyph (`aria-label="Attach
+  files"`), replacing the paperclip text button.
+- **Send** is a circular `default` `icon-sm` button with an arrow-up glyph, replacing the
+  labelled Send button. The label is gone because the glyph is the convention and the row is
+  tight; `aria-label` keeps it named.
+- **Staged files are `Attachment` cards** (media, title, size, remove action) inside an
+  `AttachmentGroup`, instead of hand-rolled bordered spans. The `attachment` component was
+  installed for this; the CLI re-imported `cn` from the `cn` package in `button.tsx` and
+  `attachment.tsx`, both normalized back to `@/lib/utils`.
+- The gateway-specific controls (Tools, Search, Python, provider and model pickers, the
+  character counter) stay in the addon row: the Prompt Input is the shell, and those are this
+  product's own affordances.
+
+Verified on the published bundle (11/11): textarea padding computes to 12px, the attach button
+is circular with a border and a glyph, Send is circular, a staged file renders as one
+`Attachment` showing "notes.txt | 11 B" with a remove action that clears it, and the composer
+still submits (the user row appears). No console errors.
+
+## Round: the "+" menu moves inside the composer, and the row below it goes away
+
+**The plus button is now at the bottom-left INSIDE the prompt input**, not in a separate row
+under it. The `DropdownMenu` moved into the `InputGroupAddon` as an `InputGroupButton`
+(`icon-sm`, `outline`, `rounded-full`, `aria-label="More actions"`), the menu opens upward
+(`side="top"`) because the trigger sits at the bottom edge, and the `mt-1 flex justify-end`
+row that used to hold it - a full-width strip with a small button at the right and empty space
+across the rest - is deleted.
+
+The attach action moved into that menu as its first item ("Attach files"), so removing the
+standalone attach button cost no capability.
+
+The old comment claimed a `DropdownMenu` inside `InputGroupAddon` crashed the React root with
+"Base UI error #31". That diagnosis was wrong: #31 is `MenuGroupContext is missing`, thrown by a
+`DropdownMenuLabel` outside a `DropdownMenuGroup` - which the menu now always wraps. The menu
+opens from inside the addon with no console or page errors.
+
+Verified on the published bundle (8/8): the addon holds exactly `["More actions", "Send"]`, no
+row exists below the composer, the menu opens from the composer and upward, it carries "Attach
+files", Model and Tools, and the page keeps rendering with no console errors after opening it.
+
+## Round: the mobile composer sits 8px from the bottom edge
+
+The chat shell left 32px under the composer on a phone: a 16px strip because `SidebarInset` was
+`h-[calc(100dvh-1rem)]` even on mobile (where the inset has no margin to account for), plus the
+wrapper's `pb-4`. Both are now mobile-aware: the inset is `h-[100dvh] md:h-[calc(100dvh-1rem)]`
+and the page wrapper is `pb-2 lg:pb-4`. Desktop keeps its 1rem inset margin and 16px pad, so the
+card-in-shell look survives there.
+
+Measured at 390x844: the composer's bottom edge moved from 32px above the viewport edge to 8px.
+At 1280x800 the desktop classes are byte-identical to before, so nothing moved there.
+
+## Round: a Tools popup, and a context ring in the composer
+
+**Tools moved into their own popup.** MCP tools, web search and Python were a group inside the
+"+" menu; they are now an oval trigger beside the "+" (same outline/rounded design, widened for
+its label: a wrench glyph plus "Tools") opening a menu with the three checkboxes. The "+" menu
+keeps attach, model and commands.
+
+**A context ring with the token count.** The composer shows a 20px ring (stroke-dasharray arc on
+a muted track) and the total context tokens used to its right, pinned before Send by `ms-auto`.
+`used` is the sum of every turn's reported total tokens in the conversation; `limit` is the
+model's own context window from the catalog (`limit.context`, falling back to
+`context_length`), fetched alongside the model names. The title spells both out: "232 of
+1,000,000 context tokens used".
+
+**Colour by ratio against that maximum**: green under half, amber past half, red past 80%, so
+the warning arrives while there is still room to act on it.
+
+Verified on the published bundle: the addon holds `["More actions", "Tools", "Send"]`, the Tools
+trigger carries its label, its popup lists the three tools, the ring renders two circles with a
+coloured arc and a count beside it, and opening a saved conversation shows 232 tokens with the
+arc drawn against the model's 1M window (dasharray `0.0117 50.27`) and the title naming the
+limit. No console errors.
+
+## Round: the ring caption is a percentage, and Tools is a real oval
+
+**The context ring now shows a percentage, not a token count.** `<1%` while the conversation is
+tiny, `23%` once it is not, and `-` when the model reports no window (a percentage of an unknown
+maximum would be a lie). The title still carries the absolute numbers - "232 of 1,000,000 context
+tokens used" - because a percentage alone cannot tell you how much room is left in real terms.
+
+**The Tools trigger is an oval.** It used `size="icon-sm"`, a square size whose fixed width
+clipped the "Tools" label; it is `size="sm"` now, so the button sizes to its icon plus label
+(measured 73x32) with the same outline/rounded design as the "+" beside it.
+
+## Round: Tools is a menu on a desktop and a drawer on a phone
+
+**The Tools control is responsive.** `ToolsMenu` branches on `useIsMobile()`: a pointer device
+gets the anchored `DropdownMenu` it had, and touch gets a `Drawer` with
+`snapPoints={[0.4, 0.7]}` - a menu anchored to a button at the very bottom edge of a phone
+screen opens over the on-screen keyboard and is awkward to reach, while a bottom sheet is where
+the thumb already is.
+
+The drawer's rows are icon + label + hint + `Switch`, not menu checkboxes: a checkbox row is a
+menu part, and a drawer is not a menu. Both shells share one `rows` array, so the three
+capabilities and their handlers cannot drift apart between them.
+
+Verified on the published bundle (8/8): desktop opens a menu with the three tools and no drawer;
+mobile opens a drawer carrying `data-snap-points`, a "Tools" title, three `role="switch"` rows,
+and flipping Web search writes `waypoint.quickchat.search=true`.
+
+## Round: the Tools drawer gets its handle and card rows
+
+**The swipe handle is back.** `DrawerContent` renders `DrawerSwipeHandle` only when the root is
+given `showSwipeHandle`, and the Tools drawer was missing it - a sheet with snap points and no
+grab affordance looks like it cannot be pulled. `showSwipeHandle` is set now (verified: one
+`[data-slot="drawer-swipe-handle"]`).
+
+**The description is gone.** The sheet is a control panel, not a document; the title names it and
+the rows explain themselves.
+
+**Each capability is its own card.** One bordered (`1px`), rounded (`14px`) card per row with a
+`10px` vertical gap, an icon in a muted 36px tile so the three rows share a left edge regardless
+of glyph width, and the switch on the right. A drawer row inside a sheet reads as a list item; a
+card reads as a switch a thumb can hit.
+
+## Round: the Tools drawer's spacing and card surface
+
+**The gap under the title is now the same as everywhere else.** `DrawerHeader` ends with `pb-0`
+and the cards had no top padding, so the first card touched the title. The cards container is
+`pt-4`, matching the header's own 16px padding: measured 16px between the title's bottom and the
+first card, the same as the side padding.
+
+**The cards use `bg-muted`, not `bg-card`.** In this theme `--card` and `--popover` are the SAME
+value (`0.205` in dark), so a card painted `bg-card` inside a sheet is invisible - which is why
+the docs' drawer examples use the muted surface for content inside a drawer. Measured: card
+`oklch(0.269)` against the sheet's `oklch(0.205)`, a visibly lighter tile; the light theme's
+`0.97` muted still separates from a white sheet.
+
+## Round: the drawer's tool icons are sized for the card, not the menu
+
+Icons in the Tools rows were stored as ELEMENTS at `size-3.5`, so the drawer inherited a 14px
+glyph meant for a menu row beside 12px text. The rows now store the icon COMPONENT and each
+shell sizes it: 14px in the dropdown row, 20px inside a 40px tile in the drawer card. The tile
+is `bg-background` rather than `bg-muted` - on a `bg-muted` card a muted tile is the same colour
+as its parent and disappears. Measured: 20x20 glyph, 40px tile, tile background differs from the
+card.
+
+## Round: room under the drawer's last card, and a tighter phone gutter
+
+**The Tools drawer reserves space below its last card.** The cards list is `pb-10` (40px) and
+`overflow-y-auto` with `min-h-0 flex-1`: on a tall phone the sheet already leaves ~51px under the
+last card, but on a shorter screen the content was taller than the sheet's visible area and the
+last card ran into the window edge. Now the list scrolls instead of clipping, and the padding
+guarantees the gap.
+
+**The phone gutter is 8px, matching the bottom.** The chat page wrapper was `px-4` (16px each
+side); it is `px-2` on mobile and keeps `lg:px-6` on desktop, and the transcript's right reserve
+for the jump rail dropped from 36px to 32px (`pe-8 lg:pe-9`) - still clear of the 20px rail that
+spans 12..32px. Measured: the composer sits 8px from each edge on a 390px screen.
+
+## Round: the Tools drawer hugs its content, so the bottom padding finally shows
+
+**The snap points were the reason the padding was invisible.** With `snapPoints`, the drawer's
+CSS forces `--drawer-content-height: 100dvh`: the sheet is always a full viewport tall and is
+translated up by the snap offset, so its bottom edge lives OFF-SCREEN and the content's
+`padding-bottom` is never visible. Worse, on a 667px-tall phone the content (title + three cards)
+is taller than the 40% snap's visible area, so the last card ended 20px BELOW the viewport -
+measured `lastBottom 687` against `vh 667`.
+
+The Tools drawer is now an auto-height sheet (`showSwipeHandle`, no `snapPoints`): it hugs its
+content, its rounded bottom edge sits on the window bottom, and the cards' `pb-10` gives a
+visible 40px below the last card. Verified at 390x667 and 390x844: gap 40px on both, popup bottom
+equals the viewport height, swipe handle present.
+
+Snap points stay on the SEARCH drawer, where the content is variable and a full-height sheet is
+the point. For a three-row control panel they bought nothing and cost the bottom edge.
+
+## Round: the jump rail hugs the phone edge
+
+The rail sat 12px in from the scroller's right edge on every screen, and the transcript reserved
+36px for it. On a 390px phone that is a tenth of the width spent on a 4px bar. The rail is
+`end-1 lg:end-3` now and the content reserves `pe-6 lg:pe-9`: 4px + 24px on a phone (the rail's
+20px hit area fits exactly inside the reserve), unchanged 12px + 36px on desktop, where there is
+room and the scrollbar is not an overlay.
+
+Measured relative to the scroller: mobile rail 4px from the edge with 24px reserved, desktop
+12px with 36px. The text still ends where the rail begins, so nothing overlaps.
+
+## Round: the model picker is its own popover/drawer, with thinking levels
+
+**The model selector left the "+" menu.** Provider tabs, a two-column grid of model cards and a
+segmented thinking control do not fit in a menu, so `ModelMenu` is its own control beside Tools:
+a `Popover` on a desktop, an auto-height `Drawer` (swipe handle) on a phone. Its trigger is the
+provider logo plus the selected model's name, truncated.
+
+Inside: **provider tabs** (one button per connected provider, `role="tab"`), **model cards two per
+row** (`grid-cols-2`, each card the display name over its context window, selected state on a
+primary tint), and **thinking levels** as a second segmented control.
+
+**The levels come from models.dev, not from a hard-coded list.** The models payload now carries
+`reasoning` and `reasoning_options` (lifted from each `ModelPrice.config`), and the composer turns
+the `effort` values into buttons: DeepSeek V4.1 Flash publishes `low / high / max`, so it gets
+Default + three levels; a model that publishes none gets no control at all.
+
+**The level is wired end to end**, not a decorative switch: `reasoning_effort` travels from the
+composer through the chat route into the OpenAI-compatible adapter (`reasoning_effort` in the
+body) and the Codex adapter (`reasoning.effort`). Verified by intercepting the request: the body
+carries `reasoning_effort: "high"` after choosing High.
+
+Verified on the published bundle: the composer addon holds `["More actions", "Model", "Tools",
+"Send"]`, the trigger reads "DeepSeek V4.1 Flash", the desktop popover shows 9 provider tabs, 20
+model cards at 144px each in a two-column grid, and four thinking levels (Default / Low / High /
+Max) for a reasoning model; choosing High persists `waypoint.quickchat.thinking="high"`. Mobile:
+the drawer opens with the same tabs, cards, levels and swipe handle.
+
+## Round: provider buttons, compact windows, capability icons
+
+**Providers are individual buttons now**, not a segmented strip: five to ten separate
+destinations are not one mutually-exclusive scale, and a wrapped row of `Button`s (each with the
+provider's logo, `secondary` when selected, `outline` otherwise) reads that way at any width.
+
+**Context windows are formatted**: `formatWindow` prints `1M` for 1,000,000 and `128k` for
+128,000, so a card's second line is a size rather than a seven-digit number.
+
+**Capability icons** come from models.dev's `modalities.input` (now carried by the models
+payload): text, image, audio, video and pdf each get a glyph beside the window, with the full
+list in the `title`. DeepSeek V4.1 Flash shows text + image.
+
+Verified on the published bundle (6/6): no provider tablist, the provider renders as a button
+with its logo, the DeepSeek card reads "1M", two capability icons render, and the thinking levels
+are still there.
+
+## Round: the composer's triggers fit a phone
+
+**Tools is icon-only on a phone.** The oval with its "Tools" label cost ~50px of a 390px row;
+the drawer trigger now carries just the wrench there and keeps the label on a pointer device.
+
+**Tools sits to the LEFT of Model** in the addon, so the row reads "+ , Tools, Model, ... ring,
+Send" on both shells.
+
+**The mobile model trigger is compact**: the family prefix is dropped and the thinking level is
+appended in bold, so "DeepSeek V4.1 Flash" at level High reads **V4.1 Flash High**. A one-word
+name is left alone rather than becoming empty, and the desktop trigger keeps the full name.
+
+Verified on the published bundle (7/7): both shells order the addon +, Tools, Model, Send; the
+desktop Tools keeps its label while the mobile one renders no text; the mobile model button reads
+"V4.1 Flash High" with no "DeepSeek" prefix and the level in a `font-semibold` span.
+
+## Round: the "+" becomes attach tiles, and commands move to the composer
+
+**Tools is a circle on a phone.** The icon-only variant still carried `size="sm"`, whose padding
+made it an oval; the mobile trigger is `icon-sm` now (measured 32x32) and the desktop one keeps
+`sm` with its label.
+
+**The model trigger says "Default" when no level is chosen**, so it always reads
+"V4.1 Flash Default" or "V4.1 Flash High" - never a name with an unexplained gap.
+
+**The "+" menu is three attach tiles and a prompts card.** Gallery, Camera and File are square
+cards with the icon above its label, and saved prompts sit in their own bordered card below them
+with the save action inside it. One hidden input serves all three: `accept` and `capture` are set
+on the element just before the click, so Gallery opens an image picker, Camera asks for the
+camera, and File accepts everything the gateway ingests. The old menu's dividers and the commands
+group are gone.
+
+**The "+" is responsive like Model and Tools**: a popover on a desktop, an auto-height drawer
+with a swipe handle on a phone.
+
+**Slash commands moved to the composer.** They appear in a popup above the input only while the
+text starts with "/", anchored `inset-x-0` to the form so it matches the composer's width exactly
+(measured 936 vs 936) and grows with it; clicking one inserts `/name ` and refocuses the field.
+The popup disappears the moment the text no longer starts with "/".
+
+Verified on the published bundle (14/14): the plus popover holds the three tiles and the prompts
+card and no commands; the slash popup lists help/new/clear, matches the composer width, inserts
+on click and hides when cleared; mobile shows a 32x32 circle for Tools, "V4.1 Flash Default", and
+a plus drawer with the tiles.
+
+## Round: the attach and tool icons are the icons, not tiles
+
+The Gallery / Camera / File tiles and the Tools drawer cards wrapped each glyph in a muted
+`size-9` / `size-10` square. Both wrappers are gone: the icon itself is the visual, sized 24px
+(`size-6`) and coloured `text-muted-foreground`. Measured: the plus tile's glyph is 24x24 and its
+parent is the plain `text-muted-foreground` span, with no background or border of its own.
+
+## Round: the context ring opens a panel with the prompt breakdown
+
+**The composer's ring is now a button.** Clicking it opens the context panel: a popover on a
+desktop, a drawer (swipe handle) on a phone, like the other composer controls.
+
+**The panel** shows, in order:
+- a card with the **percentage of the context window** and a 48px ring in the same green / amber
+  / red tone as the composer;
+- the **predicted prompt**, split by source: "System Prompt 8.5K · Tools 26K · Messages 667K";
+- a section header and **three stat cards** - Total input, Output, Cache hit - each with the value
+  on top (formatted k / M / B / %) and its label below.
+
+**The two numbers the client cannot compute come from the gateway.** `GET /v1/chat/context`
+counts the personalization system prompt (`personalPrompt` for this caller) and the tool
+definitions the request will advertise (`?tools=web_search,python&mcp=1` mirrors the composer's
+toggles) with the same `TokenCounter` the adapters use. The message figure is the transcript's own
+sum. The usage frames now also carry `cache_read_input_tokens`, so the cache-hit card is a real
+ratio rather than a placeholder.
+
+Verified on the published bundle (11/11): the popover opens on desktop with the percentage card,
+two-circle ring, the three-part breakdown, the section header and exactly three cards labelled
+Total input / Output / Cache hit; the drawer opens on mobile with the same content and a handle.
+With web search enabled the Tools figure reads 79 tokens, so the toggle reaches the count.
+
+## Round: provider switching is instant, with a fade and skeletons
+
+**The delay was a refetch per switch.** Every provider click re-ran the models request and the
+list sat on stale or empty content until it landed. Models are now cached per provider in a ref:
+a switch back applies the cached payload in the same frame, and opening the menu prefetches every
+connected provider once, so most switches are warm before the first click.
+
+**First visits show skeletons**, six muted cards with two shimmering lines each, instead of an
+empty grid or the previous provider's models.
+
+**The grid animates**: `key={provider}` plus `animate-in fade-in-0 slide-in-from-bottom-1
+duration-200`, so a switch reads as a change rather than a freeze.
+
+Verified on the published bundle (4/4): the popover opens, the grid carries the animation classes,
+switching to Groq renders its 12 cards immediately, and the switch issues NO request (5 model
+requests before and after - the prefetch had already warmed it).
+
+## Round: the model panel resizes smoothly instead of snapping
+
+**CSS could not do this alone.** The panel's body is `height: auto`, and `auto` to `auto` is not a
+value change, so `interpolate-size: allow-keywords` had nothing to interpolate - the popover
+jumped from 847px to 385px in one frame. The body is now measured: `useLayoutEffect` pins the old
+height, forces a reflow, then releases it to the new one with `height 300ms
+cubic-bezier(0.22,1,0.36,1)`, clearing the inline styles on `transitionend`.
+
+Measured across an opencode_zen -> Groq switch: 771 -> 540 -> 436 -> 385 over ~200ms, instead of
+771 -> 385 in one frame.

@@ -148,6 +148,14 @@ export interface ChatRequest {
    */
   webSearch?: boolean;
   /**
+   * Reasoning effort for models that expose thinking levels (models.dev's
+   * `reasoning_options` effort values, e.g. low / high / max).
+   *
+   * Passed through to adapters that understand it; a provider that does not is
+   * unaffected because the field is only sent when set.
+   */
+  reasoningEffort?: string;
+  /**
    * Advertise the gateway's `python` tool to the model.
    *
    * Runs the model's script in a dedicated sandbox container (stdlib only, no

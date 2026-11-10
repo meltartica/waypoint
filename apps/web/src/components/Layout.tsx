@@ -68,7 +68,7 @@ export default function Layout() {
         the composer sitting under the keyboard. The inset keeps its 1rem
         margin so the card-in-shell look survives.
       */}
-      <SidebarInset className="h-[calc(100dvh-1rem)] overflow-hidden">
+      <SidebarInset className="h-[100dvh] overflow-hidden md:h-[calc(100dvh-1rem)]">
         <header className="flex h-(--header-height) shrink-0 items-center gap-2 overflow-hidden border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
           {/*
             The page name shrinks and truncates; the controls on the right yield
@@ -113,7 +113,7 @@ export default function Layout() {
                   padding inside - and the chat root's `h-full` resolves against
                   this definite height.
                 */}
-                <div className="flex min-h-0 flex-1 flex-col px-4 lg:px-6 pt-4 pb-4">
+                <div className="flex min-h-0 flex-1 flex-col px-2 pt-3 pb-2 lg:px-6 lg:pt-4 lg:pb-4">
                   <Outlet />
                 </div>
               </div>

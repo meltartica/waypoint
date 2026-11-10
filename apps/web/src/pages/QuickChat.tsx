@@ -1,15 +1,19 @@
-import { useState, useEffect, useMemo, useRef, memo } from "react"
-import { useAccounts } from "@/hooks/useApi"
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, memo } from "react"
+import { useAccounts, useMe } from "@/hooks/useApi"
 import { buildCitationIndex, primaryCitation, type CitationIndex } from "@/lib/citations"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
@@ -33,6 +37,20 @@ import {
   MessageScrollerButton,
 } from "@/components/ui/message-scroller"
 import { useMessageScroller, useMessageScrollerVisibility } from "@shadcn/react/message-scroller"
+import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+  DrawerTrigger,
+} from "@/components/ui/drawer"
+import { Switch } from "@/components/ui/switch"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import {
   Combobox,
@@ -44,8 +62,15 @@ import {
   useComboboxAnchor,
 } from "@/components/ui/combobox"
 import {
-  Send,
-  User,
+  ArrowUp,
+  Server,
+  Boxes,
+  Image,
+  AudioLines,
+  Video,
+  Type,
+  FileText,
+  Camera,
   Zap,
   Wrench,
   Globe,
@@ -66,7 +91,17 @@ import {
   Share2,
 } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+} from "@/components/ui/attachment"
+import { UserAvatar } from "@/components/user-avatar"
 import {
   Message,
   MessageAvatar,
@@ -148,6 +183,15 @@ type Segment =
     }
   | { kind: "text"; key: string; text: string }
 
+/** One provider's model list, cached so a switch back is instant. */
+interface ModelsPayload {
+  models: string[]
+  names: Record<string, string>
+  limits: Record<string, number>
+  thinking: Record<string, { reasoning: boolean; efforts: string[] }>
+  modalities: Record<string, string[]>
+}
+
 interface Message {
   id: string
   role: "user" | "assistant"
@@ -162,6 +206,8 @@ interface Message {
   latency?: number
   /** Output tokens only, so TPS is not flattered by a long prompt. */
   outputTokens?: number
+  /** The cached part of this turn's prompt, for the context panel's hit rate. */
+  cacheReadTokens?: number
   /** Output tokens per second over the whole request. */
   tps?: number
   /** Time to first visible token, in ms. */
@@ -196,6 +242,13 @@ interface PendingFile {
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 
 /** One line of "what is this file and how big is it", for the chip. */
+function formatWindow(tokens: number): string {
+  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`
+  return String(tokens)
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
@@ -701,7 +754,7 @@ function MessageJumpRail({ messages }: { messages: Message[] }) {
   if (users.length < 2) return null
 
   return (
-    <div className="pointer-events-none absolute end-1 top-1/2 z-10 flex max-h-[70%] -translate-y-1/2 flex-col items-center justify-center gap-0.5">
+    <div className="pointer-events-none absolute end-1 top-1/2 z-10 flex max-h-[70%] -translate-y-1/2 flex-col items-center justify-center gap-0.5 lg:end-3">
       {users.map((m) => {
         const active = m.id === currentAnchorId
         return (
@@ -738,8 +791,742 @@ function MessageJumpRail({ messages }: { messages: Message[] }) {
   )
 }
 
+/**
+ * The Tools control: a menu on a desktop, a drawer on a phone.
+ *
+ * Three per-request capabilities, so the control is a small popup either way;
+ * what changes is the shell. A menu anchored to a button at the very bottom edge
+ * of a phone screen opens over the on-screen keyboard and is awkward to reach,
+ * so touch gets a bottom drawer with snap points instead. The drawer's rows use
+ * switches rather than menu checkboxes: a checkbox row is a menu part, and a
+ * drawer is not a menu.
+ */
+function ToolsMenu({
+  useMcp,
+  setUseMcp,
+  useSearch,
+  setUseSearch,
+  usePython,
+  setUsePython,
+}: {
+  useMcp: boolean
+  setUseMcp: (value: boolean) => void
+  useSearch: boolean
+  setUseSearch: (value: boolean) => void
+  usePython: boolean
+  setUsePython: (value: boolean) => void
+}) {
+  const isMobile = useIsMobile()
+
+  /*
+   * Icons are stored as COMPONENTS, not elements: a menu row wants a 14px glyph
+   * beside 12px text, while a card in a drawer wants ~20px inside a 36px tile.
+   * Storing one element would force one density on both shells.
+   */
+  const rows = [
+    {
+      key: "mcp",
+      label: "MCP tools",
+      hint: "Run registered MCP servers",
+      Icon: Wrench,
+      checked: useMcp,
+      onChange: setUseMcp,
+    },
+    {
+      key: "search",
+      label: "Web search",
+      hint: "Let the model search the web",
+      Icon: Globe,
+      checked: useSearch,
+      onChange: setUseSearch,
+    },
+    {
+      key: "python",
+      label: "Python sandbox",
+      hint: "Run short stdlib-only scripts",
+      Icon: SquareTerminal,
+      checked: usePython,
+      onChange: setUsePython,
+    },
+  ]
+
+  const trigger = (mobile: boolean) => (
+    <InputGroupButton
+      type="button"
+      size={mobile ? "icon-sm" : "sm"}
+      variant="outline"
+      className={mobile ? "rounded-full" : "gap-1 rounded-full"}
+      aria-label="Tools"
+      title="MCP tools, web search and Python sandbox"
+    />
+  )
+
+  if (isMobile) {
+    return (
+      <Drawer showSwipeHandle>
+        <DrawerTrigger render={trigger(true)}>
+          <Wrench />
+        </DrawerTrigger>
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>Tools</DrawerTitle>
+          </DrawerHeader>
+          {/*
+            One card per capability, spaced vertically: a drawer row inside a
+            sheet reads as a list item, while a card reads as a switch you can
+            hit with a thumb. The icon sits in its own muted tile so the three
+            rows line up on the same left edge regardless of glyph width.
+          */}
+          {/*
+            `pt-4` matches the header's own 16px padding, so the gap under the
+            title equals the gaps around the cards. `bg-muted` rather than
+            `bg-card`: in this theme `--card` and `--popover` are the SAME value,
+            so a card painted `bg-card` inside a sheet is invisible - the docs'
+            drawer examples use the muted surface for exactly this reason.
+          */}
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 pt-4 pb-10">
+            {rows.map((row) => (
+              <label
+                key={row.key}
+                className="flex items-center gap-3 rounded-xl border border-border/60 bg-muted p-3"
+              >
+                <row.Icon className="size-6 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium">{row.label}</span>
+                  <span className="block text-xs text-muted-foreground">{row.hint}</span>
+                </span>
+                <Switch
+                  checked={row.checked}
+                  onCheckedChange={row.onChange}
+                  aria-label={row.label}
+                />
+              </label>
+            ))}
+          </div>
+        </DrawerContent>
+      </Drawer>
+    )
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={trigger(false)}>
+        <Wrench />
+        <span className="text-xs">Tools</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="w-52">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="text-xs text-muted-foreground">Tools</DropdownMenuLabel>
+          {rows.map((row) => (
+            <DropdownMenuCheckboxItem
+              key={row.key}
+              className="gap-2 text-xs"
+              checked={row.checked}
+              onCheckedChange={row.onChange}
+            >
+              <row.Icon className="size-3.5" />
+              {row.label}
+            </DropdownMenuCheckboxItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * The model picker: provider tabs, model cards, and thinking levels.
+ *
+ * Same two shells as Tools - a popover on a pointer device, a drawer on touch -
+ * because a rich picker (tabs + a two-column grid + a segmented control) cannot
+ * live inside a menu. The thinking levels come from models.dev: a model that
+ * publishes `reasoning_options` effort values gets a segmented control, and a
+ * model that does not gets no control at all rather than a dead one.
+ */
+function ModelMenu({
+  provider,
+  setProvider,
+  model,
+  setModel,
+  models,
+  modelNames,
+  modelLimits,
+  modelThinking,
+  modelModalities,
+  activeAccounts,
+  thinking,
+  setThinking,
+  loading,
+  onPrefetch,
+}: {
+  provider: string
+  setProvider: (value: string) => void
+  model: string
+  setModel: (value: string) => void
+  models: string[]
+  modelNames: Record<string, string>
+  modelLimits: Record<string, number>
+  modelThinking: Record<string, { reasoning: boolean; efforts: string[] }>
+  modelModalities: Record<string, string[]>
+  activeAccounts: { provider: string }[]
+  thinking: string
+  setThinking: (value: string) => void
+  /** A first-time fetch for this provider is in flight. */
+  loading: boolean
+  /** Warm the other providers' lists when the menu opens. */
+  onPrefetch: () => void
+}) {
+  const isMobile = useIsMobile()
+  const efforts = modelThinking[model]?.efforts ?? []
+  const logo = provider ? providerLogos[toUrlName(provider)] : null
+
+  /*
+   * Animate the panel's height across a provider switch.
+   *
+   * CSS cannot do this on its own: the body's height is `auto`, and `auto` to
+   * `auto` is not a value change, so `interpolate-size` has nothing to
+   * interpolate and the popover snapped. Measuring the old height, pinning it,
+   * then releasing it to the new one gives the transition a real pair of values
+   * to animate between.
+   */
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const lastHeight = useRef(0)
+  useLayoutEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    const next = el.getBoundingClientRect().height
+    if (lastHeight.current > 0 && Math.abs(next - lastHeight.current) > 1) {
+      el.style.height = `${lastHeight.current}px`
+      el.style.transition = "none"
+      void el.offsetHeight
+      el.style.transition = "height 300ms cubic-bezier(0.22, 1, 0.36, 1)"
+      el.style.height = `${next}px`
+      const clear = () => {
+        el.style.height = ""
+        el.style.transition = ""
+      }
+      el.addEventListener("transitionend", clear, { once: true })
+    }
+    lastHeight.current = next
+  }, [provider, loading, models.length])
+  const fullName = model ? modelNames[model] ?? model : "Model"
+  // Drop the family prefix ("DeepSeek V4.1 Flash" -> "V4.1 Flash"); a one-word
+  // name is left alone rather than becoming empty.
+  const words = fullName.split(" ")
+  const shortModelName = words.length > 1 ? words.slice(1).join(" ") : fullName
+
+  const trigger = (
+    <InputGroupButton
+      type="button"
+      size="sm"
+      variant="outline"
+      className="max-w-44 gap-1.5 rounded-full"
+      aria-label="Model"
+      title="Provider and model"
+    />
+  )
+
+  const body = (
+    <div ref={bodyRef} className="flex flex-col gap-4">
+      {/*
+        Providers as individual buttons, not a segmented strip: they are five to
+        ten separate destinations rather than one mutually-exclusive scale, and
+        a wrapped row of buttons reads that way at any width.
+      */}
+      <div className="flex flex-wrap gap-1.5">
+        {activeAccounts.map((account) => {
+          const urlName = toUrlName(account.provider)
+          const selected = provider === account.provider
+          return (
+            <Button
+              key={account.provider}
+              type="button"
+              size="sm"
+              variant={selected ? "secondary" : "outline"}
+              aria-pressed={selected}
+              onClick={() => {
+                setProvider(account.provider)
+                setModel("")
+              }}
+              className="gap-1.5 text-xs"
+            >
+              {providerLogos[urlName] && (
+                <img
+                  src={providerLogos[urlName]}
+                  alt=""
+                  className="size-3.5 object-contain dark:grayscale dark:brightness-0 dark:invert"
+                />
+              )}
+              {providerLabels[urlName] ?? account.provider}
+            </Button>
+          )
+        })}
+      </div>
+
+      {/* Model cards, two per row. A first visit shows skeletons; a switch
+          between already-loaded providers fades the new grid in. */}
+      {loading ? (
+        <div className="grid grid-cols-2 gap-2">
+          {Array.from({ length: 6 }).map((_, index) => (
+            <div key={index} className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted p-2.5">
+              <Skeleton className="h-3 w-3/4 rounded-sm" />
+              <Skeleton className="h-2.5 w-1/3 rounded-sm" />
+            </div>
+          ))}
+        </div>
+      ) : models.length === 0 ? (
+        <p className="px-1 py-4 text-center text-xs text-muted-foreground">No models for this provider.</p>
+      ) : (
+        <div
+          key={provider}
+          className="grid grid-cols-2 gap-2 duration-200 animate-in fade-in-0 slide-in-from-bottom-1"
+        >
+          {models.map((id) => {
+            const selected = model === id
+            const window = modelLimits[id]
+            const modalities = modelModalities[id] ?? []
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setModel(id)}
+                aria-pressed={selected}
+                className={cn(
+                  "flex min-w-0 flex-col items-start gap-1 rounded-lg border p-2.5 text-start transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                  selected
+                    ? "border-primary/60 bg-primary/10"
+                    : "border-border/60 bg-muted hover:bg-muted/70",
+                )}
+              >
+                <span className="w-full truncate text-xs font-medium">{modelNames[id] ?? id}</span>
+                <span className="flex w-full items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <span>{window ? formatWindow(window) : "no window"}</span>
+                  {modalities.length > 0 && (
+                    <span className="flex items-center gap-0.5" title={`Input: ${modalities.join(", ")}`}>
+                      {modalities.map((modality) => {
+                        const Icon =
+                          modality === "image"
+                            ? Image
+                            : modality === "audio"
+                              ? AudioLines
+                              : modality === "video"
+                                ? Video
+                                : modality === "pdf"
+                                  ? FileText
+                                  : Type
+                        return <Icon key={modality} className="size-3" />
+                      })}
+                    </span>
+                  )}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Thinking levels, only for models that publish effort values. */}
+      {efforts.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Thinking
+          </span>
+          <div role="tablist" aria-label="Thinking level" className="flex gap-1 rounded-lg bg-muted p-1">
+            {["", ...efforts].map((value) => {
+              const selected = thinking === value
+              return (
+                <button
+                  key={value || "default"}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setThinking(value)}
+                  className={cn(
+                    "min-w-fit flex-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium capitalize transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    selected
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {value || "Default"}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+
+  if (isMobile) {
+    return (
+      <Drawer showSwipeHandle onOpenChange={(next) => next && onPrefetch()}>
+        <DrawerTrigger render={trigger}>
+          {logo ? (
+            <img src={logo} alt="" className="size-3.5 object-contain dark:grayscale dark:brightness-0 dark:invert" />
+          ) : (
+            <Boxes />
+          )}
+          {/*
+            A phone has no room for "DeepSeek V4.1 Flash": the family prefix is
+            dropped and the thinking level is appended in bold, so the control
+            reads "V4.1 Flash High" - what you are talking to, and how hard it is
+            thinking.
+          */}
+          <span className="truncate text-xs">{shortModelName}</span>
+          <span className="shrink-0 text-xs font-semibold capitalize">{thinking || "Default"}</span>
+        </DrawerTrigger>
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>Model</DrawerTitle>
+          </DrawerHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-10">{body}</div>
+        </DrawerContent>
+      </Drawer>
+    )
+  }
+
+  return (
+    <Popover onOpenChange={(next) => next && onPrefetch()}>
+      <PopoverTrigger render={trigger}>
+        {logo ? (
+          <img src={logo} alt="" className="size-3.5 object-contain dark:grayscale dark:brightness-0 dark:invert" />
+        ) : (
+          <Boxes />
+        )}
+        <span className="truncate text-xs">{model ? modelNames[model] ?? model : "Model"}</span>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" className="w-80 p-3">
+        {body}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/**
+ * The "+" control: three attach tiles and the saved prompts.
+ *
+ * A popover on a desktop and a drawer on a phone, like Model and Tools. The
+ * tiles are square cards with the icon above its label - Gallery, Camera, File -
+ * because they are three ways to hand the model something, not a menu of
+ * commands. Saved prompts live in their own card below them: they are a
+ * different kind of thing (text you wrote earlier) and mixing the two in one
+ * list is what made the old menu read as a wall of rows.
+ */
+function PlusMenu({
+  onPickGallery,
+  onPickCamera,
+  onPickFile,
+  prompts,
+  onInsertPrompt,
+  onSavePrompt,
+}: {
+  onPickGallery: () => void
+  onPickCamera: () => void
+  onPickFile: () => void
+  prompts: { id: string; title: string; body: string }[]
+  onInsertPrompt: (body: string) => void
+  onSavePrompt: () => void
+}) {
+  const isMobile = useIsMobile()
+
+  const tiles = [
+    { key: "gallery", label: "Gallery", icon: <Image className="size-6" />, onClick: onPickGallery },
+    { key: "camera", label: "Camera", icon: <Camera className="size-6" />, onClick: onPickCamera },
+    { key: "file", label: "File", icon: <FileText className="size-6" />, onClick: onPickFile },
+  ]
+
+  const body = (
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-3 gap-2">
+        {tiles.map((tile) => (
+          <button
+            key={tile.key}
+            type="button"
+            onClick={tile.onClick}
+            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/60 bg-muted p-3 text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <span className="text-muted-foreground">{tile.icon}</span>
+            {tile.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="rounded-xl border border-border/60 bg-muted p-3">
+        <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          Saved prompts
+        </div>
+        {prompts.length === 0 ? (
+          <p className="text-xs text-muted-foreground">None saved yet.</p>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {prompts.map((prompt) => (
+              <button
+                key={prompt.id}
+                type="button"
+                onClick={() => onInsertPrompt(prompt.body)}
+                title={prompt.body.slice(0, 120)}
+                className="truncate rounded-md px-1.5 py-1 text-start text-xs transition-colors hover:bg-background/70"
+              >
+                {prompt.title}
+              </button>
+            ))}
+          </div>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="mt-2 h-7 w-full justify-start gap-1.5 px-1.5 text-xs"
+          onClick={onSavePrompt}
+        >
+          <Plus className="size-3.5" />
+          Save current text as a prompt
+        </Button>
+      </div>
+    </div>
+  )
+
+  const trigger = (
+    <InputGroupButton
+      type="button"
+      size="icon-sm"
+      variant="outline"
+      className="rounded-full"
+      aria-label="More actions"
+      title="Attach files and saved prompts"
+    />
+  )
+
+  if (isMobile) {
+    return (
+      <Drawer showSwipeHandle>
+        <DrawerTrigger render={trigger}>
+          <Plus />
+        </DrawerTrigger>
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>Attach</DrawerTitle>
+          </DrawerHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-10">{body}</div>
+        </DrawerContent>
+      </Drawer>
+    )
+  }
+
+  return (
+    <Popover>
+      <PopoverTrigger render={trigger}>
+        <Plus />
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" className="w-80 p-3">
+        {body}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/**
+ * The context panel: what the next message will send, and what this
+ * conversation has used.
+ *
+ * The percentage and the ring are the same number the composer shows; the panel
+ * adds the breakdown the composer has no room for. The system-prompt and tool
+ * figures come from `GET /v1/chat/context` - the gateway assembles both, so it
+ * is the only place that can count them - while the message figure is the
+ * transcript's own sum.
+ *
+ * A popover on a desktop and a drawer on a phone, like the other composer
+ * controls.
+ */
+function ContextMenu({
+  usedTokens,
+  contextLimit,
+  contextRatio,
+  contextTone,
+  inputTokens,
+  outputTokens,
+  cacheReadTokens,
+  tools,
+  mcp,
+}: {
+  usedTokens: number
+  contextLimit: number
+  contextRatio: number
+  contextTone: string
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  tools: string[]
+  mcp: boolean
+}) {
+  const isMobile = useIsMobile()
+  const [open, setOpen] = useState(false)
+  const [parts, setParts] = useState<{ systemPromptTokens: number; toolTokens: number } | null>(null)
+
+  // Fetched on open, not on mount: the numbers depend on the toggles and change
+  // as the caller edits their knowledge and skills.
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    api
+      .get("/v1/chat/context", {
+        params: { tools: tools.join(","), ...(mcp ? { mcp: "1" } : {}) },
+      })
+      .then((res) => {
+        if (cancelled) return
+        const data = res.data?.data ?? {}
+        setParts({
+          systemPromptTokens: Number(data.systemPromptTokens ?? 0),
+          toolTokens: Number(data.toolTokens ?? 0),
+        })
+      })
+      .catch(() => {
+        if (!cancelled) setParts({ systemPromptTokens: 0, toolTokens: 0 })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, tools.join(","), mcp])
+
+  const pct = contextLimit > 0 ? Math.round(contextRatio * 100) : null
+  const cacheHit = inputTokens > 0 ? Math.round((cacheReadTokens / inputTokens) * 100) : null
+
+  const body = (
+    <div className="flex flex-col gap-4">
+      {/* The window card: percentage, ring, and the breakdown line. */}
+      <div className="rounded-xl border border-border/60 bg-muted p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-2xl font-semibold tabular-nums">
+              {pct === null ? "-" : `${pct}%`}
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {contextLimit > 0
+                ? `of ${formatWindow(contextLimit)} context`
+                : "no context window reported"}
+            </div>
+          </div>
+          <svg viewBox="0 0 40 40" className="size-12 -rotate-90" aria-hidden="true">
+            <circle cx="20" cy="20" r="16" fill="none" strokeWidth="4" className="stroke-background" />
+            <circle
+              cx="20"
+              cy="20"
+              r="16"
+              fill="none"
+              strokeWidth="4"
+              strokeLinecap="round"
+              stroke="currentColor"
+              className={contextTone}
+              strokeDasharray={`${contextRatio * 100.53} 100.53`}
+            />
+          </svg>
+        </div>
+        {/*
+          What the next message sends, by source. The system prompt and the tool
+          definitions are the gateway's to count; the messages are this
+          transcript's own total.
+        */}
+        <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span>
+            System Prompt{" "}
+            <span className="font-medium text-foreground">
+              {formatWindow(parts?.systemPromptTokens ?? 0)}
+            </span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Tools{" "}
+            <span className="font-medium text-foreground">{formatWindow(parts?.toolTokens ?? 0)}</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Messages{" "}
+            <span className="font-medium text-foreground">{formatWindow(usedTokens)}</span>
+          </span>
+        </div>
+      </div>
+
+      {/* This conversation's usage. */}
+      <div>
+        <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          This conversation
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { label: "Total input", value: formatWindow(inputTokens) },
+            { label: "Output", value: formatWindow(outputTokens) },
+            { label: "Cache hit", value: cacheHit === null ? "-" : `${cacheHit}%` },
+          ].map((stat) => (
+            <div key={stat.label} className="rounded-xl border border-border/60 bg-muted p-3">
+              <div className="text-lg font-semibold tabular-nums">{stat.value}</div>
+              <div className="text-[11px] text-muted-foreground">{stat.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+
+  const trigger = (
+    <button
+      type="button"
+      aria-label="Context usage"
+      title="Context usage"
+      className="ms-auto flex items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
+      <svg viewBox="0 0 20 20" className="size-5 -rotate-90" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" fill="none" strokeWidth="2.5" className="stroke-muted" />
+        <circle
+          cx="10"
+          cy="10"
+          r="8"
+          fill="none"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          className={contextTone}
+          stroke="currentColor"
+          strokeDasharray={`${contextRatio * 50.27} 50.27`}
+        />
+      </svg>
+      <span className={cn("text-[11px] tabular-nums", contextTone)}>
+        {contextLimit > 0
+          ? contextRatio > 0 && contextRatio < 0.01
+            ? "<1%"
+            : `${pct}%`
+          : "-"}
+      </span>
+    </button>
+  )
+
+  if (isMobile) {
+    return (
+      <Drawer open={open} onOpenChange={setOpen} showSwipeHandle>
+        <DrawerTrigger render={trigger} />
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>Context</DrawerTitle>
+          </DrawerHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-10">{body}</div>
+        </DrawerContent>
+      </Drawer>
+    )
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger render={trigger} />
+      <PopoverContent side="top" align="end" className="w-80 p-3">
+        {body}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 export default function QuickChat() {
   const { data: accounts, isLoading } = useAccounts()
+  /* The signed-in account, for the user row's avatar and name. */
+  const { data: me } = useMe()
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState("")
   /*
@@ -794,18 +1581,29 @@ export default function QuickChat() {
   // not what a person recognises ("deepseek-v4-flash" vs "DeepSeek V4 Flash"),
   // so the picker shows the name and keeps the id only as the value.
   const [modelNames, setModelNames] = useState<Record<string, string>>({})
-  const [isStreaming, setIsStreaming] = useState(false)
-  /**
-   * Whether the composer textarea holds focus.
+  /*
+   * Context windows from the catalog, keyed by model id.
    *
-   * On a phone the on-screen keyboard claims half the viewport, and the control
-   * row under the textarea (Tools, Search, the model picker) wraps across two
-   * or three lines of exactly the space the keyboard just took. While the user
-   * is in the box those three collapse (`max-md:hidden`, applied below); what
-   * is left, the provider picker and Send, always fits one row. Tracked in JS
-   * because focus is not observable from CSS.
+   * The composer's ring needs a denominator, and the model's own limit is the
+   * honest one: a model with 128k of context and one with 8k should not read the
+   * same at 20k tokens used. `limit.context` is the models.dev spelling;
+   * `context_length` is the OpenRouter one the API also emits.
    */
-  const [composerFocused, setComposerFocused] = useState(false)
+  const [modelLimits, setModelLimits] = useState<Record<string, number>>({})
+  /*
+   * Thinking support per model, straight from models.dev: `reasoning` says the
+   * model can think, `reasoning_options` carries the effort values the provider
+   * accepts (low / high / max for DeepSeek, for example). A model with no effort
+   * values gets no level control at all.
+   */
+  const [modelThinking, setModelThinking] = useState<
+    Record<string, { reasoning: boolean; efforts: string[] }>
+  >({})
+  /** Input modalities per model (text, image, audio...), for the card icons. */
+  const [modelModalities, setModelModalities] = useState<Record<string, string[]>>({})
+  /** True while a provider's list is being fetched for the first time. */
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [isStreaming, setIsStreaming] = useState(false)
   /**
    * Whether to let the gateway offer MCP tools to the model.
    *
@@ -838,6 +1636,12 @@ export default function QuickChat() {
    * instance without the sandbox reports that through the tool result itself.
    */
   const [usePython, setUsePython] = usePersistedFlag("waypoint.quickchat.python", false)
+  /*
+   * The thinking level for the next message: "" means the model's default.
+   * Persisted with the other composer choices, and only ever sent as
+   * `reasoning_effort` when the model publishes effort values.
+   */
+  const [thinking, setThinking] = useLocalStorage<string>("waypoint.quickchat.thinking", "")
   /**
    * Files staged for the next message.
    *
@@ -849,19 +1653,42 @@ export default function QuickChat() {
    */
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  /*
+   * One hidden input serves all three attach tiles. `accept` and `capture` are
+   * set on the element just before the click, so "Gallery" opens an image
+   * picker, "Camera" asks the OS for the camera, and "File" accepts everything
+   * the gateway can ingest.
+   */
+  const pickFile = (accept: string, capture?: string) => {
+    const input = fileInputRef.current
+    if (!input) return
+    input.accept = accept || ".pdf,.docx,.txt,.md,.json,.csv,.html,.htm,.png,.jpg,.jpeg,.gif,.webp,application/pdf,image/*,text/*"
+    if (capture) input.setAttribute("capture", capture)
+    else input.removeAttribute("capture")
+    input.click()
+  }
   const providerAnchor = useComboboxAnchor()
 
   const activeAccounts = (accounts ?? []).filter((a: any) => a.active)
 
-  /**
-   * True only while the textarea holds focus, i.e. while the on-screen
-   * keyboard is up. The moment the user taps away the three wide controls come
-   * back, even mid-message: staged text no longer keeps them hidden, because a
-   * collapse that survives the blur read as "the buttons vanished because I
-   * typed something". Drives `max-md:hidden` on those controls; desktop never
-   * hits it.
+  /*
+   * Context usage for the composer's ring.
+   *
+   * `used` is the sum of every turn's reported total tokens in this
+   * conversation: the gateway bills each turn's input+output, and the context a
+   * model sees is the conversation that produced them. `limit` is the model's
+   * own context window; a user-set cap would win if one is ever added, which is
+   * why the ratio is computed from a single `max` value rather than inlined.
    */
-  const composerCompact = composerFocused
+  const usedTokens = messages.reduce((sum, m) => sum + (m.tokens ?? 0), 0)
+  const contextLimit = modelLimits[model] ?? 0
+  const contextRatio = contextLimit > 0 ? Math.min(1, usedTokens / contextLimit) : 0
+  const contextTone =
+    contextRatio >= 0.8 ? "text-destructive" : contextRatio >= 0.5 ? "text-amber-500" : "text-emerald-500"
+  const outputTokens = messages.reduce((sum, m) => sum + (m.outputTokens ?? 0), 0)
+  const inputTokens = Math.max(0, usedTokens - outputTokens)
+  const cacheReadTokens = messages.reduce((sum, m) => sum + (m.cacheReadTokens ?? 0), 0)
+
 
   /**
    * Logo for the live-event row, taken from the provider being streamed to.
@@ -870,46 +1697,120 @@ export default function QuickChat() {
    * "the reply that is arriving" rather than a detached status line.
    */
 
+  /*
+   * Models per provider, cached in a ref.
+   *
+   * Switching providers used to refetch every time, and the drawer sat on the
+   * old list (or an empty one) while the request was in flight - which is what
+   * read as "slow". A payload is now kept per provider: a switch back is
+   * instant, a first visit shows skeleton cards, and the menu prefetches the
+   * other providers the moment it opens so most switches are already warm.
+   */
+  const modelsCache = useRef(new Map<string, ModelsPayload>())
+
+  const applyModels = (payload: ModelsPayload) => {
+    setModelNames(payload.names)
+    setModelLimits(payload.limits)
+    setModelThinking(payload.thinking)
+    setModelModalities(payload.modalities)
+    setModels(payload.models)
+    /*
+     * A PERSISTED model can outlive its own routability - a provider renames
+     * ids, or an account stops syncing. The functional form reads the CURRENT
+     * value without adding `model` to the effect's dependencies, which would
+     * otherwise refetch the list on every selection change.
+     */
+    setModel((prev) => (prev && !payload.models.includes(prev) ? "" : prev))
+  }
+
+  const fetchModels = async (target: string): Promise<ModelsPayload | null> => {
+    try {
+      const res = await api.get(`/providers/${target}/models`)
+      if (!res.data.success) return null
+      const names: Record<string, string> = {}
+      const limits: Record<string, number> = {}
+      const thinking: Record<string, { reasoning: boolean; efforts: string[] }> = {}
+      const modalities: Record<string, string[]> = {}
+      for (const detail of res.data.details ?? []) {
+        if (detail?.id && detail.name) names[detail.id] = detail.name
+        const window = detail?.limit?.context ?? detail?.context_length
+        if (detail?.id && typeof window === "number" && window > 0) limits[detail.id] = window
+        if (detail?.id) {
+          const efforts = Array.isArray(detail.reasoning_options)
+            ? (detail.reasoning_options as { type?: string; values?: unknown }[])
+                .flatMap((option) =>
+                  option?.type === "effort" && Array.isArray(option.values)
+                    ? option.values.filter((v): v is string => typeof v === "string")
+                    : [],
+                )
+            : []
+          thinking[detail.id] = { reasoning: detail.reasoning === true, efforts }
+          const input = (detail.modalities as { input?: unknown } | undefined)?.input
+          modalities[detail.id] = Array.isArray(input)
+            ? input.filter((v): v is string => typeof v === "string")
+            : []
+        }
+      }
+      return {
+        names,
+        limits,
+        thinking,
+        modalities,
+        models: (res.data.data ?? []).filter((id: string) => names[id]),
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /** Warm the cache for every connected provider, once, when the menu opens. */
+  const prefetchModels = () => {
+    for (const account of activeAccounts) {
+      const target = account.provider
+      if (modelsCache.current.has(target)) continue
+      void fetchModels(target).then((payload) => {
+        if (payload) modelsCache.current.set(target, payload)
+      })
+    }
+  }
+
   useEffect(() => {
     if (!provider) {
       setModels([])
       setModelNames({})
+      setModelLimits({})
+      setModelThinking({})
+      setModelModalities({})
+      setModelsLoading(false)
       return
-    }    const loadModels = async () => {
-      try {
-        const res = await api.get(`/providers/${provider}/models`)
-        if (res.data.success) {
-          // The API already drops ids the catalog cannot name, so every entry
-          // here has a display name; the fallback only guards a stale payload.
-          const names: Record<string, string> = {}
-          for (const detail of res.data.details ?? []) {
-            if (detail?.id && detail.name) names[detail.id] = detail.name
-          }
-          setModelNames(names)
-          const routable = (res.data.data ?? []).filter((id: string) => names[id])
-          setModels(routable)
+    }
 
-          /*
-           * A PERSISTED model can outlive its own routability — a provider
-           * renames ids, or an account stops syncing. The restored selection
-           * would then be sent to the API and fail with "unknown model", looking
-           * like a gateway fault rather than a stale picker.
-           *
-           * The functional form reads the CURRENT value without adding `model`
-           * to this effect's dependencies, which would otherwise re-fetch the
-           * model list on every selection change.
-           */
-          setModel((prev) => (prev && !routable.includes(prev) ? "" : prev))
-        } else {
-          setModels([])
-          setModelNames({})
-        }
-      } catch {
+    const cached = modelsCache.current.get(provider)
+    if (cached) {
+      applyModels(cached)
+      setModelsLoading(false)
+      return
+    }
+
+    let cancelled = false
+    setModelsLoading(true)
+    void fetchModels(provider).then((payload) => {
+      if (cancelled) return
+      if (payload) {
+        modelsCache.current.set(provider, payload)
+        applyModels(payload)
+      } else {
         setModels([])
         setModelNames({})
+        setModelLimits({})
+        setModelThinking({})
+        setModelModalities({})
       }
+      setModelsLoading(false)
+    })
+    return () => {
+      cancelled = true
     }
-    loadModels()
   }, [provider])
 
   const modelLabel = (id: string) => modelNames[id] ?? id
@@ -1187,6 +2088,8 @@ export default function QuickChat() {
           // Gateway extension: let the model run Python in the sandbox.
           // Independent of both `mcp` and `web_search`.
           ...(usePython ? { python: true } : {}),
+          // Gateway extension: reasoning effort, when a level is chosen.
+          ...(thinking ? { reasoning_effort: thinking } : {}),
           /*
            * Attachments ride on the request rather than a separate upload.
            * Extraction happens in memory and belongs to this one turn, so an
@@ -1383,6 +2286,7 @@ export default function QuickChat() {
         // flatter the number on a long input. Same definition the dashboard's
         // Request Log uses (outputTokens / latencyMs), so the two agree.
         outputTokens: usage?.completion_tokens,
+        cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
         tps: tokensPerSecond(usage?.completion_tokens, elapsed),
         ttftMs: firstTokenAt ? firstTokenAt - started : undefined,
       })
@@ -1544,7 +2448,7 @@ export default function QuickChat() {
           {/* flex-1 + min-h-0: takes the leftover height and may shrink. */}
           <MessageScroller className="min-h-0 flex-1">
             <MessageScrollerViewport>
-              <MessageScrollerContent className="gap-0">
+              <MessageScrollerContent className="gap-0 pe-6 lg:pe-9">
                 {messages.map((msg) => {
                   const urlName = msg.provider ? toUrlName(msg.provider) : ""
                   const logo = urlName ? providerLogos[urlName] : null
@@ -1581,11 +2485,13 @@ export default function QuickChat() {
                         */}
                         {isUser ? (
                           <MessageAvatar className="self-start group-has-data-[slot=message-footer]/message:translate-y-0">
-                            <Avatar className="size-8">
-                              <AvatarFallback>
-                                <User className="size-4" />
-                              </AvatarFallback>
-                            </Avatar>
+                            {/*
+                              The real account, not a generic glyph: the
+                              transcript is a record of who said what, and the
+                              signed-in user's own initials/avatar is what the
+                              sidebar and the profile menu already show.
+                            */}
+                            <UserAvatar name={me?.name ?? "You"} email={me?.email} />
                           </MessageAvatar>
                         ) : logo ? (
                           <img
@@ -1606,8 +2512,8 @@ export default function QuickChat() {
                             answer text, and pulled "You" 12px left of the
                             bubble's right edge - the two "shifted" edges.
                           */}
-                          <MessageHeader className="px-0">
-                            <span>{isUser ? "You" : label || "AI"}</span>
+                          <MessageHeader className="gap-1.5 px-0">
+                            <span>{isUser ? (me?.name ?? "You") : label || "AI"}</span>
                             {msg.provider && (
                               <Badge variant="secondary">
                                 {modelNames[msg.model ?? ""] ?? msg.model}
@@ -1722,44 +2628,74 @@ export default function QuickChat() {
             container sits on the form (not the column) so the message list keeps
             its own layout untouched.
           */}
-          <form onSubmit={handleSubmit} className="@container/composer shrink-0 pt-3">
+          <form onSubmit={handleSubmit} className="@container/composer relative shrink-0 pt-3">
             {/*
-              Staged-file chips, above the input.
+              Staged files, as `Attachment` cards above the input.
 
-              Shown as a row rather than inside the text field so the filename and
-              size are readable and each file can be removed individually without
-              touching the text you have typed.
+              The ai-elements Prompt Input is built from InputGroup plus
+              Attachment, so a staged file is the component's own card: media,
+              title, size and a remove action, all in the registry's shape. Shown
+              as a row rather than inside the field so the filename and size stay
+              readable and each file can be removed without touching the text.
             */}
             {pendingFiles.length > 0 && (
-              <div className="mb-2 flex flex-wrap gap-1.5">
+              <AttachmentGroup className="mb-2">
                 {pendingFiles.map((f) => (
-                  <span
-                    key={f.id}
-                    className="flex items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1 text-xs"
-                    title={`${f.name} · ${formatBytes(f.size)}`}
+                  <Attachment key={f.id} size="xs" className="w-fit" title={`${f.name} · ${formatBytes(f.size)}`}>
+                    <AttachmentMedia>
+                      <Paperclip className="size-3.5" />
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                      <AttachmentTitle>{f.name}</AttachmentTitle>
+                      <AttachmentDescription>{formatBytes(f.size)}</AttachmentDescription>
+                    </AttachmentContent>
+                    <AttachmentActions>
+                      <AttachmentAction
+                        onClick={() => setPendingFiles((prev) => prev.filter((p) => p.id !== f.id))}
+                        aria-label={`Remove ${f.name}`}
+                      >
+                        <X className="size-3" />
+                      </AttachmentAction>
+                    </AttachmentActions>
+                  </Attachment>
+                ))}
+              </AttachmentGroup>
+            )}
+            {/*
+              Slash commands, only while the composer starts with "/".
+
+              They used to be a group inside the "+" menu, which meant a command
+              you were halfway through typing was nowhere near the text. Anchored
+              to the form's own width (`inset-x-0`), the popup grows and shrinks
+              with the composer instead of being a fixed-width menu.
+            */}
+            {input.startsWith("/") && (
+              <div className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg">
+                {SLASH_COMMANDS.filter((cmd) =>
+                  cmd.name.startsWith(input.slice(1).split(" ")[0].toLowerCase()),
+                ).map((cmd) => (
+                  <button
+                    key={cmd.name}
+                    type="button"
+                    onClick={() => {
+                      setInput(`/${cmd.name} `)
+                      document.getElementById("chat-input")?.focus()
+                    }}
+                    className="flex w-full items-baseline gap-2 px-3 py-2 text-start transition-colors hover:bg-accent/60"
                   >
-                    <Paperclip className="size-3 shrink-0 text-muted-foreground" />
-                    <span className="max-w-[16rem] truncate">{f.name}</span>
-                    <span className="text-muted-foreground">{formatBytes(f.size)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setPendingFiles((prev) => prev.filter((p) => p.id !== f.id))}
-                      className="text-muted-foreground hover:text-foreground"
-                      aria-label={`Remove ${f.name}`}
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </span>
+                    <code className="font-mono text-xs text-muted-foreground">/{cmd.name}</code>
+                    <span className="text-xs">{cmd.description}</span>
+                  </button>
                 ))}
               </div>
             )}
             <InputGroup className="has-disabled:opacity-100 has-disabled:bg-transparent dark:has-disabled:bg-input/30">
               <InputGroupTextarea
                 id="chat-input"
+                className="p-3"
+                maxLength={4000}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onFocus={() => setComposerFocused(true)}
-                onBlur={() => setComposerFocused(false)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault()
@@ -1783,389 +2719,147 @@ export default function QuickChat() {
                  */
                 disabled={isStreaming}
               />
-              {/*
-                The control row wraps instead of overflowing.
-
-                Every child here used to be a fixed-width or `shrink-0` item, so
-                at a narrow column the run grew wider than the group; because the
-                row is right-aligned the excess came out on the LEFT, which is why
-                Tools was the control that got clipped. Now the row wraps, the two
-                pickers carry `flex-1` with a `min-w-28` floor so they truncate
-                rather than push, and the secondary labels (counter, "Tools",
-                "Search", "Send") drop out below `@lg/@2xl` of composer width.
-
-                On a phone there is one further step: while the user is composing
-                (in the box, or text already staged) Tools, Search and the model
-                picker hide outright (`composerCompact` + `max-md:hidden`), so the
-                row keeps a single line under the on-screen keyboard instead of
-                wrapping into the space it just claimed.
-              */}
-              <InputGroupAddon align="block-end" className="flex-wrap justify-end gap-1.5">
-                {/* The count is the least useful thing in the row, so it is the
-                    first to go when the composer is narrow. */}
-                <InputGroupText className="hidden @lg/composer:flex">{input.length}/4000</InputGroupText>
+              <InputGroupAddon align="block-end">
                 {/*
-                  MCP opt-in for this conversation.
-
-                  Labelled "Tools" rather than "MCP" because the consequence is
-                  what matters to the person clicking it — and the tooltip says
-                  plainly that it runs registered servers, since that is a real
-                  privilege rather than a display preference.
+                  The docs' Prompt Input addon, literally: attach on the left,
+                  send on the right, nothing else inside the field. The gateway's
+                  own controls (provider, model, tools) moved into the "+" menu
+                  below, which is the third component the Prompt Input is
+                  composed from (InputGroup + Attachment + DropdownMenu).
                 */}
-                <Button
-                  type="button"
-                  variant={useMcp ? "secondary" : "ghost"}
-                  size="sm"
-                  className={cn("h-7 gap-1.5 px-2 text-xs", composerCompact && "max-md:hidden")}
-                  onClick={() => setUseMcp((v) => !v)}
-                  aria-pressed={useMcp}
-                  aria-label="Tools"
-                  title={
-                    useMcp
-                      ? "MCP tools enabled. The model may run registered servers"
-                      : "Let the model call registered MCP tools"
-                  }
-                >
-                  <Wrench className="size-3.5" />
-                  {/* Below 42rem of composer width the label is dropped; the glyph,
-                      the tooltip and the aria-label still say which switch this
-                      is, and the icon never stretches or clips the row. */}
-                  <span className="hidden @2xl/composer:inline">Tools</span>
-                </Button>
-                {/*
-                  Web search, beside Tools.
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept=".pdf,.docx,.txt,.md,.json,.csv,.html,.htm,.png,.jpg,.jpeg,.gif,.webp,application/pdf,image/*,text/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const picked = Array.from(e.target.files ?? [])
+                    // Reset immediately so re-picking the same file re-fires change.
+                    e.target.value = ""
+                    if (picked.length === 0) return
 
-                  Separate from Tools because it is a different capability with a
-                  different mechanism: search is the gateway's own tool and needs
-                  no registered MCP server, so bundling them would make one switch
-                  silently control two unrelated things.
-                */}
-                <Button
-                  type="button"
-                  variant={useSearch ? "secondary" : "ghost"}
-                  size="sm"
-                  className={cn("h-7 gap-1.5 px-2 text-xs", composerCompact && "max-md:hidden")}
-                  onClick={() => setUseSearch((v) => !v)}
-                  aria-pressed={useSearch}
-                  aria-label="Search"
-                  title={
-                    useSearch
-                      ? "Web search enabled. The model may search the web"
-                      : "Let the model search the web"
-                  }
-                >
-                  <Globe className="size-3.5" />
-                  <span className="hidden @2xl/composer:inline">Search</span>
-                </Button>
-                {/*
-                  Python, beside Search.
-
-                  A third gateway capability with its own mechanism: the sandbox
-                  container. Like Search it is request-level opt-in, and like
-                  Search a stale `true` cannot execute anything the instance has
-                  not deployed - if the sandbox container is missing the tool
-                  reports that back to the model instead of failing the turn.
-                */}
-                <Button
-                  type="button"
-                  variant={usePython ? "secondary" : "ghost"}
-                  size="sm"
-                  className={cn("h-7 gap-1.5 px-2 text-xs", composerCompact && "max-md:hidden")}
-                  onClick={() => setUsePython((v) => !v)}
-                  aria-pressed={usePython}
-                  aria-label="Python"
-                  title={
-                    usePython
-                      ? "Python sandbox enabled. The model may run short stdlib-only scripts"
-                      : "Let the model run Python in the sandbox"
-                  }
-                >
-                  <SquareTerminal className="size-3.5" />
-                  <span className="hidden @2xl/composer:inline">Python</span>
-                </Button>
-                {/*
-                  The provider wrapper is the flex item, not the combobox.
-
-                  `min-w-28` is a floor rather than `min-w-0`: below that the two
-                  pickers stop shrinking and the row wraps, so the placeholder
-                  ("Provider") stays readable instead of collapsing to a sliver.
-                */}
-                <div ref={providerAnchor} className="min-w-28 max-w-40 flex-1">
-                  <Combobox
-                    items={activeAccounts.map((account: any) => account.provider)}
-                    value={provider}
-                    onValueChange={(v) => { setProvider(v ?? ""); setModel(""); }}
-                    itemToStringLabel={(id) => providerLabels[toUrlName(String(id))] ?? String(id)}
-                    autoHighlight
-                  >
-                    <ComboboxInput placeholder="Provider" className="w-full">
-                      {provider && (() => {
-                        const urlName = toUrlName(provider)
-                        const logo = providerLogos[urlName]
-                        if (!logo) return null
-                        return (
-                          <InputGroupAddon>
-                            <img
-                              src={logo}
-                              alt=""
-                              className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert"
-                            />
-                          </InputGroupAddon>
-                        )
-                      })()}
-                    </ComboboxInput>
-                    <ComboboxContent className="w-40" anchor={providerAnchor.current}>
-                      <ComboboxEmpty>No providers found.</ComboboxEmpty>
-                      <ComboboxList>
-                        {(item: any) => {
-                          const urlName = toUrlName(item)
-                          return (
-                            <ComboboxItem key={item} value={item}>
-                              {providerLogos[urlName] && (
-                                <img
-                                  src={providerLogos[urlName]}
-                                  alt=""
-                                  className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert"
-                                />
-                              )}
-                              {providerLabels[urlName] ?? item}
-                            </ComboboxItem>
-                          )
-                        }}
-                      </ComboboxList>
-                    </ComboboxContent>
-                  </Combobox>
-                </div>
-                {/*
-                  The wrapper is the flex item (same shape as the provider
-                  picker above) and carries the floor/cap: `flex-1` gives it a
-                  zero basis, so its `min-w-28` (not `w-44`) is what decides how
-                  the row breaks; `max-w-44` keeps it at its old width when
-                  there is room.
-
-                  While the user is composing on a phone the whole picker
-                  collapses (`max-md:hidden`) instead of wrapping under the
-                  keyboard; it comes back as soon as the box is empty and
-                  unfocused, so the model is still changeable from a phone.
-                */}
-                <div className={cn("min-w-28 max-w-44 flex-1", composerCompact && "max-md:hidden")}>
-                  <Combobox
-                    items={models}
-                    value={model}
-                    onValueChange={(v) => setModel(v ?? "")}
-                    disabled={!provider || models.length === 0}
-                    autoHighlight
-                    // The input and the typeahead both use this, but item filtering
-                    // matches on the rendered text, so typing the name narrows the
-                    // list while the selected value stays the id sent to the API.
-                    itemToStringLabel={modelLabel}
-                  >
-                    <ComboboxInput placeholder={models.length === 0 ? "No models" : "Model"} className="w-full" />
-                    <ComboboxContent className="w-72">
-                      <ComboboxEmpty>No models found.</ComboboxEmpty>
-                      <ComboboxList>
-                        {(item: any) => (
-                          <ComboboxItem key={item} value={item}>
-                            <span className="truncate">{modelLabel(item)}</span>
-                          </ComboboxItem>
-                        )}
-                      </ComboboxList>
-                    </ComboboxContent>
-                  </Combobox>
-                </div>
-                {/*
-                  Actions, kept together as one group.
-
-                  `shrink-0` here is deliberate: the pickers to its left shrink and
-                  wrap, but Send must never be squeezed, because a half-drawn Send
-                  button is worse than a second row.
-                */}
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {/*
-                    Attachments.
-
-                    A hidden `<input type="file">` driven by a button, which is the
-                    only reliable way to style a file picker and the only way to
-                    clear its value (so picking the SAME file twice still fires).
-                  */}
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept=".pdf,.docx,.txt,.md,.json,.csv,.html,.htm,.png,.jpg,.jpeg,.gif,.webp,application/pdf,image/*,text/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const picked = Array.from(e.target.files ?? [])
-                      // Reset immediately so re-picking the same file re-fires change.
-                      e.target.value = ""
-                      if (picked.length === 0) return
-
-                      const added: PendingFile[] = []
-                      for (const file of picked) {
-                        if (file.size > MAX_FILE_BYTES) {
-                          toast.error(`"${file.name}" is ${formatBytes(file.size)}; the limit is 20 MB.`)
-                          continue
-                        }
-                        try {
-                          added.push({
-                            id: `file-${Date.now()}-${file.name}`,
-                            name: file.name,
-                            size: file.size,
-                            data: await readAsBase64(file),
-                          })
-                        } catch (err: any) {
-                          toast.error(err?.message ?? `Could not read "${file.name}".`)
-                        }
+                    const added: PendingFile[] = []
+                    for (const file of picked) {
+                      if (file.size > MAX_FILE_BYTES) {
+                        toast.error(`"${file.name}" is ${formatBytes(file.size)}; the limit is 20 MB.`)
+                        continue
                       }
-                      if (added.length) setPendingFiles((prev) => [...prev, ...added])
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Attach files (PDF, DOCX, images, text)"
-                  >
-                    <Paperclip className="size-4" />
-                    <span className="sr-only">Attach files</span>
-                  </Button>
-                  <InputGroupButton
-                    type="submit"
-                    variant="default"
-                    size="sm"
-                    aria-label="Send"
-                    /*
-                     * Enabled for a slash command with no provider chosen, since
-                     * commands are handled locally and never reach a model. A plain
-                     * message still requires a provider — `handleSubmit` enforces it.
-                     */
-                    disabled={
-                      isStreaming ||
-                      (!parseSlash(input) &&
-                        (!input.trim() && pendingFiles.length === 0 ? true : !provider || !model))
+                      try {
+                        added.push({
+                          id: `file-${Date.now()}-${file.name}`,
+                          name: file.name,
+                          size: file.size,
+                          data: await readAsBase64(file),
+                        })
+                      } catch (err: any) {
+                        toast.error(err?.message ?? `Could not read "${file.name}".`)
+                      }
                     }
-                  >
-                    <Send className="h-4 w-4" />
-                    <span className="hidden @2xl/composer:inline">Send</span>
-                  </InputGroupButton>
-                </div>
+                    if (added.length) setPendingFiles((prev) => [...prev, ...added])
+                  }}
+                />
+                {/*
+                  The "+" control: attach tiles and saved prompts, in a popover
+                  on a desktop and a drawer on a phone.
+                */}
+                <PlusMenu
+                  onPickGallery={() => pickFile("image/*")}
+                  onPickCamera={() => pickFile("image/*", "environment")}
+                  onPickFile={() => pickFile("")}
+                  prompts={prompts ?? []}
+                  onInsertPrompt={(body) => setInput((prev) => (prev ? `${prev}\n\n${body}` : body))}
+                  onSavePrompt={() => {
+                    const body = input.trim()
+                    if (!body) {
+                      toast.error("Type the prompt in the composer first, then save it.")
+                      return
+                    }
+                    const title = body.length > 40 ? `${body.slice(0, 40)}…` : body
+                    createPrompt.mutate({ title, body })
+                  }}
+                />
+
+                {/*
+                  Tools, as their own control beside the "+": a menu on a
+                  desktop, a drawer on a phone.
+                */}
+                <ToolsMenu
+                  useMcp={useMcp}
+                  setUseMcp={setUseMcp}
+                  useSearch={useSearch}
+                  setUseSearch={setUseSearch}
+                  usePython={usePython}
+                  setUsePython={setUsePython}
+                />
+
+                {/*
+                  The model picker, its own control beside the "+": a popover on
+                  a desktop, a drawer on a phone.
+                */}
+                <ModelMenu
+                  provider={provider}
+                  setProvider={setProvider}
+                  model={model}
+                  setModel={setModel}
+                  models={models}
+                  modelNames={modelNames}
+                  modelLimits={modelLimits}
+                  modelThinking={modelThinking}
+                  modelModalities={modelModalities}
+                  activeAccounts={activeAccounts}
+                  thinking={thinking}
+                  setThinking={setThinking}
+                  loading={modelsLoading}
+                  onPrefetch={prefetchModels}
+                />
+
+                {/*
+                  Context usage: the ring is the trigger, the panel behind it
+                  carries the breakdown.
+                */}
+                <ContextMenu
+                  usedTokens={usedTokens}
+                  contextLimit={contextLimit}
+                  contextRatio={contextRatio}
+                  contextTone={contextTone}
+                  inputTokens={inputTokens}
+                  outputTokens={outputTokens}
+                  cacheReadTokens={cacheReadTokens}
+                  tools={[
+                    ...(useSearch ? ["web_search"] : []),
+                    ...(usePython ? ["python"] : []),
+                  ]}
+                  mcp={useMcp}
+                />
+
+                {/*
+                  The send control: circular default button, arrow-up glyph.
+                */}
+                <InputGroupButton
+                  type="submit"
+                  size="icon-sm"
+                  variant="default"
+                  className="rounded-full"
+                  aria-label="Send"
+                  /*
+                   * Enabled for a slash command with no provider chosen, since
+                   * commands are handled locally and never reach a model. A plain
+                   * message still requires a provider — `handleSubmit` enforces it.
+                   */
+                  disabled={
+                    isStreaming ||
+                    (!parseSlash(input) &&
+                      (!input.trim() && pendingFiles.length === 0 ? true : !provider || !model))
+                  }
+                >
+                  <ArrowUp />
+                </InputGroupButton>
               </InputGroupAddon>
             </InputGroup>
           </form>
 
-          {/*
-            Commands menu, deliberately OUTSIDE the `<form>` and outside
-            `<InputGroup>`.
 
-            Inside the input group's addon this threw `Base UI error #31` on open
-            and took the whole React root with it — every row vanished and the app
-            went blank. The identical markup works elsewhere in the app (the Models
-            table's Columns menu opens fine), so the fault is the nesting:
-            `InputGroupAddon` already manages focus and popups, and a Menu inside it
-            came apart when it opened.
-
-            Outside the form also keeps its button from ever acting as a submit,
-            which is the correct behaviour for a menu trigger regardless.
-          */}
-          {/* `pr-2.5` matches the control row's own `px-2.5`, so the trigger lines
-              up under Send instead of hanging off the composer's right edge. */}
-          <div className="mt-1 flex justify-end pr-2.5">
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button type="button" variant="ghost" size="sm" className="h-7 px-2" />}>
-                <Plus className="size-4" />
-                <span className="sr-only">Commands</span>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-60">
-                {/*
-                  `DropdownMenuGroup` is REQUIRED around a label + its items.
-
-                  `DropdownMenuLabel` is a group part: it reads
-                  `MenuGroupContext` to associate itself with the items it
-                  describes, and outside a group it throws
-                  "MenuGroupContext is missing", which base-ui reports in
-                  production as the opaque "Base UI error #31" and which took
-                  down the entire React root. The menu would not open at all.
-
-                  Every other menu in this app either wraps its label in a group
-                  or has no label, which is why none of them hit this.
-                */}
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel className="text-xs text-muted-foreground">
-                    Commands
-                  </DropdownMenuLabel>
-                  {/* Every child is a real Menu part — base-ui's Menu expects
-                      menu primitives here, not arbitrary elements. */}
-                  <DropdownMenuItem className="gap-2 text-xs" onClick={() => setShowHelp(true)}>
-                    <Slash className="size-3.5" />
-                    Slash commands
-                    <DropdownMenuShortcut>/help</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem className="gap-2 text-xs" onClick={startNewConversation}>
-                    <MessageSquarePlus className="size-3.5" />
-                    New conversation
-                    <DropdownMenuShortcut>/new</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    className="gap-2 text-xs"
-                    onClick={() => toggleSidebar()}
-                  >
-                    <HistoryIcon className="size-3.5" />
-                    Toggle history
-                    <DropdownMenuShortcut>/history</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem className="gap-2 text-xs" onClick={() => setSettingsOpen(true)}>
-                    <Settings2 className="size-3.5" />
-                    Conversation settings
-                    <DropdownMenuShortcut>/settings</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-
-                {/* Saved prompts, as a submenu so the menu does not become a wall
-                    of prompt titles once a few are stored. */}
-                <DropdownMenuSeparator />
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel className="text-xs text-muted-foreground">
-                    Saved prompts
-                  </DropdownMenuLabel>
-                  {(prompts ?? []).length === 0 ? (
-                    <DropdownMenuItem disabled className="gap-2 text-xs">
-                      <BookMarked className="size-3.5" />
-                      None saved yet
-                    </DropdownMenuItem>
-                  ) : (
-                    (prompts ?? []).map((p: { id: string; title: string; body: string }) => (
-                      <DropdownMenuItem
-                        key={p.id}
-                        className="gap-2 text-xs"
-                        onClick={() => setInput((prev) => (prev ? `${prev}\n\n${p.body}` : p.body))}
-                        title={p.body.slice(0, 120)}
-                      >
-                        <BookMarked className="size-3.5 shrink-0" />
-                        <span className="truncate">{p.title}</span>
-                      </DropdownMenuItem>
-                    ))
-                  )}
-                  <DropdownMenuItem
-                    className="gap-2 text-xs"
-                    onClick={() => {
-                      const body = input.trim()
-                      if (!body) {
-                        toast.error("Type the prompt in the composer first, then save it.")
-                        return
-                      }
-                      const title = body.length > 40 ? `${body.slice(0, 40)}…` : body
-                      createPrompt.mutate({ title, body })
-                    }}
-                  >
-                    <Plus className="size-3.5" />
-                    Save current text as a prompt
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
 
         {/* ─── /help overlay ─────────────────────────────────────── */}
         <Dialog open={showHelp} onOpenChange={setShowHelp}>

@@ -141,19 +141,16 @@ function Glyph({
   return <Icon size={px} className={cn("shrink-0 text-foreground/80", className)} />
 }
 
-function Fact({
-  label,
-  value,
-  mono = false,
-}: {
-  label: string
-  value: React.ReactNode
-  mono?: boolean
-}) {
+/**
+ * One build fact. Every value is set in the same face and size, the commit hash
+ * included: a monospace hash beside a proportional version and date made one
+ * cell of a four-cell row read as a different kind of thing.
+ */
+function Fact({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span className="text-[11px] tracking-wide text-muted-foreground uppercase">{label}</span>
-      <span className={cn("truncate text-sm", mono && "font-mono text-xs")}>{value}</span>
+      <span className="truncate text-sm">{value}</span>
     </div>
   )
 }
@@ -239,7 +236,6 @@ export function AboutDialog({
                 <Fact label="Commits" value={about.commits.toLocaleString()} />
                 <Fact
                   label="Commit"
-                  mono
                   value={
                     about.sha === "unknown" ? (
                       "-"
@@ -257,7 +253,13 @@ export function AboutDialog({
                 />
                 <Fact label="Built" value={builtLabel} />
               </div>
-              <div className="grid gap-2 border-t pt-3 sm:grid-cols-2">
+              {/*
+                `mt-3` as well as `pt-3`: the rule had padding below it and none
+                above, so it sat flush against the facts row while the card's own
+                `p-3` left 12px at the top. The gap above a divider has to match
+                the gap below it, or the facts read as cramped against the line.
+              */}
+              <div className="mt-3 grid gap-2 border-t pt-3 sm:grid-cols-2">
                 <ContactCard
                   href={about.repository}
                   icon={<GithubMark className="size-4" />}

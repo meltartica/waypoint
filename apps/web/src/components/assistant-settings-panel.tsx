@@ -16,7 +16,6 @@ import {
   Trash2Icon,
   ZapIcon,
 } from "lucide-react"
-import { Link } from "react-router-dom"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -31,7 +30,8 @@ import {
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent } from "@/components/ui/tabs"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { SectionNote } from "@/components/section"
 import {
   EmptySurface,
@@ -41,7 +41,6 @@ import {
   ToggleRow,
   when,
 } from "@/pages/Personalization"
-import { EMPTY_TASK, TaskForm, TaskRow } from "@/pages/Tasks"
 import { toast } from "@/lib/notify"
 import { cn } from "@/lib/utils"
 import { useAssistantSettingsTab, type AssistantSettingsTab } from "@/lib/assistant-settings-tab"
@@ -98,22 +97,14 @@ import {
  * I have, and what is this one called" is the other half of that.
  */
 
-/** The tab ids shared with the console page, plus the two only Chat shows. */
-type PanelTab =
-  | "instructions"
-  | "memory"
-  | "quick-answers"
-  | "knowledge"
-  | "skills"
-  | "tasks"
+/** The tab ids shared with the console page. Scheduled tasks and Skills are pages now. */
+type PanelTab = "instructions" | "memory" | "quick-answers" | "knowledge"
 
 const PANEL_TABS: { id: PanelTab; label: string }[] = [
   { id: "instructions", label: "Instructions" },
   { id: "memory", label: "Memory" },
   { id: "quick-answers", label: "Quick answers" },
   { id: "knowledge", label: "Knowledge" },
-  { id: "skills", label: "Skills" },
-  { id: "tasks", label: "Tasks" },
 ]
 
 /* -------------------------------------------------------------- instructions */
@@ -820,309 +811,6 @@ function KnowledgePanel() {
   )
 }
 
-/* -------------------------------------------------------------------- skills */
-
-const SKILL_EXAMPLE = `---
-name: release-notes
-description: Turn a list of merged changes into release notes.
----
-
-# Release notes
-
-Group the changes by area, then by whether they are breaking.`
-
-function SkillsPanel() {
-  const { data, isLoading } = useSkills("all")
-  const create = useCreateSkill()
-  const update = useUpdateSkill()
-  const remove = useDeleteSkill()
-  const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState<Skill | null>(null)
-  const [content, setContent] = useState("")
-  const [isPublic, setIsPublic] = useState(false)
-
-  const rows = data?.skills ?? []
-  const locked = !!data && !data.encryptionAvailable
-
-  const startNew = () => {
-    setEditing(null)
-    setContent("")
-    setIsPublic(false)
-    setOpen(true)
-  }
-
-  const startEdit = (row: Skill) => {
-    setEditing(row)
-    setContent(row.content)
-    setIsPublic(row.visibility === "public")
-    setOpen(true)
-  }
-
-  const submit = () => {
-    const payload = { content, visibility: isPublic ? ("public" as const) : ("private" as const) }
-    const done = {
-      onSuccess: () => {
-        setOpen(false)
-        toast.success(editing ? "Saved" : "Added")
-      },
-      onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-    }
-    if (editing) update.mutate({ id: editing.id, ...payload }, done)
-    else create.mutate(payload, done)
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <SectionNote>
-          Instructions loadable for one kind of task. Nothing is read on a normal request: only
-          <span className="font-mono"> /skill &lt;slug&gt;</span> or a matching trigger pulls the
-          document in.
-        </SectionNote>
-        <Button size="sm" className="shrink-0" onClick={startNew} disabled={locked}>
-          <PlusIcon size={14} /> New
-        </Button>
-      </div>
-
-      {locked ? (
-        <EncryptionNotice>
-          Skills cannot be saved: this gateway has no PERSONALIZATION_KEY set.
-        </EncryptionNotice>
-      ) : null}
-
-      {isLoading ? <Loading rows={2} /> : null}
-
-      {!isLoading && rows.length === 0 ? (
-        <EmptySurface icon={SparklesIcon} title="No skills yet">
-          A skill is a markdown document with a name and a description in its front matter. The same
-          file works in any agent that reads SKILL.md.
-        </EmptySurface>
-      ) : null}
-
-      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-        {rows.map((row) => (
-          <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                <span className="truncate">{row.name}</span>
-                {row.visibility === "public" ? (
-                  <Badge variant="secondary" className="gap-1 text-[10px] font-normal">
-                    <GlobeIcon size={10} /> public
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="gap-1 text-[10px] font-normal">
-                    <LockIcon size={10} /> private
-                  </Badge>
-                )}
-                {row.mine ? null : (
-                  <Badge variant="outline" className="text-[10px] font-normal">
-                    someone else's
-                  </Badge>
-                )}
-                {row.active ? null : (
-                  <Badge variant="outline" className="text-[10px] font-normal">
-                    off
-                  </Badge>
-                )}
-              </p>
-              {row.description ? (
-                <p className="line-clamp-2 text-xs/relaxed text-muted-foreground text-pretty">
-                  {row.description}
-                </p>
-              ) : null}
-              <p className="text-[11px] text-muted-foreground">
-                <span className="font-mono">/skill {row.slug}</span>
-                {row.usedCount > 0 ? ` · loaded ${row.usedCount}` : " · never loaded"}
-              </p>
-            </div>
-            {row.mine ? (
-              <div className="flex shrink-0 items-center gap-1">
-                <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => startEdit(row)}>
-                  <PencilIcon size={14} />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  title={row.active ? "Switch off" : "Switch on"}
-                  onClick={() => update.mutate({ id: row.id, active: !row.active })}
-                >
-                  {row.active ? <BanIcon size={14} /> : <BadgeCheckIcon size={14} />}
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  title="Delete"
-                  onClick={() => remove.mutate(row.id)}
-                  disabled={remove.isPending}
-                >
-                  <Trash2Icon size={14} />
-                </Button>
-              </div>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{editing ? "Edit skill" : "New skill"}</DialogTitle>
-            <DialogDescription>
-              Paste a SKILL.md document. The name and description are read from its front matter.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <Textarea
-              value={content}
-              rows={12}
-              aria-label="Skill document"
-              placeholder={SKILL_EXAMPLE}
-              className="font-mono text-xs"
-              onChange={(e) => setContent(e.target.value)}
-            />
-            <label className="flex items-start gap-3 rounded-xl border border-border p-3.5">
-              <Switch
-                checked={isPublic}
-                onCheckedChange={setIsPublic}
-                aria-label="Public skill"
-                className="mt-0.5 shrink-0"
-              />
-              <span className="min-w-0 flex-1 space-y-1">
-                <span className="block text-sm font-medium">Anyone on this gateway can use it</span>
-                <span className="block text-xs/relaxed text-muted-foreground text-pretty">
-                  Your own skill wins if two share a name.
-                </span>
-              </span>
-            </label>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={submit} disabled={!content.trim() || create.isPending || update.isPending}>
-              {editing ? "Save" : "Add"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  )
-}
-
-/* -------------------------------------------------------------------- tasks */
-
-/*
- * Scheduled tasks, in Chat.
- *
- * This is the one tab that is not a settings surface: a task is a thing the
- * gateway WILL do, not something it knows. It is here because the moment you want
- * one is the moment you have just described the job to the assistant, and the
- * panel is already open.
- *
- * The rows and the form come from the console page, not from a copy of it: the
- * schedule sentence is produced by the server (`scheduleLabel`) and the payload
- * shape is the API's, so a second implementation would be a second place to get
- * both wrong. Two things the console has are dropped here and the reason is the
- * same for both: the last-run viewer, because reading a long log inside a dialog
- * that is itself inside a dialog is worse than the one line the row already
- * carries, and the edit button, because a half-finished edit would be lost when
- * the dialog closes. Both are one link away.
- */
-function TasksPanel() {
-  const { data, isLoading } = useTasks()
-  const { data: models = [] } = useRoutableModels()
-  const create = useCreateTask()
-  const update = useUpdateTask()
-  const removePending = useDeleteTask()
-
-  const [open, setOpen] = useState(false)
-
-  const rows = data?.tasks ?? []
-  const locked = !!data && !data.encryptionAvailable
-  const providers = [...new Set(models.map((m) => m.owned_by).filter((v): v is string => !!v))].sort()
-
-  const submit = (payload: {
-    name: string
-    prompt: string
-    schedule: string
-    provider: string | null
-    model: string | null
-  }) => {
-    create.mutate(payload, {
-      onSuccess: () => {
-        setOpen(false)
-        toast.success("Created")
-      },
-      onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-    })
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <SectionNote>
-          A prompt the gateway runs on a schedule, as you. Each run is an ordinary request: it is
-          routed, charged and logged like one you sent yourself.
-        </SectionNote>
-        <Button size="sm" className="shrink-0" onClick={() => setOpen(true)} disabled={locked}>
-          <PlusIcon size={14} /> New task
-        </Button>
-      </div>
-
-      {locked ? (
-        <EncryptionNotice>
-          Tasks cannot be saved: this gateway has no PERSONALIZATION_KEY set, so a task's prompt
-          could not be encrypted at rest.
-        </EncryptionNotice>
-      ) : null}
-
-      {isLoading ? <Loading rows={2} /> : null}
-
-      {!isLoading && rows.length === 0 ? (
-        <EmptySurface icon={CalendarClockIcon} title="Nothing scheduled">
-          Every task needs a model, because a run is a real request. Ask the assistant to write one
-          and it will work out the schedule for you.
-        </EmptySurface>
-      ) : null}
-
-      <div className="space-y-2">
-        {rows.map((row) => (
-          <TaskRow
-            key={row.id}
-            task={row}
-            onToggle={(checked) => update.mutate({ id: row.id, enabled: checked })}
-            onDelete={() => removePending.mutate(row.id)}
-            onBusy={removePending.isPending}
-          />
-        ))}
-      </div>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>New task</DialogTitle>
-            <DialogDescription>
-              The prompt is sent on its own, with no conversation around it, so it has to stand
-              alone.
-            </DialogDescription>
-          </DialogHeader>
-          <TaskForm
-            initial={{ ...EMPTY_TASK, schedule: data?.defaultSchedule ?? EMPTY_TASK.schedule }}
-            models={models}
-            providers={providers}
-            defaultSchedule={data?.defaultSchedule ?? EMPTY_TASK.schedule}
-            submitting={create.isPending}
-            editing={false}
-            locked={locked}
-            onCancel={() => setOpen(false)}
-            onSubmit={submit}
-          />
-        </DialogContent>
-      </Dialog>
-    </div>
-  )
-}
-
 /* --------------------------------------------------------------------- panel */
 
 export function AssistantSettingsPanel({
@@ -1138,9 +826,7 @@ export function AssistantSettingsPanel({
   /*
    * Which panel is showing is LOCAL state, and the store is only what the dialog
    * is opened WITH. Binding the tabs to the store instead looked equivalent and
-   * was not: Skills and Tasks are tabs the console page does not have, so
-   * choosing one left the value it compares against unchanged and the panel never
-   * moved. `lastStore` keeps an outside hand-off working without letting the
+   * was not: `lastStore` keeps an outside hand-off working without letting the
    * store fight a click.
    */
   const [lastStore, setLastStore] = useState<AssistantSettingsTab>(tab)
@@ -1158,7 +844,15 @@ export function AssistantSettingsPanel({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] gap-4 overflow-hidden sm:max-w-3xl">
+      {/*
+        `grid-rows-[auto_minmax(0,1fr)]` is what makes the BODY scroll: the header
+        is the auto row, the tabbed body takes the rest and may shrink, so the
+        ScrollArea inside it has a definite height. Without the explicit 1fr row
+        the grid sized every row to its content, the body grew past the dialog's
+        max height, and the dialog's own `overflow-hidden` cut the list off with
+        no way to reach the rest.
+      */}
+      <DialogContent className="grid max-h-[85vh] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Assistant</DialogTitle>
           <DialogDescription>
@@ -1170,52 +864,69 @@ export function AssistantSettingsPanel({
         <Tabs
           value={panelTab}
           onValueChange={change}
-          className="@container/section min-h-0 gap-4 overflow-hidden"
+          className="@container/section flex min-h-0 flex-col gap-3 overflow-hidden"
         >
-          <TabsList className="h-auto w-full flex-wrap justify-start gap-1 p-1 *:flex-none">
-            {PANEL_TABS.map((entry) => (
-              <TabsTrigger key={entry.id} value={entry.id} className="flex-none px-3">
-                {entry.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          {/*
+            A hand-built tab strip instead of `TabsList`/`TabsTrigger`.
+
+            Two things the registry version could not do here: the items were
+            `flex-none`, so they kept their own widths and left a ragged gap on a
+            wide dialog; and on a phone they wrapped out of the strip. `flex-1`
+            with `min-w-fit` gives every tab an equal share when there is room
+            and never squeezes one below its label, and `overflow-x-auto` makes
+            the strip scroll inside itself when the dialog is narrow instead of
+            spilling past its edge.
+          */}
+          <div
+            role="tablist"
+            aria-label="Assistant settings"
+            className="flex w-full gap-1 overflow-x-auto rounded-lg bg-muted p-1"
+          >
+            {PANEL_TABS.map((entry) => {
+              const active = panelTab === entry.id
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => change(entry.id)}
+                  className={cn(
+                    "min-w-fit flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    active
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {entry.label}
+                </button>
+              )
+            })}
+          </div>
 
           {/*
             The scroll lives on the CONTENT, not on the dialog: the tab strip stays
-            put while a long memory list moves under it. `@container/section` is
-            re-declared here because the console `Section` that normally hosts it
-            is not in this tree.
+            put while a long memory list moves under it. A real `ScrollArea` (not
+            `overflow-y-auto`) so the scrollbar is the app's own and the viewport
+            is the element that shrinks.
           */}
-          <div className="min-h-0 overflow-y-auto overscroll-contain pe-1">
-            <TabsContent value="instructions" className="focus-visible:outline-none">
-              <InstructionsPanel />
-            </TabsContent>
-            <TabsContent value="memory" className="focus-visible:outline-none">
-              <MemoryPanel />
-            </TabsContent>
-            <TabsContent value="quick-answers" className="focus-visible:outline-none">
-              <QuickAnswersPanel />
-            </TabsContent>
-            <TabsContent value="knowledge" className="focus-visible:outline-none">
-              <KnowledgePanel />
-            </TabsContent>
-            <TabsContent value="skills" className="focus-visible:outline-none">
-              <SkillsPanel />
-            </TabsContent>
-            <TabsContent value="tasks" className="focus-visible:outline-none">
-              <TasksPanel />
-            </TabsContent>
-          </div>
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="pe-3">
+              <TabsContent value="instructions" className="focus-visible:outline-none">
+                <InstructionsPanel />
+              </TabsContent>
+              <TabsContent value="memory" className="focus-visible:outline-none">
+                <MemoryPanel />
+              </TabsContent>
+              <TabsContent value="quick-answers" className="focus-visible:outline-none">
+                <QuickAnswersPanel />
+              </TabsContent>
+              <TabsContent value="knowledge" className="focus-visible:outline-none">
+                <KnowledgePanel />
+              </TabsContent>
+            </div>
+          </ScrollArea>
         </Tabs>
-
-        <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
-          <SectionNote>
-            Personalization mirrors the console. Tasks live at Scheduled tasks.
-          </SectionNote>
-          <Button variant="outline" size="sm" render={<Link to="/console/tasks" />}>
-            Open Scheduled tasks
-          </Button>
-        </div>
       </DialogContent>
     </Dialog>
   )

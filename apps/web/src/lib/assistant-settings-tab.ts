@@ -3,11 +3,9 @@ import { useSyncExternalStore } from "react"
 /**
  * Which tab the assistant panel opens on, in Chat and in the console.
  *
- * The Chat dialog shows five tabs (the four below plus Skills); the console page
- * shows the four. Chat also has per-surface shortcut rows, so a row has to be
- * able to name a tab the OTHER surface does not have: "Skills" is a tab of the
- * panel and not of the page, and typing the union lets both call sites share one
- * store instead of one of them lying about what it can ask for.
+ * Four tabs, and only four: Scheduled tasks and Skills are their own pages
+ * (`/chat/tasks`, `/chat/skills`) now, so neither surface has a tab for them and
+ * a caller cannot ask for one.
  *
  * A plain `useState` inside `Personalization` cannot be reached from another
  * route, so the choice lives here: a tiny external store, read with
@@ -18,21 +16,13 @@ import { useSyncExternalStore } from "react"
  * Instructions, which is the tab that explains what it is; only an explicit
  * hand-off moves it.
  */
-export type AssistantSettingsTab =
-  | "instructions"
-  | "memory"
-  | "quick-answers"
-  | "knowledge"
-  | "skills"
-  | "tasks"
+export type AssistantSettingsTab = "instructions" | "memory" | "quick-answers" | "knowledge"
 
 const TABS: readonly AssistantSettingsTab[] = [
   "instructions",
   "memory",
   "quick-answers",
   "knowledge",
-  "skills",
-  "tasks",
 ]
 
 let current: AssistantSettingsTab = "instructions"

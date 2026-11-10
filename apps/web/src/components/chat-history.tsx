@@ -1,6 +1,8 @@
 import * as React from "react"
 import { useState } from "react"
 import {
+  BookOpen,
+  CalendarClock,
   Check,
   ChevronDown,
   Folder,
@@ -11,12 +13,15 @@ import {
   Pin,
   PinOff,
   Plus,
-  Search,
   Trash2,
   X,
 } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+} from "@/components/ui/sidebar"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -756,21 +761,26 @@ export function ChatHistory({
   activeId,
   onSelect,
   onNew,
+  onOpenTasks,
+  onOpenSkills,
   className,
 }: {
   activeId: string | null
   onSelect: (id: string) => void
   onNew: () => void
+  /** Opens the scheduled-tasks surface, which lives in chat now. */
+  onOpenTasks?: () => void
+  /** Opens the skills surface, below the tasks button. */
+  onOpenSkills?: () => void
   className?: string
 }) {
   /*
-   * Search runs on the server (T3-6). The loaded list holds the 200 most recent chats, so a
-   * client-side filter would look like it worked and then fail on exactly the old thread
-   * that searching exists to reach.
+   * No search state here any more. Search moved to its own dialog opened from
+   * the sidebar header, because a field at the foot of the column competed with
+   * the list for height and could only search one scope at a time. The list is
+   * always the unfiltered history now.
    */
-  const [search, setSearch] = useState("")
-  const searching = search.trim().length > 0
-  const { data: conversations, isLoading, isError } = useConversations(search)
+  const { data: conversations, isLoading, isError } = useConversations("")
   const { data: folders } = useFolders()
   const update = useUpdateConversation()
   const remove = useDeleteConversation()
@@ -870,12 +880,8 @@ export function ChatHistory({
         repeated what the sidebar already is while taking width from the
         controls that need it.
 
-        Search used to live here too. It moved to the bottom of the column, where
-        every reference the user pointed at keeps it: search is a thing you reach
-        for once you have scanned the list and failed, so it belongs at the far end
-        of that scan rather than competing with "New chat" for the first row. The
-        toolbar now holds only the two actions, which is why they can both be the
-        full width of the column instead of sharing it with a field.
+        Search is not here either: it is a dialog opened from the sidebar header,
+        so this column holds only the two actions and the list.
       */}
       <div className="flex items-center gap-1 px-1 pb-2">
         {/*
@@ -902,6 +908,38 @@ export function ChatHistory({
           <span className="truncate">New folder</span>
         </Button>
       </div>
+
+      {/*
+        The assistant surfaces, as their own nav block.
+
+        Scheduled tasks and Skills moved here from the console nav: they are
+        things you reach for while working in a conversation ("run this on a
+        schedule", "teach it this"), so they belong beside the list rather than
+        in a different shell. They keep the console's own row design -
+        `SidebarMenuButton`, icon plus label, one full-width row each - so the
+        two shells read as the same product instead of inventing a compact
+        variant for this column.
+      */}
+      {(onOpenTasks || onOpenSkills) && (
+        <SidebarMenu className="px-1 pb-2">
+          {onOpenTasks && (
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={onOpenTasks} tooltip="Scheduled tasks">
+                <CalendarClock />
+                <span>Scheduled tasks</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+          {onOpenSkills && (
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={onOpenSkills} tooltip="Skills">
+                <BookOpen />
+                <span>Skills</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+        </SidebarMenu>
+      )}
 
       {newFolderOpen && (
         <div className="flex items-center gap-1 px-1 pb-2">
@@ -945,48 +983,6 @@ export function ChatHistory({
           </div>
         ) : isError ? (
           <HistoryNotice>Could not load history.</HistoryNotice>
-        ) : searching ? (
-          /*
-           * Search results are a FLAT list, not the folder and date sections: a result is
-           * an answer to "where is the chat where we said that", and re-grouping it by
-           * folder and date buries it in the structure the user is searching to escape.
-           *
-           * Each row says WHY it matched. A message match shows the surrounding text,
-           * because "matched in a message" without the message is not something anyone can
-           * act on, and a title match says so rather than showing an unrelated snippet.
-           */
-          conversations && conversations.length > 0 ? (
-            <div className="space-y-0.5 px-1">
-              {conversations.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelect(item.id)}
-                  className={cn(
-                    "block w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/50",
-                    item.id === activeId && "bg-accent text-foreground",
-                  )}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-xs font-medium">{item.title}</span>
-                    <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px] font-normal">
-                      {item.matchedIn === "title" ? "title" : "message"}
-                    </Badge>
-                  </span>
-                  {item.snippet ? (
-                    <span className="mt-0.5 line-clamp-2 block text-[11px] text-muted-foreground">
-                      {item.snippet}
-                    </span>
-                  ) : null}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <HistoryNotice>
-              No chats match &ldquo;{search.trim()}&rdquo;. Titles and message text are both
-              searched.
-            </HistoryNotice>
-          )
         ) : nothingAtAll ? (
           <HistoryNotice>No conversations yet. Your chats will appear here.</HistoryNotice>
         ) : (
@@ -1058,38 +1054,6 @@ export function ChatHistory({
             )}
           </>
         )}
-      </div>
-
-      {/*
-        Search, pinned to the bottom of the column.
-
-        A pill rather than a full-width field with a leading icon: the rounded
-        shape reads as a control you pick up, and it sits above the footer so the
-        list keeps every remaining pixel of height. The clear button only exists
-        while there is something to clear, so the resting state is one quiet
-        object rather than two.
-      */}
-      <div className="px-2 pb-2 pt-2">
-        <div className="flex items-center gap-1 rounded-full border border-border/60 bg-background/40 px-3 focus-within:border-border focus-within:bg-background">
-          <Search className="pointer-events-none size-3.5 shrink-0 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chats"
-            aria-label="Search conversations by title or message"
-            className="h-8 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0 dark:bg-transparent"
-          />
-          {searching && (
-            <button
-              type="button"
-              onClick={() => setSearch("")}
-              className="shrink-0 rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
-              aria-label="Clear the search"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
       </div>
     </div>
   )

@@ -51,8 +51,6 @@ const consoleRoutes = (
     <Route path="mcp" element={<Mcp />} />
     <Route path="quota" element={<Quota />} />
     <Route path="personalization" element={<Personalization />} />
-    <Route path="skills" element={<Skills />} />
-    <Route path="tasks" element={<Tasks />} />
     <Route path="models" element={<Models />} />
     <Route path="users" element={<Users />} />
     <Route path="webhooks" element={<Webhooks />} />
@@ -81,8 +79,8 @@ const legacyRedirects = (
     <Route path="mcp" element={<Navigate to="/console/mcp" replace />} />
     <Route path="quota" element={<Navigate to="/console/quota" replace />} />
     <Route path="personalization" element={<Navigate to="/console/personalization" replace />} />
-    <Route path="skills" element={<Navigate to="/console/skills" replace />} />
-    <Route path="tasks" element={<Navigate to="/console/tasks" replace />} />
+    <Route path="skills" element={<Navigate to="/chat/skills" replace />} />
+    <Route path="tasks" element={<Navigate to="/chat/tasks" replace />} />
     <Route path="models" element={<Navigate to="/console/models" replace />} />
     <Route path="users" element={<Navigate to="/console/users" replace />} />
     <Route path="webhooks" element={<Navigate to="/console/webhooks" replace />} />
@@ -114,6 +112,14 @@ export default function App() {
         }
       >
         <Route index element={<QuickChat />} />
+        {/*
+          Scheduled tasks and Skills live in the chat shell now: they are things
+          you reach for while working in a conversation, and the sidebar buttons
+          that open them sit beside the conversation list. The pages themselves
+          are the console's own components, reused rather than copied.
+        */}
+        <Route path="tasks" element={<Tasks />} />
+        <Route path="skills" element={<Skills />} />
       </Route>
 
       <Route

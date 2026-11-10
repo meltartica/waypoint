@@ -14,6 +14,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { UserAvatar } from "@/components/user-avatar"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useMe } from "@/hooks/useApi"
 import { hasPermission } from "@waypoint/types"
 import {
@@ -22,6 +23,7 @@ import {
   BellIcon,
   KeyIcon,
   LogOutIcon,
+  Settings2Icon,
 } from "lucide-react"
 import { useDispatch } from "react-redux"
 import { useNavigate } from "react-router-dom"
@@ -41,18 +43,51 @@ import { setNotificationPanelOpen } from "@/lib/notify"
  */
 export function NavUser({
   user,
+  loading = false,
+  onOpenSettings,
 }: {
   user: {
     name: string
     email: string
     avatar: string
   }
+  /**
+   * While `/auth/me` is in flight. A skeleton row rather than "Waypoint User":
+   * a placeholder name is a claim about who is signed in, and showing it for a
+   * moment before the real name replaces it reads as the wrong account.
+   */
+  loading?: boolean
+  /**
+   * Chat's assistant settings (instructions, memory, knowledge, skills, tasks).
+   *
+   * Present only from the chat shell: the console has a real Settings page and
+   * does not mount that panel. Rendered below Notifications because it is an
+   * account-level surface, not a navigation entry.
+   */
+  onOpenSettings?: () => void
 }) {
   const { isMobile } = useSidebar()
   const dispatch = useDispatch()
   const navigate = useNavigate()
   const { data: me } = useMe()
   const canViewKeys = hasPermission(me?.permissions ?? [], "keys.view")
+
+  if (loading) {
+    return (
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <div className="flex items-center gap-2 rounded-md p-2" aria-busy="true" aria-label="Loading account">
+            <Skeleton className="size-8 shrink-0 rounded-full" />
+            <div className="grid flex-1 gap-1.5">
+              <Skeleton className="h-3 w-24 rounded-sm" />
+              <Skeleton className="h-2.5 w-32 rounded-sm" />
+            </div>
+          </div>
+        </SidebarMenuItem>
+      </SidebarMenu>
+    )
+  }
+
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -114,6 +149,12 @@ export function NavUser({
                 <BellIcon />
                 Notifications
               </DropdownMenuItem>
+              {onOpenSettings && (
+                <DropdownMenuItem onClick={onOpenSettings}>
+                  <Settings2Icon />
+                  Settings
+                </DropdownMenuItem>
+              )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => dispatch(clearAuth())}>

@@ -1,16 +1,18 @@
 "use client"
 
 import * as React from "react"
-import { Link } from "react-router-dom"
-import { ArrowLeftIcon, ChevronRightIcon, SparklesIcon, ZapIcon } from "lucide-react"
+import { Link, useNavigate } from "react-router-dom"
+import { ArrowLeftIcon, SearchIcon, ZapIcon } from "lucide-react"
 
 import { AssistantSettingsPanel } from "@/components/assistant-settings-panel"
 import { ChatHistory } from "@/components/chat-history"
+import { ChatSearchDialog } from "@/components/chat-search"
 import { NavSecondary, type NavSecondaryItem } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
-import { openAssistantSettingsTab, type AssistantSettingsTab } from "@/lib/assistant-settings-tab"
+import { openAssistantSettingsTab } from "@/lib/assistant-settings-tab"
 import { useConversationSelection } from "@/lib/conversation-selection"
 import { useMe } from "@/hooks/useApi"
+import { Button } from "@/components/ui/button"
 import {
   Sidebar,
   SidebarContent,
@@ -19,6 +21,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar"
 
 /*
@@ -36,10 +39,14 @@ import {
  * and the history's own sections (folders, Recents) already provide the
  * structure.
  *
+ * Search lives in the header as a glyph beside the brand, and opens a dialog:
+ * a field at the foot of the column competed with the list for height and could
+ * only search one scope at a time.
+ *
  * `ChatHistory` is rendered exactly as the page rendered it before — same
- * component, same props — so search, folder management, pins and the row menus
- * all keep working. This file adds a sidebar shell around it, the one link back
- * to the console, and nothing else.
+ * component, same props — so folder management, pins and the row menus all keep
+ * working. This file adds a sidebar shell around it, the one link back to the
+ * console, and nothing else.
  */
 
 /*
@@ -55,27 +62,13 @@ const backToConsole: NavSecondaryItem[] = [
   { title: "Back to Console", url: "/console", icon: <ArrowLeftIcon /> },
 ]
 
-/**
- * The console surfaces in Chat, and the tab each one should open on.
- *
- * Chat has no app nav by design, but these ARE part of answering the message
- * being typed: a question goes wrong because the gateway does not know a fact or
- * cannot load a skill, and the fix belongs one click away rather than behind a
- * dialog the user has to know to open first. The rows are the same five surfaces
- * as the panel's tabs, minus Instructions, which is the panel's opening state.
- */
-const assistantShortcuts: { title: string; tab: AssistantSettingsTab }[] = [
-  { title: "Memory", tab: "memory" },
-  { title: "Quick answers", tab: "quick-answers" },
-  { title: "Knowledge", tab: "knowledge" },
-  { title: "Skills", tab: "skills" },
-  { title: "Scheduled tasks", tab: "tasks" },
-]
-
 export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
-  const { data: me } = useMe()
+  const { data: me, isLoading: meLoading } = useMe()
   const { activeId, open } = useConversationSelection()
+  const { isMobile, setOpenMobile } = useSidebar()
+  const navigate = useNavigate()
   const [assistantOpen, setAssistantOpen] = React.useState(false)
+  const [searchOpen, setSearchOpen] = React.useState(false)
   const user = {
     name: me?.name ?? "Waypoint User",
     email: me?.email ?? "user@example.com",
@@ -83,46 +76,28 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
   }
 
   /*
-   * Chat's own settings, reachable by name and by destination.
-   *
-   * The shortcut rows open the same dialog already switched to their tab; the
-   * bare "Assistant" row opens it where it was left (the store's default is
-   * Instructions). The dialog's own footer carries the link to the console page
-   * these mirror, so the menu does not need to repeat a second navigation.
-   *
-   * They are buttons rather than links on purpose: the panel is mounted from THIS
-   * component, so the state has to live here, and a row cannot navigate to
-   * something that is not a route.
+   * Search is a dialog over the conversation, so on a phone the sidebar sheet
+   * has to get out of the way first: two overlays stacked on a 390px screen
+   * leave the dialog behind a sheet the user then has to dismiss.
    */
-  const footItems: NavSecondaryItem[] = [
-    {
-      title: "Assistant",
-      url: "#assistant",
-      icon: <SparklesIcon />,
-      onSelect: () => setAssistantOpen(true),
-    },
-    ...assistantShortcuts.map((entry) => ({
-      title: entry.title,
-      url: `#assistant-${entry.tab}`,
-      icon: <ChevronRightIcon />,
-      onSelect: () => {
-        openAssistantSettingsTab(entry.tab)
-        setAssistantOpen(true)
-      },
-    })),
-    ...backToConsole,
-  ]
+  const openSearch = () => {
+    if (isMobile) setOpenMobile(false)
+    setSearchOpen(true)
+  }
 
   return (
-    <Sidebar collapsible="offcanvas" {...props}>
+    <>
+      <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
         <SidebarMenu>
-          <SidebarMenuItem>
-            {/*
-              The brand doubles as the way home on both shells, which is the
-              sidebar convention; the labelled entry at the foot of the column is
-              the one that says what it does.
-            */}
+          {/*
+            The brand row, with search on its right. The brand doubles as the way
+            home on both shells, which is the sidebar convention; the labelled
+            entry at the foot of the column is the one that says what it does.
+            The search glyph sits in the same row rather than in the toolbar
+            below, so it costs the conversation list no height at all.
+          */}
+          <SidebarMenuItem className="flex items-center gap-1">
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
@@ -134,6 +109,17 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
               </div>
               <span className="text-base font-semibold">Waypoint</span>
             </SidebarMenuButton>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0"
+              aria-label="Search"
+              title="Search chats, messages and documents"
+              onClick={openSearch}
+            >
+              <SearchIcon className="size-4" />
+            </Button>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -146,13 +132,39 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
         section headers out from under the surface they stick to.
       */}
       <SidebarContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <ChatHistory activeId={activeId} onSelect={open} onNew={() => open(null)} />
-        <NavSecondary items={footItems} className="mt-auto" />
+        <ChatHistory
+          activeId={activeId}
+          onSelect={open}
+          onNew={() => open(null)}
+          onOpenTasks={() => navigate("/chat/tasks")}
+          onOpenSkills={() => navigate("/chat/skills")}
+        />
+        <NavSecondary items={backToConsole} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>
-        <NavUser user={user} />
+        {/*
+          Settings moved into the user menu, below Notifications: it is an
+          account-level surface, and the sidebar foot is chrome for the list.
+        */}
+        <NavUser user={user} loading={meLoading} onOpenSettings={() => setAssistantOpen(true)} />
       </SidebarFooter>
-      <AssistantSettingsPanel open={assistantOpen} onOpenChange={setAssistantOpen} />
     </Sidebar>
+    {/*
+      Both overlays live OUTSIDE the Sidebar on purpose. On a phone the sidebar is
+      a Sheet, and closing the sheet unmounts its whole subtree: a search dialog
+      mounted inside it would be destroyed by the very click that opens it
+      (openSearch closes the sheet first). As siblings they survive either shell.
+    */}
+    <AssistantSettingsPanel open={assistantOpen} onOpenChange={setAssistantOpen} />
+    <ChatSearchDialog
+      open={searchOpen}
+      onOpenChange={setSearchOpen}
+      onOpenConversation={(id) => open(id)}
+      onOpenDocument={() => {
+        openAssistantSettingsTab("knowledge")
+        setAssistantOpen(true)
+      }}
+    />
+  </>
   )
 }

@@ -11,6 +11,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
+import { decryptSafe } from "../services/personal-crypto.js";
 import { logger } from "@waypoint/utils";
 
 export const conversationRoutes = new Hono();
@@ -305,6 +306,195 @@ conversationRoutes.delete("/folders/:folderId", async (c) => {
 });
 
 // ─── Conversations ────────────────────────────────────────────────
+
+/**
+ * Search across the caller's own data, for the chat search dialog.
+ *
+ * Three scopes, one row shape, because the dialog renders one row type:
+ *
+ *   chats     - conversation titles
+ *   messages  - conversation message text, with the surrounding snippet
+ *   documents - knowledge entries (title and body)
+ *
+ * Bounded at 20 rows: this feeds a dialog, not an export, and an unbounded
+ * `ILIKE` across every message is the one query that would make the dialog slow
+ * for a user with years of history. The client caches results per (scope, query)
+ * so a repeated search costs no round trip at all.
+ *
+ * Registered BEFORE `/:id`: Hono dispatches to the first matching pattern, so a
+ * `/search` declared after it would be read as one conversation whose id is
+ * "search" and answer 404.
+ */
+conversationRoutes.get("/search", async (c) => {
+  const userId = c.get("userId") as string;
+  const q = (c.req.query("q") ?? "").trim();
+  const scope = (c.req.query("scope") ?? "all") as "all" | "chats" | "messages" | "documents";
+
+  if (q.length === 0) {
+    return c.json({ success: true, data: { items: [] } });
+  }
+  if (q.length > 200) {
+    return c.json({ success: false, error: { code: "INVALID_SEARCH", message: "That search is too long." } }, 400);
+  }
+
+  const take = 20;
+
+  /*
+   * Documents: the body column is AES-256-GCM ciphertext, so `contains` cannot
+   * run in SQL. The user's own entries are bounded (a knowledge base, not a
+   * corpus), so they are decrypted and matched in memory - the same shape the
+   * prompt builder already uses.
+   */
+  const findDocuments = async () => {
+    const entries = await prisma.knowledgeEntry.findMany({
+      where: { userId },
+      orderBy: { updatedAt: "desc" },
+      take: 200,
+      select: { id: true, title: true, body: true, updatedAt: true },
+    });
+    const needle = q.toLowerCase();
+    return entries
+      .flatMap((row) => {
+        const body = decryptSafe(row.body) ?? "";
+        const at = body.toLowerCase().indexOf(needle);
+        const titleHit = row.title.toLowerCase().includes(needle);
+        if (at < 0 && !titleHit) return [];
+        return [
+          {
+            kind: "document" as const,
+            id: row.id,
+            conversationId: null,
+            title: row.title,
+            snippet: at < 0 ? null : snippetAround(body, q),
+            date: row.updatedAt.toISOString(),
+          },
+        ];
+      })
+      .slice(0, take);
+  };
+
+  if (scope === "chats") {
+    const rows = await prisma.conversation.findMany({
+      where: { userId, title: { contains: q, mode: "insensitive" } },
+      orderBy: { updatedAt: "desc" },
+      take,
+      select: { id: true, title: true, updatedAt: true },
+    });
+    return c.json({
+      success: true,
+      data: {
+        items: rows.map((row) => ({
+          kind: "chat" as const,
+          id: row.id,
+          conversationId: row.id,
+          title: row.title,
+          snippet: null,
+          date: row.updatedAt.toISOString(),
+        })),
+      },
+    });
+  }
+
+  if (scope === "messages") {
+    const rows = await prisma.conversation.findMany({
+      where: { userId, messages: { some: { content: { contains: q, mode: "insensitive" } } } },
+      orderBy: { updatedAt: "desc" },
+      take,
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+        messages: {
+          where: { content: { contains: q, mode: "insensitive" } },
+          // The first match, not the last: a thread that keeps coming back to a
+          // word should show where it started, which is what a reader scans for.
+          orderBy: { createdAt: "asc" },
+          take: 1,
+          select: { content: true, role: true, createdAt: true },
+        },
+      },
+    });
+    return c.json({
+      success: true,
+      data: {
+        items: rows.map((row) => {
+          const hit = row.messages[0];
+          return {
+            kind: "message" as const,
+            id: row.id,
+            conversationId: row.id,
+            title: row.title,
+            snippet: hit ? snippetAround(hit.content, q) : null,
+            role: hit?.role ?? null,
+            date: (hit?.createdAt ?? row.updatedAt).toISOString(),
+          };
+        }),
+      },
+    });
+  }
+
+  if (scope === "documents") {
+    return c.json({ success: true, data: { items: await findDocuments() } });
+  }
+
+  /*
+   * `all`: conversations matching by title OR message, plus documents, merged
+   * and ordered by date so the newest hit is first regardless of which corpus it
+   * came from. Each side is bounded separately before the merge, so one corpus
+   * with thousands of matches cannot crowd the other out of the list.
+   */
+  const conversations = await prisma.conversation.findMany({
+    where: {
+      userId,
+      OR: [
+        { title: { contains: q, mode: "insensitive" } },
+        { messages: { some: { content: { contains: q, mode: "insensitive" } } } },
+      ],
+    },
+    orderBy: { updatedAt: "desc" },
+    take,
+    select: {
+      id: true,
+      title: true,
+      updatedAt: true,
+      messages: {
+        where: { content: { contains: q, mode: "insensitive" } },
+        orderBy: { createdAt: "asc" },
+        take: 1,
+        select: { content: true, role: true, createdAt: true },
+      },
+    },
+  });
+
+  const conversationItems = conversations.map((row) => {
+    const hit = row.messages[0];
+    return hit
+      ? {
+          kind: "message" as const,
+          id: row.id,
+          conversationId: row.id,
+          title: row.title,
+          snippet: snippetAround(hit.content, q),
+          role: hit.role,
+          date: hit.createdAt.toISOString(),
+        }
+      : {
+          kind: "chat" as const,
+          id: row.id,
+          conversationId: row.id,
+          title: row.title,
+          snippet: null,
+          date: row.updatedAt.toISOString(),
+        };
+  });
+
+  const documents = await findDocuments();
+  const merged = [...conversationItems, ...documents]
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+    .slice(0, take);
+
+  return c.json({ success: true, data: { items: merged } });
+});
 
 /** List this user's conversations, newest first, pinned first. */
 conversationRoutes.get("/", async (c) => {

@@ -61,10 +61,17 @@ function useResponsiveDialog() {
 function ResponsiveDialog({
   open,
   onOpenChange,
+  snapPoints,
   children,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /**
+   * Drawer-only. A phone sheet that can rest at half height while you type and
+   * be pulled up to read results; ignored on the dialog branch, which has no
+   * such gesture. Numbers are fractions of the viewport, strings are CSS lengths.
+   */
+  snapPoints?: (number | string)[]
   children: React.ReactNode
 }) {
   const isMobile = useIsMobile()
@@ -80,6 +87,7 @@ function ResponsiveDialog({
           // edge it came from, and the handle sits at the top where the swipe starts.
           swipeDirection="down"
           showSwipeHandle
+          {...(snapPoints && snapPoints.length > 0 ? { snapPoints } : {})}
         >
           {children}
         </Drawer>

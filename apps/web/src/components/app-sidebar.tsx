@@ -32,9 +32,6 @@ import {
   BellIcon,
   ScrollTextIcon,
   SettingsIcon,
-  SparklesIcon,
-  BookOpenIcon,
-  CalendarClockIcon,
 } from "lucide-react"
 
 type NavItem = {
@@ -45,20 +42,23 @@ type NavItem = {
 }
 
 /*
- * The console nav, in three labelled groups.
+ * The console nav, in two labelled groups.
  *
  * It used to be one flat run of thirteen rows, which left the reader to work out
- * from the icons alone that some of these are the gateway's own pages, some are
- * about the person using it, and some are administration. The grouping is the
- * only structure the column has, so the labels carry it.
+ * from the icons alone that some of these are the gateway's own pages and some
+ * are administration. The grouping is the only structure the column has, so the
+ * labels carry it.
  *
  * The split is by what a row acts on, not by who may see it:
  *   Gateway     the routes, providers, models, tools and spend of the gateway
  *               itself
- *   Assistant   what the assistant knows about you and what it does for you;
- *               every route behind these acts on the caller's own account, so
- *               none carries a permission
  *   Admin       accounts, credentials, notifications and the audit trail
+ *
+ * The Assistant group is GONE: Personalization, Skills and Scheduled tasks are
+ * surfaces you reach for while working in a conversation, so they live in the
+ * chat shell now (Settings in the user menu, and the two buttons under the
+ * history toolbar). Their console routes still exist - a bookmark keeps working
+ * - they are simply no longer advertised here.
  *
  * Order within a group is the order it was already in, so nothing moved that did
  * not have to.
@@ -118,26 +118,6 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
           url: "/console/mcp",
           icon: <BlocksIcon />,
           permission: "mcp.view",
-        },
-      ],
-    },
-    {
-      label: "Assistant",
-      items: [
-        {
-          title: "Personalization",
-          url: "/console/personalization",
-          icon: <SparklesIcon />,
-        },
-        {
-          title: "Skills",
-          url: "/console/skills",
-          icon: <BookOpenIcon />,
-        },
-        {
-          title: "Scheduled tasks",
-          url: "/console/tasks",
-          icon: <CalendarClockIcon />,
         },
       ],
     },
