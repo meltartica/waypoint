@@ -212,8 +212,34 @@ function aboutPlugin(): Plugin {
   };
 }
 
+
+/**
+ * The Vite dev server equivalent of the nginx `/chat` block.
+ *
+ * `chat.html` is a real file, so Vite serves it at `/chat.html` and nothing
+ * else: a click to `/chat` in dev would fall through to the SPA fallback, get
+ * `index.html`, boot the CONSOLE bundle, and then be handed to that bundle's
+ * catch-all - which reloads for a path it does not serve. One redirect into an
+ * endless page reload. Rewriting the request (not the address bar) keeps the
+ * browser URL at `/chat` so the client router still resolves the real path.
+ */
+function chatPagePlugin(): Plugin {
+  return {
+    name: "waypoint:chat-page",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const pathOnly = (req.url ?? "/").split("?")[0];
+        if (pathOnly === "/chat" || pathOnly.startsWith("/chat/")) {
+          req.url = "/chat.html";
+        }
+        next();
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), aboutPlugin()],
+  plugins: [react(), tailwindcss(), aboutPlugin(), chatPagePlugin()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -256,8 +282,15 @@ export default defineConfig({
     sourcemap: false,
     minify: "esbuild",
     target: "esnext",
-    // Pre-bundle these for faster dev cold start
+    // Two documents, two bundles: the console (`index.html`) and chat
+    // (`chat.html`). This is what makes the split real - with a single input the
+    // build would emit one entry and one shared vendor chunk, and both "pages"
+    // would load the same code.
     rollupOptions: {
+      input: {
+        index: path.resolve(webRoot, "index.html"),
+        chat: path.resolve(webRoot, "chat.html"),
+      },
       output: {
         manualChunks: {
           "vendor-react": ["react", "react-dom", "react-router-dom"],

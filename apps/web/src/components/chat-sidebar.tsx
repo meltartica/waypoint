@@ -1,16 +1,15 @@
 "use client"
 
 import * as React from "react"
-import { Link, useNavigate } from "react-router-dom"
+import { useNavigate } from "react-router-dom"
 import { ArrowLeftIcon, SearchIcon, ZapIcon } from "lucide-react"
 
-import { AssistantSettingsPanel } from "@/components/assistant-settings-panel"
 import { ChatHistory } from "@/components/chat-history"
 import { ChatSearchDialog } from "@/components/chat-search"
 import { NavSecondary, type NavSecondaryItem } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
-import { openAssistantSettingsTab } from "@/lib/assistant-settings-tab"
 import { useConversationSelection } from "@/lib/conversation-selection"
+import { documentUrl } from "@/lib/origins"
 import { useMe } from "@/hooks/useApi"
 import { Button } from "@/components/ui/button"
 import {
@@ -59,7 +58,14 @@ import {
  * above the user row — so "leave chat" sits in the same spot on both shells.
  */
 const backToConsole: NavSecondaryItem[] = [
-  { title: "Back to Console", url: "/console", icon: <ArrowLeftIcon /> },
+  {
+    title: "Back to Console",
+    // The other DOCUMENT, on its own origin (`/origins.js`): an absolute URL
+    // when the console is served from :3000, a relative path otherwise. It is a
+    // navigation, not a route change - see `NavSecondary`.
+    url: documentUrl("console", "/console"),
+    icon: <ArrowLeftIcon />,
+  },
 ]
 
 export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
@@ -67,7 +73,6 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
   const { activeId, open } = useConversationSelection()
   const { isMobile, setOpenMobile } = useSidebar()
   const navigate = useNavigate()
-  const [assistantOpen, setAssistantOpen] = React.useState(false)
   const [searchOpen, setSearchOpen] = React.useState(false)
   const user = {
     name: me?.name ?? "Waypoint User",
@@ -83,6 +88,19 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
   const openSearch = () => {
     if (isMobile) setOpenMobile(false)
     setSearchOpen(true)
+  }
+
+  /*
+   * Pick a conversation AND make sure chat is the page on screen.
+   *
+   * The selection lives in a shared store, which the chat page reads - but
+   * `/chat/tasks` and `/chat/skills` render their own pages, so selecting a
+   * thread from there changed the store and nothing else: the sidebar row
+   * highlighted and the page stayed put, which reads as being stuck.
+   */
+  const openConversation = (id: string | null) => {
+    open(id)
+    navigate("/chat")
   }
 
   return (
@@ -101,7 +119,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
-              render={<Link to="/console" />}
+              render={<a href={documentUrl("console", "/console")} />}
               aria-label="Waypoint console"
             >
               <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
@@ -134,8 +152,8 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
       <SidebarContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <ChatHistory
           activeId={activeId}
-          onSelect={open}
-          onNew={() => open(null)}
+          onSelect={openConversation}
+          onNew={() => openConversation(null)}
           onOpenTasks={() => navigate("/chat/tasks")}
           onOpenSkills={() => navigate("/chat/skills")}
         />
@@ -146,7 +164,11 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
           Settings moved into the user menu, below Notifications: it is an
           account-level surface, and the sidebar foot is chrome for the list.
         */}
-        <NavUser user={user} loading={meLoading} onOpenSettings={() => setAssistantOpen(true)} />
+        <NavUser
+          user={user}
+          loading={meLoading}
+          onOpenSettings={() => navigate("/chat/settings/instructions")}
+        />
       </SidebarFooter>
     </Sidebar>
     {/*
@@ -155,15 +177,11 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
       mounted inside it would be destroyed by the very click that opens it
       (openSearch closes the sheet first). As siblings they survive either shell.
     */}
-    <AssistantSettingsPanel open={assistantOpen} onOpenChange={setAssistantOpen} />
     <ChatSearchDialog
       open={searchOpen}
       onOpenChange={setSearchOpen}
-      onOpenConversation={(id) => open(id)}
-      onOpenDocument={() => {
-        openAssistantSettingsTab("knowledge")
-        setAssistantOpen(true)
-      }}
+      onOpenConversation={(id) => openConversation(id)}
+      onOpenDocument={() => navigate("/chat/settings/knowledge")}
     />
   </>
   )

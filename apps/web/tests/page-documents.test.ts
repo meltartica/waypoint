@@ -1,0 +1,207 @@
+/**
+ * The console and chat are two DOCUMENTS on two ORIGINS, not two route trees in
+ * one bundle served from one address.
+ *
+ * That split is only real if several separate places agree, and every one of
+ * them fails silently:
+ * - `index.html` loads the console entry and `chat.html` loads the chat entry, or
+ *   one document quietly mounts the other's app;
+ * - the Vite build lists both documents, or a single input silently collapses the
+ *   build back into one entry and both "pages" ship the same code;
+ * - compose publishes the two containers on two host ports, or both documents
+ *   load from one origin and share one localStorage - which is the thing the
+ *   split exists to prevent: a chat-origin script reading the console's token and
+ *   driving `/console` itself;
+ * - neither container serves the other's document;
+ * - `GET /health` probes each page on its own origin and by its own title, so
+ *   both the address and the marker are contracts;
+ * - `/origins.js` carries the address of the other shell, generated from the
+ *   environment at container start.
+ *
+ * A typecheck cannot see any of that: the strings all live in files `tsc` never
+ * reads. So this is a source check, in the same spirit as the credentials test.
+ */
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+const read = (path: string) => readFileSync(path, "utf8");
+
+describe("two page documents", () => {
+  test("each document loads its own entry module, and only its own", () => {
+    const console_ = read("apps/web/index.html");
+    const chat = read("apps/web/chat.html");
+    expect(console_).toContain('src="/src/console.tsx"');
+    expect(chat).toContain('src="/src/chat.tsx"');
+    // The failure this guards: one document mounting the other app, which makes
+    // the split invisible until someone measures the bundle.
+    expect(console_).not.toContain("chat.tsx");
+    expect(chat).not.toContain("console.tsx");
+  });
+
+  test("the build takes both documents as inputs", () => {
+    const vite = read("apps/web/vite.config.ts");
+    expect(vite).toContain('index: path.resolve(webRoot, "index.html")');
+    expect(vite).toContain('chat: path.resolve(webRoot, "chat.html")');
+  });
+
+  test("both documents read the other shell's origin before the bundle runs", () => {
+    for (const path of ["apps/web/index.html", "apps/web/chat.html"]) {
+      const html = read(path);
+      // A module script is deferred, so it must come AFTER this one: the first
+      // cross-shell link is rendered before anything asynchronous could resolve.
+      const origins = html.indexOf('src="/origins.js"');
+      const entry = html.indexOf("<script type=\"module\"");
+      expect(origins).toBeGreaterThan(-1);
+      expect(entry).toBeGreaterThan(origins);
+    }
+  });
+
+  // The container that answers :3100 must not hand out the console document.
+  // This is the isolation, stated as something a test can fail: with one origin
+  // and `/chat` forwarded from the console edge, `/console` was reachable from
+  // the chat URL and both documents shared a session.
+  test("neither container serves the other shell's document", () => {
+    const consoleConf = read("apps/web/nginx/console.conf");
+    const chatConf = read("apps/web/nginx/chat.conf");
+    // The console no longer forwards chat anywhere: chat is its own origin.
+    expect(consoleConf).not.toContain("chat_upstream");
+    expect(consoleConf).not.toMatch(/location (=\s*)?\/chat/);
+    // The chat origin answers with chat.html and never with index.html.
+    expect(chatConf).toContain("try_files $uri $uri/ /chat.html;");
+    // A path, not the word: this file's own comment names the document it must
+    // not serve, and that sentence should never be what fails the test.
+    expect(chatConf).not.toContain("/index.html");
+    expect(chatConf).not.toContain("index index.html;");
+  });
+
+  test("the chat origin answers / with a redirect to the document it serves", () => {
+    const chatConf = read("apps/web/nginx/chat.conf");
+    // `/` is not a chat route; answering it with the document lands in the
+    // router's catch-all and bounces. The health probe asks for /chat directly.
+    expect(chatConf).toMatch(/location = \/ \{\s*return 301 \/chat;\s*\}/);
+  });
+
+  // Each origin calls the API on its own behalf - same-origin, so no CORS grant
+  // and no third address in the page. Both must include the same proxy file.
+  test("both origins carry the proxied surfaces, from one included file", () => {
+    for (const path of ["apps/web/nginx/console.conf", "apps/web/nginx/chat.conf"]) {
+      expect(read(path)).toContain("include /etc/nginx/waypoint/proxies.conf;");
+    }
+    const proxies = read("apps/web/nginx/proxies.conf");
+    // `/cap/` carries a `^~` modifier (a plain prefix would lose to the static
+    // asset regex), so each one is named in full rather than built from a path.
+    const directives = [
+      "location ^~ /cap/ {",
+      "location /api/oauth/ {",
+      "location /api/ {",
+      "location /v1/ {",
+      "location /v1beta/ {",
+      "location /mcp/ {",
+    ];
+    for (const directive of directives) {
+      expect(proxies).toContain(directive);
+    }
+    // The MCP dashboard page answers with the CONSOLE document, so it stays out
+    // of the shared include: the chat origin must never serve index.html.
+    expect(read("apps/web/nginx/console.conf")).toMatch(/location = \/mcp \{/);
+    expect(proxies).not.toMatch(/location = \/mcp \{/);
+  });
+
+  test("compose publishes the two documents on two origins", () => {
+    const compose = read("docker-compose.yml");
+    expect(compose).toContain('"3000:80"');
+    expect(compose).toContain('"3100:80"');
+    // The address of the other shell is generated per container, not baked into
+    // the bundle: it is a deployment fact.
+    expect(compose).toContain("CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}");
+    expect(compose).toContain("CHAT_ORIGIN: ${CHAT_ORIGIN:-http://localhost:3100}");
+  });
+
+  test("one image, two main configs, both validated at build", () => {
+    const dockerfile = read("apps/web/Dockerfile");
+    expect(dockerfile).toContain("COPY apps/web/nginx/ /etc/nginx/waypoint/");
+    expect(dockerfile).toContain("nginx -t -c /etc/nginx/waypoint/console.conf");
+    expect(dockerfile).toContain("nginx -t -c /etc/nginx/waypoint/chat.conf");
+    // The console is what a bare `docker run` of this image starts.
+    expect(dockerfile).toContain(
+      'CMD ["nginx", "-c", "/etc/nginx/waypoint/console.conf", "-g", "daemon off;"]'
+    );
+    const compose = read("docker-compose.yml");
+    expect(compose).toContain(
+      'command: ["nginx", "-c", "/etc/nginx/waypoint/chat.conf", "-g", "daemon off;"]'
+    );
+  });
+
+  test("origins.js is generated at container start, not baked at build", () => {
+    const dockerfile = read("apps/web/Dockerfile");
+    expect(dockerfile).toContain(
+      "COPY apps/web/nginx/docker-entrypoint.d/ /docker-entrypoint.d/"
+    );
+    // Executable, or the nginx entrypoint skips it and both values stay empty -
+    // every cross-shell link then resolves same-origin and 404s.
+    expect(dockerfile).toContain("chmod +x /docker-entrypoint.d/*.sh");
+    const hook = read("apps/web/nginx/docker-entrypoint.d/40-document-origins.sh");
+    expect(hook).toContain("CONSOLE_ORIGIN");
+    expect(hook).toContain("CHAT_ORIGIN");
+    expect(hook).toContain("/usr/share/nginx/html/origins.js");
+    // Trailing slashes would produce `//chat` and a 301 to a different origin
+    // spelling than the operator configured.
+    expect(hook).toContain('console_origin="${console_origin%/}"');
+  });
+
+  test("neither bundle imports the other page's screens", () => {
+    const chat = read("apps/web/src/chat-app.tsx");
+    const console_ = read("apps/web/src/console-app.tsx");
+    expect(chat).not.toContain("pages/Dashboard");
+    expect(console_).not.toContain("pages/QuickChat");
+    expect(console_).not.toContain("pages/ChatSettings");
+  });
+
+  // The two documents are two origins, so the session is per origin by design.
+  // A shared token is the single-origin behaviour the split removes, and it
+  // sneaks back in the moment a login redirects to `/` instead of to its own
+  // document's home.
+  test("a signed-in shell lands on its own home, not on /", () => {
+    const form = read("apps/web/src/components/login-form.tsx");
+    expect(form).toContain("navigate(homePath())");
+    expect(form).not.toMatch(/navigate\("\/"\)/);
+    const origins = read("apps/web/src/lib/origins.ts");
+    expect(origins).toContain('return currentDocument === "chat" ? "/chat" : "/console";');
+  });
+
+  // A rebuild is invisible while the browser holds the previous document: the
+  // document names a hashed bundle, the bundle is `immutable` for a year, and a
+  // document with no Cache-Control is reused heuristically (10% of its age by
+  // Last-Modified). That is how a page deleted from source kept coming back on
+  // every navigation between the shells. The documents must be `no-store`; the
+  // hashed assets must stay cacheable.
+  test("both documents are no-store and the hashed assets stay immutable", () => {
+    for (const path of ["apps/web/nginx/console.conf", "apps/web/nginx/chat.conf"]) {
+      const conf = read(path);
+      const documentBlock = conf.slice(conf.indexOf("    location / {"));
+      expect(documentBlock).toContain('add_header Cache-Control "no-store" always;');
+      expect(conf).toContain('add_header Cache-Control "public, immutable";');
+    }
+    // /mcp is its own exact-match block and answers the console document too.
+    expect(read("apps/web/nginx/console.conf")).toMatch(
+      /location = \/mcp \{[^}]*add_header Cache-Control "no-store" always;/
+    );
+  });
+
+  test("the health probe asks each document on its own origin, by its own title", () => {
+    const api = read("apps/api/src/routes/health.ts");
+    const console_ = read("apps/web/index.html");
+    const chat = read("apps/web/chat.html");
+    // One origin for both pages is the pre-split shape: the chat probe would then
+    // read whatever the console edge answered and report it as chat.
+    expect(api).toContain('process.env.WEB_ORIGIN ?? "http://console:80"');
+    expect(api).toContain('process.env.CHAT_WEB_ORIGIN ?? "http://chat:80"');
+    expect(api).toContain("origin: CHAT_WEB_ORIGIN");
+    // The probe reads the document's own <title>; a rename here and a probe
+    // reporting "down" for a working page are the same edit.
+    expect(api).toContain('marker: "<title>Waypoint</title>"');
+    expect(api).toContain('marker: "<title>Waypoint Chat</title>"');
+    expect(console_).toContain("<title>Waypoint</title>");
+    expect(chat).toContain("<title>Waypoint Chat</title>");
+  });
+});

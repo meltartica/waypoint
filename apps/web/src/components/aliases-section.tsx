@@ -1,4 +1,4 @@
-﻿import { useState } from "react"
+import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, Tag, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -103,7 +103,7 @@ export function AliasesSection({ className }: { className?: string }) {
     <Section className={className}>
       <SectionHeader
         title="Model aliases"
-        description="Give a model a stable name so a client never has to be reconfigured when the id or the provider changes. An alias resolves to a real model id and may pin a provider. Aliases appear in /v1/models so clients can discover them."
+        description="A stable name for a model, so a client survives an id or provider change."
         meta={dirty ? <Badge variant="secondary">Unsaved changes</Badge> : null}
         actions={
           <div className="flex items-center gap-2">

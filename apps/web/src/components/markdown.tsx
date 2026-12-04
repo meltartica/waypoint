@@ -1,10 +1,22 @@
 import * as React from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { Check, Copy } from "lucide-react"
+import remarkMath from "remark-math"
+import rehypeKatex from "rehype-katex"
 
+import "katex/dist/katex.min.css"
+
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block"
 import { LinkPreview, CITATION_CHIP_CLASS } from "@/components/link-preview"
 import { citeMarkdown, type CitationIndex } from "@/lib/citations"
+import { normalizeMath } from "@/lib/math"
 import { cn } from "@/lib/utils"
 
 /**
@@ -24,44 +36,14 @@ import { cn } from "@/lib/utils"
  * inert text. Do not add `rehype-raw` without also adding a sanitiser.
  */
 
-/** A fenced code block with a copy button. */
-function CodeBlock({ language, code }: { language: string; code: string }) {
-  const [copied, setCopied] = React.useState(false)
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {
-      // Clipboard can be unavailable (insecure context / denied permission);
-      // failing silently beats throwing inside a render-free callback.
-    }
-  }
-
-  return (
-    <div className="not-prose group/code my-2 overflow-hidden rounded-lg border bg-muted/40">
-      <div className="flex items-center justify-between border-b bg-muted/60 px-2.5 py-1">
-        <span className="font-mono text-[11px] uppercase tracking-wide text-muted-foreground">
-          {language || "text"}
-        </span>
-        <button
-          type="button"
-          onClick={copy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
-          aria-label={copied ? "Copied" : "Copy code"}
-        >
-          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <pre className="overflow-x-auto p-3 text-xs leading-relaxed">
-        <code className="font-mono">{code}</code>
-      </pre>
-    </div>
-  )
-}
-
+/*
+ * Fenced code and raw text both render through the shared `CodeBlock`
+ * primitive, the same one the chat transcript uses for tool payloads. There used
+ * to be a local implementation here with its own header and copy button: two
+ * copies of the same control drifted (this one had no language on the copy
+ * label, no scroll fade, and its own 1500ms "Copied" timeout) and only one of
+ * them got the focus ring. One implementation, one behaviour.
+ */
 /**
  * The turn's citation lookup, so the anchor renderer can tell a citation chip
  * from an ordinary link without every markdown component being rebuilt per turn
@@ -142,7 +124,19 @@ const components: Components = {
       const props = child.props as { className?: string; children?: React.ReactNode }
       const lang = /language-(\w+)/.exec(props.className ?? "")?.[1] ?? ""
       const code = String(props.children ?? "").replace(/\n$/, "")
-      return <CodeBlock language={lang} code={code} />
+      return (
+        <CodeBlock size="sm" className="not-prose my-2">
+          <CodeBlockHeader>
+            <CodeBlockTitle className="font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+              {lang || "text"}
+            </CodeBlockTitle>
+            <CodeBlockActions>
+              <CodeBlockCopyButton value={code} />
+            </CodeBlockActions>
+          </CodeBlockHeader>
+          <CodeBlockContent>{code}</CodeBlockContent>
+        </CodeBlock>
+      )
     }
     return <pre className="overflow-x-auto">{children}</pre>
   },
@@ -228,12 +222,19 @@ export function Markdown({
     () => (citations?.size ? citeMarkdown(content, citations) : content),
     [content, citations],
   )
+  // Math before markdown, because markdown eats the backslash in `\[` and a
+  // formula then arrives as literal brackets. See lib/math.ts.
+  const source = React.useMemo(() => normalizeMath(cited), [cited])
 
   return (
     <CitationsContext.Provider value={citations ?? null}>
       <div className={cn("min-w-0 break-words", className)}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-          {cited}
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }]]}
+          components={components}
+        >
+          {source}
         </ReactMarkdown>
       </div>
     </CitationsContext.Provider>

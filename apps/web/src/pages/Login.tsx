@@ -4,8 +4,23 @@ import { useDispatch } from "react-redux"
 import { setTokens } from "@/store/slices/authSlice"
 import { useSetupStatus } from "@/hooks/useApi"
 import { LoginForm } from "@/components/login-form"
+import { homePath } from "@/lib/origins"
 import { toast } from "@/lib/notify"
 import api from "@/lib/api"
+
+/**
+ * A `?redirect=` value this document may honour.
+ *
+ * Local paths only. The console and chat are separate origins now, so an
+ * absolute URL in this parameter would be an open redirect out of the login page
+ * of one origin into the other (or anywhere else) - and the destination would be
+ * somewhere the visitor never chose. Anything that is not a plain local path
+ * falls back to this document's home.
+ */
+function safeRedirect(value: string | null): string | null {
+  if (!value || !value.startsWith("/") || value.startsWith("//")) return null
+  return value
+}
 
 /**
  * The sign-in page, in the shape the `login-05` block ships: one centred column, no card.
@@ -39,7 +54,7 @@ export default function Login() {
       .then((r) => {
         dispatch(setTokens(r.data.data))
         toast.success("Signed in with SSO")
-        navigate(params.get("redirect") || "/")
+        navigate(safeRedirect(params.get("redirect")) ?? homePath())
       })
       .catch((err) =>
         toast.error(err.response?.data?.error?.message ?? "That sign-in link has expired. Try again."),

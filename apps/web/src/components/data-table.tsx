@@ -35,6 +35,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -254,8 +255,8 @@ export function DataTable<TData extends RowData>({
    * caller that omits `pagination` still renders ten rows — with no pager and no
    * way to reach the rest. Every list that can exceed ten rows must therefore
    * pass `pagination` and its own `initialPageSize`; the callers carry notes
-   * saying so because this has been rediscovered more than once. `Compare` was
-   * the one that had not, and it showed ten of a 91-model catalogue.
+   * saying so because this has been rediscovered more than once. The model
+   * catalogue was the last one to learn it, showing ten of 91 models.
    *
    * The real fix would be to register `rowPaginationFeature` only for tables
    * that opt in, so the two cannot disagree at all; that is a change to the
@@ -360,11 +361,12 @@ export function DataTable<TData extends RowData>({
               ))
             ) : (
               <TableRow>
-                <TableCell
-                  colSpan={table.getAllLeafColumns().length}
-                  className="h-24 text-center text-sm text-muted-foreground"
-                >
-                  {emptyLabel}
+                <TableCell colSpan={table.getAllLeafColumns().length} className="h-24 p-0">
+                  <Empty className="border-0">
+                    <EmptyHeader>
+                      <EmptyTitle>{emptyLabel}</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
                 </TableCell>
               </TableRow>
             )}

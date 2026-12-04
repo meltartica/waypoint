@@ -71,11 +71,24 @@ export default function Dashboard() {
     <div className="w-full space-y-8">
       {/* The range scopes every section below, so it belongs on the page-title
           row rather than in a section of its own. The spinner marks an in-flight
-          refetch while the previous range's numbers stay on screen. */}
+          refetch while the previous range's numbers stay on screen.
+
+          On a phone the title row already holds the menu button, the page name
+          and the bell: four range tabs there left the title truncated to "Over".
+          So the slot keeps it from `sm` up, and the copy below carries it on a
+          narrow screen. Two instances of one presentational component sharing
+          the page's state, not two sources of truth. */}
       <PageHeaderActions>
+        <div className="hidden items-center gap-2 sm:flex">
+          <RangeSelector value={range} onChange={setRange} />
+          {isFetching && <Spinner className="size-4 text-muted-foreground" />}
+        </div>
+      </PageHeaderActions>
+
+      <div className="flex items-center gap-2 sm:hidden">
         <RangeSelector value={range} onChange={setRange} />
         {isFetching && <Spinner className="size-4 text-muted-foreground" />}
-      </PageHeaderActions>
+      </div>
 
       <Section>
         <SectionHeader title="Overview" />
@@ -151,7 +164,7 @@ export default function Dashboard() {
       <Section>
         <SectionHeader
           title="Usage over time"
-          description="Cost and token volume per bucket, over the same requests the totals count."
+          description="Cost and tokens per bucket."
         />
         <div className="grid gap-4 lg:grid-cols-2">
           <TokenChart
@@ -196,7 +209,7 @@ export default function Dashboard() {
       <Section>
         <SectionHeader
           title="Request log"
-          description="The newest 200 requests in the selected range, as they were recorded."
+          description="The newest 200 requests in this range."
         />
         <RecentRequestsDataTable
           data={(requestPage?.items ?? []) as any}

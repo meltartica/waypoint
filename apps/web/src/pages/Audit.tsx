@@ -85,7 +85,7 @@ export default function Audit() {
       <Section>
         <SectionHeader
           title={query ? `Entries for ${query}` : "Recent entries"}
-          description="Who changed what, through which credential. Entries are written where the change is made, and a mutation no handler described still gets a coarse entry rather than none."
+          description="Who changed what, through which credential."
           meta={
             stats
               ? `${stats.written} written since this process started${

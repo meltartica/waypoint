@@ -370,7 +370,7 @@ export default function Models() {
         <SectionHeader
           className="shrink-0"
           title="Catalogue"
-          description="Every model the gateway can route, from the synced models.dev catalogue. Switching one off removes it from /v1/models and every listing surface, so clients stop offering it."
+          description="Every model this gateway can route. Switching one off removes it from every listing surface."
           meta={
             <>
               {filtered.length} of {rows.length}

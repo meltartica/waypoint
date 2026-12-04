@@ -17,8 +17,8 @@ import { cn } from "@/lib/utils"
  *
  * A section is also a CONTAINER QUERY host (`@container/section`). The page
  * width is the wrong question for anything sitting inside a section: the same
- * page at the same viewport shows one column in the console and two on Compare,
- * because the sidebar is open or collapsed. `@container/main` was already the
+ * page at the same viewport shows one column in a narrow pane and two in a wide
+ * one, because the sidebar is open or collapsed. `@container/main` was already the
  * host for the page frame, but nothing inside a section could query it and stay
  * honest once a section stops spanning the full width. Every responsive grid in
  * this app should size itself against this box, not against the viewport.

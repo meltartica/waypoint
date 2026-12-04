@@ -8,6 +8,7 @@ import { NavMain, type NavMainItem } from "@/components/nav-main"
 import { NavSecondary, type NavSecondaryItem } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
 import { useMe } from "@/hooks/useApi"
+import { documentUrl } from "@/lib/origins"
 import { hasPermission } from "@waypoint/types"
 import {
   Sidebar,
@@ -24,7 +25,6 @@ import {
   MessagesSquareIcon,
   InfoIcon,
   ZapIcon,
-  Columns3Icon,
   BlocksIcon,
   GaugeIcon,
   BoxesIcon,
@@ -90,11 +90,6 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
          * instead: `navSecondary` below, and the chat sidebar's own "Back to
          * Console".
          */
-        {
-          title: "Compare",
-          url: "/console/compare",
-          icon: <Columns3Icon />,
-        },
         {
           title: "Models",
           url: "/console/models",
@@ -168,7 +163,9 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
     },
     {
       title: "Chat",
-      url: "/chat",
+      // The other DOCUMENT, on its own origin (`/origins.js`): an absolute URL
+      // when chat is served from :3100, a relative path in a single-origin run.
+      url: documentUrl("chat", "/chat"),
       icon: <MessagesSquareIcon />,
     },
   ],

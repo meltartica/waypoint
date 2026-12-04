@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Activity, Server, Database, Clock, Tag, Info } from "lucide-react"
+import { Activity, Server, Database, Clock, Tag, Info, Monitor, MessagesSquare } from "lucide-react"
 import {
   HoverCard,
   HoverCardContent,
@@ -17,6 +17,13 @@ interface HealthData {
   services: {
     api: { status: string; history: string[] }
     database: { status: string; history: string[] }
+    /*
+     * The two page documents. They are separate bundles served by separate
+     * files, so one can be down while the other is fine: this is the pair the
+     * API probes over HTTP.
+     */
+    console: { status: string; history: string[] }
+    chat: { status: string; history: string[] }
   }
 }
 
@@ -93,6 +100,8 @@ export default function Health() {
     ? [
         { name: "API", description: "The Waypoint API gateway. Routes requests to configured providers and records usage.", icon: <Server className="h-4 w-4" />, status: data.services.api.status, history: data.services.api.history },
         { name: "Database", description: "PostgreSQL backing store for accounts, keys, settings, and request logs.", icon: <Database className="h-4 w-4" />, status: data.services.database.status, history: data.services.database.history },
+        { name: "Console", description: "The dashboard document at /console. Providers, models, users, keys, settings and audit.", icon: <Monitor className="h-4 w-4" />, status: data.services.console.status, history: data.services.console.history },
+        { name: "Chat", description: "The chat document at /chat. Conversations, tools and assistant settings, served by its own bundle.", icon: <MessagesSquare className="h-4 w-4" />, status: data.services.chat.status, history: data.services.chat.history },
       ]
     : null
 
@@ -112,10 +121,11 @@ export default function Health() {
           <ServiceGraph key={s.name} name={s.name} description={s.description} icon={s.icon} status={s.status} history={s.history} />
         ))
       ) : (
-        <>
-          <Skeleton className="h-32 w-full" />
-          <Skeleton className="h-32 w-full" />
-        </>
+        // One placeholder per card, so the loading state has the same shape as
+        // the loaded page instead of shifting it when the data arrives.
+        ["api", "database", "console", "chat"].map((name) => (
+          <Skeleton key={name} className="h-32 w-full" />
+        ))
       )}
 
       {/* Version & uptime */}

@@ -17,12 +17,14 @@ import {
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Captcha, useCaptchaConfig } from "@/components/captcha"
+import { useCaptchaConfig } from "@/components/captcha"
+import { HumanCheck } from "@/components/human-check"
+import { homePath } from "@/lib/origins"
 import { GithubMark } from "@/components/brand-marks"
 import { useLegalContent } from "@/hooks/useLegal"
 import { footerParts, opensExternally } from "@/lib/legal-text"
 import { LegalDialog } from "@/components/legal-dialog"
-import { TriangleAlert, Zap } from "lucide-react"
+import { Info, TriangleAlert, Zap } from "lucide-react"
 import { toast } from "@/lib/notify"
 import {
   captchaFirstNotice,
@@ -239,7 +241,10 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
         if (data.success) {
           dispatch(setTokens(data.data))
           toast.success("Signed in")
-          navigate("/")
+          // This document's home, not `/`: the console and chat are separate
+          // origins now, so `/` means different things in each and the chat
+          // router has no root route at all.
+          navigate(homePath())
         } else {
           toast.error(data.error?.message ?? "Authentication failed")
         }
@@ -382,18 +387,20 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
           {/*
            * The human check, directly above the submit button.
            *
-           * It renders only when the server says a captcha is configured, so an instance
-           * without one shows the form exactly as before. The token it produces gates BOTH
-           * ways in below it: `POST /auth/login` and `POST /auth/oidc/start`. Gating only
-           * the password form would leave the one sign-in path with no password to guess -
-           * and therefore the one worth automating - wide open, which is the shape of a
-           * check that exists to look like one.
+           * It renders only when the server names a widget and a site key, so an instance
+           * without one shows the form exactly as before. `HumanCheck` picks Cap or Turnstile
+           * from the provider the server reported; this form does not know which one it got,
+           * and must not, or adding a third would mean editing the login page.
+           *
+           * The token it produces gates BOTH ways in below it: `POST /auth/login` and
+           * `POST /auth/oidc/start`. Gating only the password form would leave the one
+           * sign-in path with no password to guess - and therefore the one worth automating -
+           * wide open, which is the shape of a check that exists to look like one.
            */}
           {captchaRequired && captcha.data?.siteKey ? (
-            <Captcha
+            <HumanCheck
               id={HUMAN_CHECK_ID}
-              siteKey={captcha.data.siteKey}
-              apiEndpoint={captcha.data.apiEndpoint}
+              config={captcha.data}
               resetSignal={captchaReset}
               disabled={login.isPending || ssoStarting}
               onToken={(token) => {
@@ -406,6 +413,23 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
                 setCaptchaError(message ? captchaWidgetNotice(message) : null)
               }
             />
+          ) : null}
+          {/*
+           * A mode was chosen whose keys are missing, so the server reports `enabled: false`
+           * and the form asks for nothing. That is the one way a human check disappears
+           * without anyone noticing: every other failure is a widget on screen that will not
+           * solve. Naming it here is what makes the disappearance visible to the person who
+           * can fix it.
+           */}
+          {captcha.data?.misconfigured ? (
+            <Alert>
+              <Info />
+              <AlertTitle>Human check is switched on but not configured</AlertTitle>
+              <AlertDescription>
+                This form is asking for nothing. An administrator needs to add the keys for
+                the selected check, or choose Off.
+              </AlertDescription>
+            </Alert>
           ) : null}
           {captchaError ? (
             /*

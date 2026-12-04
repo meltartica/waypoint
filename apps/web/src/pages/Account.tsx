@@ -522,7 +522,7 @@ export default function Account() {
       <Section>
         <SectionHeader
           title="Profile"
-          description="The name and email this account signs in with, and the id every key, request and audit row points at."
+          description="The name and email this account signs in with."
         />
         <form onSubmit={handleProfileSubmit} className="space-y-4 rounded-xl border border-border bg-card p-4">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -624,7 +624,7 @@ export default function Account() {
       <Section>
         <SectionHeader
           title="Password"
-          description="The password you sign in with when you are not using single sign-on."
+          description="Used when you are not signing in with SSO."
         />
         {!profile.hasPassword ? (
           <SectionNote>
@@ -705,7 +705,7 @@ export default function Account() {
       <Section>
         <SectionHeader
           title="Two-factor authentication"
-          description="Ask for a code from an authenticator app every time you sign in."
+          description="Require a code from an authenticator app at sign-in."
           meta={
             profile.twoFactorEnabled
               ? plural(profile.twoFactorBackupCodesLeft, "backup code")
@@ -894,7 +894,7 @@ export default function Account() {
       <Section>
         <SectionHeader
           title="Sessions"
-          description="Every browser and device signed in to this account, with the ones already revoked kept as a record."
+          description="Devices signed in to this account. Revoked ones stay as a record."
           meta={sessionsQuery.data ? plural(activeSessions.length, "active session") : undefined}
           actions={
             tracked && otherActiveSessions.length > 0 ? (
@@ -1013,7 +1013,7 @@ export default function Account() {
             </DialogTitle>
             <DialogDescription>
               {revokeTarget?.current
-                ? "This is the session you are using right now. Revoking it signs you out of this browser and you will have to sign in again. Any unsaved work here is lost."
+                ? "Your current session. Revoking signs you out of this browser."
                 : `This signs out ${describeAgent(revokeTarget?.userAgent ?? null).label} from ${revokeTarget?.ip ?? "an unknown address"}.`}
             </DialogDescription>
           </DialogHeader>

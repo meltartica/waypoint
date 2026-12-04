@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { BudgetsSection } from "@/components/budgets-section"
 import { LegalSection } from "@/components/legal-section"
@@ -30,7 +31,7 @@ interface SettingRow {
   key: string
   value: string | number | boolean
   source: "database" | "default"
-  type: "duration" | "number" | "boolean" | "string"
+  type: "duration" | "number" | "boolean" | "string" | "choice"
   label: string
   group: string
   description: string
@@ -38,6 +39,8 @@ interface SettingRow {
   min: number | null
   max: number | null
   default: string | number | boolean | null
+  /** For `choice`: the values the server will accept, in the order to offer them. */
+  options: Array<{ value: string; label: string }> | null
 }
 
 /**
@@ -311,22 +314,59 @@ export default function Settings() {
                         </CardHeader>
                         <CardContent className="space-y-2">
                           <div className="flex items-center gap-2">
-                            <Input
-                              value={value}
-                              aria-label={row.label}
-                              aria-invalid={error ? true : undefined}
-                              disabled={!canManage}
-                              onChange={(e) =>
-                                setDraft((current) => {
-                                  const next = { ...current }
-                                  if (e.target.value === storedText(row)) delete next[row.key]
-                                  else next[row.key] = e.target.value
-                                  return next
-                                })
-                              }
-                              className="h-8 max-w-64 text-sm"
-                            />
-                            {row.source === "database" ? (
+                            {row.type === "choice" && row.options ? (
+                              /*
+                               * A list rather than a text box, because the server accepts only the
+                               * declared values: a typo in a free-text field is rejected on save
+                               * with "Expected one of ...", which is a worse way to learn the
+                               * options than being shown them.
+                               *
+                               * `items` has to be passed to the root or the closed trigger prints
+                               * the raw stored value (`cap-remote` instead of "Cap, another
+                               * origin").
+                               */
+                              <Select
+                                items={row.options}
+                                value={value}
+                                disabled={!canManage}
+                                onValueChange={(next) => {
+                                  if (!next) return
+                                  setDraft((current) => {
+                                    const copy = { ...current }
+                                    if (next === storedText(row)) delete copy[row.key]
+                                    else copy[row.key] = next
+                                    return copy
+                                  })
+                                }}
+                              >
+                                <SelectTrigger aria-label={row.label} className="h-8 max-w-64 text-sm">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {row.options.map((option) => (
+                                    <SelectItem key={option.value} value={option.value}>
+                                      {option.label}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            ) : (
+                              <Input
+                                value={value}
+                                aria-label={row.label}
+                                aria-invalid={error ? true : undefined}
+                                disabled={!canManage}
+                                onChange={(e) =>
+                                  setDraft((current) => {
+                                    const next = { ...current }
+                                    if (e.target.value === storedText(row)) delete next[row.key]
+                                    else next[row.key] = e.target.value
+                                    return next
+                                  })
+                                }
+                                className="h-8 max-w-64 text-sm"
+                              />
+                            )}                            {row.source === "database" ? (
                               <Button
                                 variant="ghost"
                                 size="icon"

@@ -1,8 +1,9 @@
-﻿import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Section, SectionHeader, SectionNote } from "@/components/section"
 import { Stat, StatStrip } from "@/components/stat-strip"
 import api from "@/lib/api"
@@ -62,7 +63,7 @@ export function PromptCacheCard() {
     <Section>
       <SectionHeader
         title="Prompt cache"
-        description="Deterministic requests (an explicit temperature: 0) are answered from the cache instead of calling a provider again. Cached answers are logged with zero tokens and zero cost, because that is what they consumed."
+        description="Explicit temperature 0 requests are answered here. Hits log zero tokens and zero cost."
         actions={
           data && data.entries > 0 ? (
             <Button
@@ -114,10 +115,15 @@ export function PromptCacheCard() {
                 ))}
               </ul>
             ) : (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                Nothing cached yet. A client sending the same request twice with{" "}
-                <code>temperature: 0</code> will only pay for the first one.
-              </p>
+              <Empty className="border-0 px-4 py-6">
+                <EmptyHeader>
+                  <EmptyTitle>Nothing cached yet</EmptyTitle>
+                  <EmptyDescription>
+                    A client sending the same request twice with <code>temperature: 0</code> will
+                    only pay for the first one.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             )}
           </div>
 

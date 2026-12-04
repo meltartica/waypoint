@@ -109,7 +109,7 @@ const PANEL_TABS: { id: PanelTab; label: string }[] = [
 
 /* -------------------------------------------------------------- instructions */
 
-function InstructionsPanel() {
+export function InstructionsPanel() {
   const { data, isLoading } = usePersonalization()
   const { data: tones = [] } = useTones()
   const save = useUpdatePersonalization()
@@ -250,7 +250,7 @@ function InstructionsPanel() {
 
 /* -------------------------------------------------------------------- memory */
 
-function MemoryPanel() {
+export function MemoryPanel() {
   const { data, isLoading } = useMemories()
   const add = useCreateMemory()
   const update = useUpdateMemory()
@@ -401,7 +401,7 @@ function MemoryPanel() {
 
 const EMPTY_QUICK_ANSWER = { title: "", triggers: "", body: "", command: "", direct: true }
 
-function QuickAnswersPanel() {
+export function QuickAnswersPanel() {
   const { data, isLoading } = useQuickAnswers()
   const create = useCreateQuickAnswer()
   const update = useUpdateQuickAnswer()
@@ -602,7 +602,7 @@ function QuickAnswersPanel() {
 
 const EMPTY_KNOWLEDGE = { title: "", body: "", keywords: "", scope: "private" as const }
 
-function KnowledgePanel() {
+export function KnowledgePanel() {
   const { data, isLoading } = useKnowledge("all")
   const create = useCreateKnowledge()
   const update = useUpdateKnowledge()
@@ -808,126 +808,5 @@ function KnowledgePanel() {
         </DialogContent>
       </Dialog>
     </div>
-  )
-}
-
-/* --------------------------------------------------------------------- panel */
-
-export function AssistantSettingsPanel({
-  open,
-  onOpenChange,
-}: {
-  open: boolean
-  onOpenChange: (next: boolean) => void
-}) {
-  const [tab, setTab] = useAssistantSettingsTab()
-  const [panelTab, setPanelTab] = useState<PanelTab>(tab)
-
-  /*
-   * Which panel is showing is LOCAL state, and the store is only what the dialog
-   * is opened WITH. Binding the tabs to the store instead looked equivalent and
-   * was not: `lastStore` keeps an outside hand-off working without letting the
-   * store fight a click.
-   */
-  const [lastStore, setLastStore] = useState<AssistantSettingsTab>(tab)
-  if (tab !== lastStore) {
-    setLastStore(tab)
-    setPanelTab(tab as PanelTab)
-  }
-
-  const change = (next: string) => {
-    setPanelTab(next as PanelTab)
-    if (next === "instructions" || next === "memory" || next === "quick-answers" || next === "knowledge") {
-      setTab(next)
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      {/*
-        `grid-rows-[auto_minmax(0,1fr)]` is what makes the BODY scroll: the header
-        is the auto row, the tabbed body takes the rest and may shrink, so the
-        ScrollArea inside it has a definite height. Without the explicit 1fr row
-        the grid sized every row to its content, the body grew past the dialog's
-        max height, and the dialog's own `overflow-hidden` cut the list off with
-        no way to reach the rest.
-      */}
-      <DialogContent className="grid max-h-[85vh] grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>Assistant</DialogTitle>
-          <DialogDescription>
-            What the gateway knows about you, and what it can load. Changes apply to the next
-            message you send.
-          </DialogDescription>
-        </DialogHeader>
-
-        <Tabs
-          value={panelTab}
-          onValueChange={change}
-          className="@container/section flex min-h-0 flex-col gap-3 overflow-hidden"
-        >
-          {/*
-            A hand-built tab strip instead of `TabsList`/`TabsTrigger`.
-
-            Two things the registry version could not do here: the items were
-            `flex-none`, so they kept their own widths and left a ragged gap on a
-            wide dialog; and on a phone they wrapped out of the strip. `flex-1`
-            with `min-w-fit` gives every tab an equal share when there is room
-            and never squeezes one below its label, and `overflow-x-auto` makes
-            the strip scroll inside itself when the dialog is narrow instead of
-            spilling past its edge.
-          */}
-          <div
-            role="tablist"
-            aria-label="Assistant settings"
-            className="flex w-full gap-1 overflow-x-auto rounded-lg bg-muted p-1"
-          >
-            {PANEL_TABS.map((entry) => {
-              const active = panelTab === entry.id
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => change(entry.id)}
-                  className={cn(
-                    "min-w-fit flex-1 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                    active
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {entry.label}
-                </button>
-              )
-            })}
-          </div>
-
-          {/*
-            The scroll lives on the CONTENT, not on the dialog: the tab strip stays
-            put while a long memory list moves under it. A real `ScrollArea` (not
-            `overflow-y-auto`) so the scrollbar is the app's own and the viewport
-            is the element that shrinks.
-          */}
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="pe-3">
-              <TabsContent value="instructions" className="focus-visible:outline-none">
-                <InstructionsPanel />
-              </TabsContent>
-              <TabsContent value="memory" className="focus-visible:outline-none">
-                <MemoryPanel />
-              </TabsContent>
-              <TabsContent value="quick-answers" className="focus-visible:outline-none">
-                <QuickAnswersPanel />
-              </TabsContent>
-              <TabsContent value="knowledge" className="focus-visible:outline-none">
-                <KnowledgePanel />
-              </TabsContent>
-            </div>
-          </ScrollArea>
-        </Tabs>
-      </DialogContent>
-    </Dialog>
   )
 }

@@ -143,3 +143,24 @@
     cursor: pointer;
   }
 }
+/*
+  Math. KaTeX styles itself; two things are ours.
+  A display formula is often wider than a phone, and KaTeX cannot reflow a
+  fraction, so it scrolls inside its own box instead of pushing the transcript
+  sideways. Nothing here overrides KaTeX metrics - a scaled formula is a wrong
+  formula.
+*/
+@layer components {
+  .katex {
+    font-size: 1.05em;
+  }
+  .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 0.25rem 0;
+    max-width: 100%;
+  }
+  .katex-display > .katex {
+    white-space: normal;
+  }
+}

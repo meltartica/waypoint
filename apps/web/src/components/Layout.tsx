@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react"
 import { NotificationBell } from "@/components/notification-center"
+import { ArrowLeftIcon } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { PageHeaderSlotProvider } from "@/components/page-header-actions"
 import { ChatSidebar } from "@/components/chat-sidebar"
+import { SettingsSidebar } from "@/components/settings-sidebar"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { readSidebarCookie } from "@/hooks/use-local-storage"
 import { Separator } from "@/components/ui/separator"
 import {
@@ -9,7 +13,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar"
-import { Outlet, useLocation } from "react-router-dom"
+import { Outlet, useLocation, useNavigate } from "react-router-dom"
 
 const routeNames: Record<string, string> = {
   "/chat": "Chat",
@@ -20,6 +24,7 @@ const routeNames: Record<string, string> = {
  * `/chat/<something>` that does not exist yet.
  */
 function getPageName(pathname: string): string {
+  if (pathname.startsWith("/chat/settings")) return "Settings"
   return routeNames[pathname] ?? (pathname.startsWith("/chat") ? "Chat" : "Waypoint")
 }
 
@@ -49,6 +54,9 @@ export default function Layout() {
 
   // Right-hand header slot for page-owned controls; see page-header-actions.tsx.
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null)
+  const isMobile = useIsMobile()
+  const isSettings = pathname.startsWith("/chat/settings")
+  const navigate = useNavigate()
   const [sidebarDefaultOpen] = useState(() => readSidebarCookie())
 
   return (
@@ -61,7 +69,18 @@ export default function Layout() {
         } as React.CSSProperties
       }
     >
-      <ChatSidebar variant="inset" />
+      {/*
+        Settings is its own area with its own column on a desktop: the
+        conversation list navigates threads, and four configuration pages do not
+        belong in it. On a phone there is no column at all - the pages carry
+        their own navigation, so a sheet that only repeats four links would cost
+        a tap and cover the content.
+      */}
+      {isSettings ? (
+        isMobile ? null : <SettingsSidebar variant="inset" />
+      ) : (
+        <ChatSidebar variant="inset" />
+      )}
       {/*
         `100dvh`, not `100svh`: on a phone the keyboard changes the DYNAMIC
         viewport, and `svh` (the smallest, keyboard-closed height) would leave
@@ -80,11 +99,31 @@ export default function Layout() {
             the thing that fell off screen (Models measured an `h1` 0px wide).
           */}
           <div className="flex w-full min-w-0 items-center gap-1 px-4 lg:gap-2 lg:px-6">
-            <SidebarTrigger className="-ml-1 shrink-0" />
-            <Separator
-              orientation="vertical"
-              className="mx-2 self-center! data-[orientation=vertical]:h-4"
-            />
+            {isSettings && isMobile ? (
+              /*
+                No sidebar to open on a phone's settings page, so the header's
+                left control is the way back instead of a dead trigger. It costs
+                the page no vertical space, which the in-page back row did.
+              */
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="-ml-1 shrink-0"
+                aria-label="Back to chat"
+                onClick={() => navigate("/chat")}
+              >
+                <ArrowLeftIcon className="size-4" />
+              </Button>
+            ) : (
+              <>
+                <SidebarTrigger className="-ml-1 shrink-0" />
+                <Separator
+                  orientation="vertical"
+                  className="mx-2 self-center! data-[orientation=vertical]:h-4"
+                />
+              </>
+            )}
             <h1 className="min-w-0 truncate text-base font-medium">{pageName}</h1>
             {/*
               The slot shrinks (the page name beside it is the only other thing

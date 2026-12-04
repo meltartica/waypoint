@@ -34,6 +34,35 @@ RUN bun run --filter @waypoint/web build
 # ── runner: static files behind nginx ──
 FROM nginx:alpine AS runner
 COPY --from=builder /app/apps/web/dist /usr/share/nginx/html
-COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
+
+# TWO main configs, one image, two ORIGINS.
+#
+# The console and chat documents run as two containers from this image, and they
+# are two origins (`3000:80` and `3100:80`), so neither one's localStorage is
+# readable from the other. nginx picks a whole main config with `-c`, which is
+# why the directory holds two of them plus the parts they share: common.conf
+# (http-level) and proxies.conf (the API surfaces, included by BOTH, because each
+# origin calls the API on behalf of its own session). The compose services differ
+# in nothing but `command`.
+#
+# Both configs are validated at build time. A broken include is otherwise a
+# container that starts, logs one line and exits, and the exit is invisible to
+# anyone reading the image build.
+COPY apps/web/nginx/ /etc/nginx/waypoint/
+RUN nginx -t -c /etc/nginx/waypoint/console.conf \
+ && nginx -t -c /etc/nginx/waypoint/chat.conf
+
+# The per-deployment half of the two origins: `/origins.js` carries the absolute
+# URL of the OTHER document, which the client needs to cross shells. It is built
+# from the environment at start (the nginx image runs every script in
+# /docker-entrypoint.d before exec'ing the command), because the address is a
+# deployment fact and a baked-in one is wrong everywhere but the dev laptop.
+COPY apps/web/nginx/docker-entrypoint.d/ /docker-entrypoint.d/
+RUN chmod +x /docker-entrypoint.d/*.sh
+
+# The default config would answer :80 with an empty html dir if a container ever
+# started without a command override. Removing it makes that mistake a failed
+# start instead of a page that is 200 and blank.
+RUN rm -f /etc/nginx/conf.d/default.conf
 EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
+CMD ["nginx", "-c", "/etc/nginx/waypoint/console.conf", "-g", "daemon off;"]

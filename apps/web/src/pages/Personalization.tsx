@@ -27,6 +27,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Section, SectionHeader, SectionNote } from "@/components/section"
@@ -172,14 +179,18 @@ export function EmptySurface({
    * These tabs are mostly empty until they are used, and a dashed rectangle
    * spanning a wide page drew more attention than the one sentence inside it:
    * the border was the loudest thing on the screen. `max-w-md` here (instead of
-   * only on the paragraph) keeps the block the size of its own contents.
+   * only on the description) keeps the block the size of its own contents.
    */
   return (
-    <div className="mx-auto flex w-full max-w-md flex-col items-center gap-2 rounded-xl border border-dashed border-border px-6 py-8 text-center">
-      <Icon className="size-5 text-muted-foreground/70" aria-hidden />
-      <p className="text-sm font-medium">{title}</p>
-      <p className="text-xs/relaxed text-muted-foreground text-pretty">{children}</p>
-    </div>
+    <Empty className="mx-auto max-w-md border border-dashed px-6 py-8">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon />
+        </EmptyMedia>
+        <EmptyTitle>{title}</EmptyTitle>
+        <EmptyDescription>{children}</EmptyDescription>
+      </EmptyHeader>
+    </Empty>
   )
 }
 
@@ -287,7 +298,7 @@ function InstructionsTab() {
       <Section>
         <SectionHeader
           title="Custom instructions"
-          description="Carried into every request, before anything else. This is the place for what should always be true, not for what is true of one conversation."
+          description="Sent with every request, before anything else."
         />
         <div className="space-y-4">
           <ToggleRow
@@ -295,7 +306,7 @@ function InstructionsTab() {
             disabled={locked}
             onCheckedChange={(checked) => set({ enabled: checked })}
             title="Use my personalization"
-            description="When this is off, nothing on this page reaches a model: no instructions, no memory, no knowledge and no tone. Saved answers still work, because those replace the model rather than prompt it."
+            description="Off: nothing on this page reaches a model. Saved answers still work."
           />
 
           {locked ? (
@@ -334,7 +345,7 @@ function InstructionsTab() {
               label="More about you"
               multiline
               rows={3}
-              hint="Anything that changes how an answer should be pitched: where you are, what you already know, what you are working on."
+              hint="Tone and background that change how answers are pitched."
               value={shown.moreInfo ?? ""}
               placeholder="Based in the UK. Comfortable with TypeScript and Postgres; new to Kubernetes."
               disabled={locked}
@@ -357,7 +368,7 @@ function InstructionsTab() {
       <Section>
         <SectionHeader
           title="Style and tone"
-          description="One preset at a time. It is stored as the preset, not as its wording, so a preset can be improved without rewriting what you saved."
+          description="One preset at a time. Stored as the preset, not its wording."
         />
         {/*
          * A list of rows, not a select: each preset carries a hint, and the hint
@@ -455,7 +466,7 @@ function MemoryTab() {
       <Section>
         <SectionHeader
           title="Memory"
-          description="Facts worth carrying between conversations. Each one is a row, so a fact that stops being true can be switched off or deleted without rewriting the rest."
+          description="Facts that carry between conversations."
           meta={rows.length > 0 ? `${rows.length} saved` : undefined}
           actions={
             rows.length > 0 ? (
@@ -636,7 +647,7 @@ function QuickAnswersTab() {
       <Section>
         <SectionHeader
           title="Quick answers"
-          description="Answers you have already settled. A question whose wording matches the triggers is answered from here instead of from a model, which costs nothing and cannot drift."
+          description="Matching questions are answered from here, without a model call."
           meta={rows.length > 0 ? `${rows.length} saved` : undefined}
           actions={
             <Button size="sm" onClick={startNew} disabled={locked}>
@@ -849,7 +860,7 @@ function KnowledgeTab() {
       <Section>
         <SectionHeader
           title="Knowledge"
-          description="Answers you have already settled, kept as reference rather than as a reply. Where a quick answer replaces the model, a knowledge entry is handed to it so it can use your facts instead of working them out again."
+          description="Handed to the model as reference, not as a reply."
           meta={`${rows.length} entr${rows.length === 1 ? "y" : "ies"}`}
           actions={
             <div className="flex items-center gap-2">

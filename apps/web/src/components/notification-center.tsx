@@ -1,6 +1,8 @@
+import { useEffect } from "react"
 import { BellIcon, CircleCheckIcon, InfoIcon, OctagonXIcon, TriangleAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import {
   Popover,
   PopoverContent,
@@ -10,14 +12,11 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
 import {
-  clearNotifications,
-  setNotificationPanelOpen,
-  unreadCount,
-  useNotificationHistory,
-  useNotificationPanelOpen,
-  type NotificationLevel,
-  type NotificationRecord,
-} from "@/lib/notify"
+  useClearNotifications,
+  useMarkNotificationsRead,
+  useNotifications,
+} from "@/hooks/useApi"
+import { setNotificationPanelOpen, useNotificationPanelOpen, type NotificationLevel } from "@/lib/notify"
 
 const LEVEL_ICONS: Record<NotificationLevel, typeof CircleCheckIcon> = {
   success: CircleCheckIcon,
@@ -34,9 +33,8 @@ const LEVEL_CLASSES: Record<NotificationLevel, string> = {
 }
 
 /**
- * "just now" up to a week, then a date. History is read in the minutes after an
- * action, where an exact timestamp is noise, but a notification from last month
- * needs the date.
+ * "just now" up to a week, then a date. History is read in the minutes after an action,
+ * where an exact timestamp is noise, but a notification from last month needs the date.
  */
 function whenLabel(at: number): string {
   const seconds = Math.max(0, Math.round((Date.now() - at) / 1000))
@@ -50,7 +48,15 @@ function whenLabel(at: number): string {
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 }
 
-function NotificationRow({ item }: { item: NotificationRecord }) {
+interface Row {
+  id: string
+  level: NotificationLevel
+  message: string
+  count: number
+  at: number
+}
+
+function NotificationRow({ item }: { item: Row }) {
   const Icon = LEVEL_ICONS[item.level]
   return (
     <li className="flex gap-2.5 px-3 py-2.5">
@@ -69,21 +75,30 @@ function NotificationRow({ item }: { item: NotificationRecord }) {
 /**
  * The bell in the header, and the panel behind it.
  *
- * Everything the app has told you through a toast lands here, newest first, so a
- * message that vanished after eight seconds can still be re-read. The badge is the
- * count newer than the last time the panel was opened; opening it marks them read,
- * which is what "seen" means for a list nobody scrolls twice.
+ * The list is `GET /notifications`, so it follows the account rather than the browser: the
+ * same failures are there on the phone. Opening the panel marks everything read, because a
+ * badge is an invitation to look and a list nobody scrolls twice keeps nothing else.
  */
 export function NotificationBell() {
-  const history = useNotificationHistory()
   const open = useNotificationPanelOpen()
-  const unread = unreadCount(history)
+  const list = useNotifications()
+  const markRead = useMarkNotificationsRead()
+  const clear = useClearNotifications()
+  const items = list.data?.items ?? []
+  const unread = list.data?.unread ?? 0
+
+  // Marking read on open, once per open, and only when there is something to mark: an
+  // unconditional POST on every open would be a write per click.
+  useEffect(() => {
+    if (open && unread > 0 && !markRead.isPending) markRead.mutate()
+  }, [open, unread, markRead])
 
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         setNotificationPanelOpen(next)
+        if (next) void list.refetch()
       }}
     >
       <PopoverTrigger
@@ -109,22 +124,24 @@ export function NotificationBell() {
           <Button
             variant="ghost"
             size="xs"
-            onClick={clearNotifications}
-            disabled={history.items.length === 0}
+            onClick={() => clear.mutate()}
+            disabled={items.length === 0 || clear.isPending}
           >
             Clear
           </Button>
         </div>
         <Separator />
-        {history.items.length === 0 ? (
-          <p className="px-4 py-8 text-center text-xs text-muted-foreground">
-            Nothing yet. Anything the gateway or your own actions reported appears
-            here after it disappears from the corner.
-          </p>
+        {items.length === 0 ? (
+          <Empty className="border-0 px-4 py-6">
+            <EmptyHeader>
+              <EmptyTitle>Nothing yet.</EmptyTitle>
+              <EmptyDescription>Notifications from this account appear here.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <ScrollArea viewportClassName="max-h-80">
             <ul className="divide-y divide-border">
-              {history.items.map((item) => (
+              {items.map((item) => (
                 <NotificationRow key={item.id} item={item} />
               ))}
             </ul>

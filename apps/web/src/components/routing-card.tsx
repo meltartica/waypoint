@@ -1,4 +1,4 @@
-﻿import { useState } from "react"
+import { useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, Minus, Plus } from "lucide-react"
 import { hasPermission } from "@waypoint/types"
@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { useMe } from "@/hooks/useApi"
 import { cn } from "@/lib/utils"
 import api from "@/lib/api"
@@ -244,7 +245,14 @@ export function RoutingCard() {
           </CardHeader>
           <CardContent className="space-y-3">
             {data.accounts.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No active accounts.</p>
+              <Empty className="border-0 p-4">
+                <EmptyHeader>
+                  <EmptyTitle>No active accounts</EmptyTitle>
+                  <EmptyDescription>
+                    Accounts appear here once a provider is connected.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             ) : (
               <div
                 className={cn(

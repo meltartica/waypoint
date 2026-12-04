@@ -22,7 +22,6 @@ const routeNames: Record<string, string> = {
   "/console/skills": "Skills",
   "/console/tasks": "Scheduled tasks",
   "/console/models": "Models",
-  "/console/compare": "Compare",
   "/console/mcp": "MCP Servers",
   "/console/users": "Users",
   "/console/webhooks": "Webhooks",

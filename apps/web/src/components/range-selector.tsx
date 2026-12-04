@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { UsageRange } from "@/hooks/useApi"
 
 const RANGES: { value: UsageRange; label: string }[] = [
@@ -8,6 +8,23 @@ const RANGES: { value: UsageRange; label: string }[] = [
   { value: "total", label: "Total" },
 ]
 
+/**
+ * The usage range: one tab strip in the page-title row.
+ *
+ * A `Tabs` list, not a dropdown and not a toggle group. All four options are the
+ * point of the control (you compare ranges), so a menu that hides three of them
+ * would be the wrong shape; and the strip reads as the four mutually exclusive
+ * windows over one dataset, which is exactly what it is. Only the list is
+ * rendered: the panes belong to the page (the stat strip, the chart and the two
+ * usage tables all read the same range from the page's state), so a
+ * `TabsContent` per range would duplicate the page four times.
+ *
+ * Base UI's tab strip keeps its own selection, so the value is CONTROLLED and
+ * the page stays the single owner of the range. A tab strip cannot be cleared
+ * by clicking the active item again, which is the property the previous
+ * toggle-group needed a guard for: "no range" is not a state the analytics
+ * endpoint has an answer for.
+ */
 export function RangeSelector({
   value,
   onChange,
@@ -16,26 +33,20 @@ export function RangeSelector({
   onChange: (range: UsageRange) => void
 }) {
   return (
-    /*
-     * Four labels rather than an icon each, because "Total" has no honest glyph.
-     * The cost is width: the four buttons plus the frame need 246px, and the
-     * header only has about 237px on a phone once the menu trigger and the bell
-     * are placed. The control therefore scrolls sideways in that last case
-     * instead of pushing the row out or wrapping to a second line the header
-     * height does not have. Reachable, and it stays a single row.
-     */
-    <div className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-lg border p-1">
-      {RANGES.map((range) => (
-        <Button
-          key={range.value}
-          variant={value === range.value ? "default" : "ghost"}
-          size="sm"
-          className="shrink-0"
-          onClick={() => onChange(range.value)}
-        >
-          {range.label}
-        </Button>
-      ))}
-    </div>
+    <Tabs
+      value={value}
+      onValueChange={(next) => {
+        if (next) onChange(next as UsageRange)
+      }}
+      className="gap-0"
+    >
+      <TabsList aria-label="Usage range">
+        {RANGES.map((range) => (
+          <TabsTrigger key={range.value} value={range.value}>
+            {range.label}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
   )
 }

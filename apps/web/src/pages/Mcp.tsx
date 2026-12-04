@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import api from "@/lib/api"
 import { toast } from "@/lib/notify"
@@ -40,7 +40,7 @@ import {
   DataTable,
   SortableHeader,
 } from "@/components/data-table"
-import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
 
 interface McpServer {
@@ -576,7 +576,7 @@ export default function Mcp() {
               <DialogTitle>{editing ? `Edit ${editing.name}` : "Register MCP server"}</DialogTitle>
               <DialogDescription>
                 {editing
-                  ? "Changes apply immediately. Changing the connection re-checks reachability, since the old status was earned by the old configuration."
+                  ? "A connection change re-checks reachability."
                   : "The slug becomes the public path segment. It must be unique and URL-safe."}
               </DialogDescription>
             </DialogHeader>
@@ -767,12 +767,14 @@ export default function Mcp() {
               ))}
             </div>
           ) : (servers ?? []).length === 0 ? (
-            <Marker>
-              <MarkerIcon>
-                <ServerIcon className="size-4" />
-              </MarkerIcon>
-              <MarkerContent>No MCP servers registered yet.</MarkerContent>
-            </Marker>
+            <Empty className="border-0">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ServerIcon />
+                </EmptyMedia>
+                <EmptyTitle>No MCP servers registered yet</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <DataTable
               columns={mcpColumns}

@@ -690,7 +690,7 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
                         </>
                       )}{" "}
                       {canRefreshPrices
-                        ? "Refreshing it pulls the latest models.dev catalog, which usually clears entries models.dev added since."
+                        ? "Refresh pulls the latest models.dev catalog."
                         : "Ask someone with the “Sync prices” permission to refresh it."}
                     </>
                   )}
@@ -749,10 +749,14 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
           </div>
         )}
         {models.length === 0 && !loading ? (
-          <div className="text-center py-6 text-muted-foreground text-sm">
-            <p>No models imported yet.</p>
-            <p className="mt-1">Click import to fetch from {providerLabel} API.</p>
-          </div>
+          <Empty className="border-0">
+            <EmptyHeader>
+              <EmptyTitle>No models imported yet</EmptyTitle>
+              <EmptyDescription>
+                Click import to fetch from {providerLabel} API.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <ScrollArea ref={listRef} className="pr-3" viewportStyle={listStyle}>
             <div className="space-y-2">

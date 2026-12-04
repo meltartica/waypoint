@@ -119,7 +119,14 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
-import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block"
 import {
   InputGroup,
   InputGroupAddon,
@@ -242,6 +249,31 @@ interface PendingFile {
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 
 /** One line of "what is this file and how big is it", for the chip. */
+/**
+ * A tool's display name.
+ *
+ * The wire name is an identifier (`web_search`, `mcp__github__create_issue`),
+ * not something to show a person. The two gateway built-ins get their proper
+ * names; an MCP tool is rendered as "Server · Tool" so the row says where it
+ * came from; anything else is title-cased from its identifier.
+ */
+const TOOL_LABELS: Record<string, string> = {
+  web_search: "Web Search",
+  python: "Python",
+}
+
+function toolLabel(name: string): string {
+  const known = TOOL_LABELS[name]
+  if (known) return known
+  const mcp = name.match(/^mcp__(.+?)__(.+)$/)
+  const pretty = (value: string) =>
+    value
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (char) => char.toUpperCase())
+  if (mcp) return `${pretty(mcp[1])} · ${pretty(mcp[2])}`
+  return pretty(name)
+}
+
 function formatWindow(tokens: number): string {
   if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`
@@ -440,7 +472,7 @@ function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
       letting the model run code, so the script and its output must be readable
       without a second click. The chevron still folds it away once read.
     */
-    <TraceCollapsible defaultOpen>
+    <TraceCollapsible>
       <TraceCollapsibleTrigger>
         <TraceLine status={pending ? "running" : seg.ok === false ? "error" : "pending"}>
           <TraceIcon>
@@ -452,7 +484,7 @@ function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
               />
             )}
           </TraceIcon>
-          <TraceTitle>{seg.name}</TraceTitle>
+          <TraceTitle>{toolLabel(seg.name)}</TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
@@ -467,12 +499,26 @@ function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
           {seg.content !== undefined ? (
             /*
               Raw text: tool output is JSON, file contents or command output, and
-              reflowing it would destroy its structure.
+              reflowing it would destroy its structure. It goes through the same
+              CodeBlock as the arguments, so the two halves of a call read as one
+              unit, and the copy button hands back the whole output even when the
+              preview is truncated.
             */
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs leading-relaxed font-sans text-muted-foreground">
-              {seg.content.slice(0, 4000)}
-              {seg.content.length > 4000 ? "\n… truncated for display" : ""}
-            </pre>
+            <CodeBlock size="sm">
+              <CodeBlockHeader>
+                <CodeBlockTitle>Result</CodeBlockTitle>
+                <CodeBlockActions>
+                  <CodeBlockCopyButton value={seg.content} />
+                </CodeBlockActions>
+              </CodeBlockHeader>
+              <CodeBlockContent
+                wrap
+                className="max-h-64 font-sans text-xs leading-relaxed text-muted-foreground"
+              >
+                {seg.content.slice(0, 4000)}
+                {seg.content.length > 4000 ? "\n… truncated for display" : ""}
+              </CodeBlockContent>
+            </CodeBlock>
           ) : (
             <div className="text-xs text-muted-foreground">Running…</div>
           )}
@@ -1131,7 +1177,19 @@ function ModelMenu({
           <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
             Thinking
           </span>
-          <div role="tablist" aria-label="Thinking level" className="flex gap-1 rounded-lg bg-muted p-1">
+          {/*
+            A grid, not a flex row. models.dev publishes up to seven efforts
+            ("none" through "max"), which is wider than a phone: the row used to
+            overflow and the last option sat outside the drawer with no way to
+            scroll to it, so "Max" was unreachable. Four per line fits at any
+            width and every option stays one tap away.
+          */}
+          <div
+            role="tablist"
+            aria-label="Thinking level"
+            className="grid gap-1 rounded-lg bg-muted p-1"
+            style={{ gridTemplateColumns: `repeat(${Math.min(efforts.length + 1, 4)}, minmax(0, 1fr))` }}
+          >
             {["", ...efforts].map((value) => {
               const selected = thinking === value
               return (
@@ -1142,7 +1200,7 @@ function ModelMenu({
                   aria-selected={selected}
                   onClick={() => setThinking(value)}
                   className={cn(
-                    "min-w-fit flex-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium capitalize transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    "min-w-0 truncate rounded-md px-2 py-1.5 text-xs font-medium capitalize transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                     selected
                       ? "bg-background text-foreground shadow-sm"
                       : "text-muted-foreground hover:text-foreground",

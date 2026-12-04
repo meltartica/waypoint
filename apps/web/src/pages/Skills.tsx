@@ -24,6 +24,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Textarea } from "@/components/ui/textarea"
 import { Section, SectionHeader, SectionNote } from "@/components/section"
 import { PageHeaderActions } from "@/components/page-header-actions"
@@ -147,7 +148,7 @@ export default function Skills() {
       <Section>
         <SectionHeader
           title="Skills"
-          description="Instructions the assistant can load for a specific kind of task. Nothing is read on every request: a skill is listed by name and description, and its document is pulled in only when you ask for it with /skill <slug> or when the request matches one of the built-in triggers."
+          description="Loadable instructions for a specific kind of task. Listed by name; the document is pulled in only when a request needs it."
           meta={`${shown.length} of ${rows.length}`}
           actions={
             <div className="flex flex-wrap items-center gap-2">
@@ -195,15 +196,24 @@ export default function Skills() {
         ) : null}
 
         {!isLoading && rows.length === 0 ? (
-          <SectionNote>
-            No skills yet. A skill is a markdown document with a name and a description in its front
-            matter: the same file works in any agent that reads SKILL.md, which is the reason to keep
-            to that format rather than invent a shape here.
-          </SectionNote>
+          <Empty className="border-0">
+            <EmptyHeader>
+              <EmptyTitle>No skills yet</EmptyTitle>
+              <EmptyDescription>
+                A skill is a markdown document with a name and a description in its front matter: the
+                same file works in any agent that reads SKILL.md, which is the reason to keep to that
+                format rather than invent a shape here.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : null}
 
         {!isLoading && rows.length > 0 && shown.length === 0 ? (
-          <SectionNote>No skill matches "{search.trim()}".</SectionNote>
+          <Empty className="border-0 p-4">
+            <EmptyHeader>
+              <EmptyTitle>No skill matches "{search.trim()}".</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
         ) : null}
 
         <div className="grid gap-3 @md/section:grid-cols-2">
@@ -282,7 +292,7 @@ export default function Skills() {
       <Section>
         <SectionHeader
           title="Asking for one"
-          description="The assistant sees a list of names and descriptions, not the documents. Ask in Chat and it will load the one that fits; or name it yourself when you already know which you want."
+          description="Ask in Chat and it loads the one that fits, or name it with /skill <slug>."
         />
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" render={<Link to="/chat" />}>

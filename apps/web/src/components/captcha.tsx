@@ -20,10 +20,25 @@ import { Field } from "@/components/ui/field"
  * file would pull it into every bundle that renders the login page whether or not a
  * captcha is configured.
  */
-interface CaptchaConfig {
+export interface CaptchaConfig {
   enabled: boolean
+  /**
+   * Which widget the server wants. `null` on a server older than the choice setting, and the
+   * dispatcher reads that as `cap` - the only widget this app could render before.
+   */
+  provider: "cap" | "turnstile" | null
   siteKey: string | null
+  /** Cap: the challenge prefix the widget appends `challenge` to. Turnstile: null. */
   apiEndpoint: string | null
+  /** Cap: where the widget loads its solver wasm from, so a remote Cap serves its own. */
+  assetsBase: string | null
+  /** Turnstile: the script that defines `window.turnstile`. Cap: null. */
+  scriptUrl: string | null
+  /**
+   * A mode was chosen whose keys are missing, so the form asks for nothing. The only signal
+   * that a human check silently went away, which is why the form shows it.
+   */
+  misconfigured: boolean
 }
 
 /**
@@ -71,6 +86,14 @@ interface CaptchaProps {
    */
   apiEndpoint?: string | null
   /**
+   * Where the widget loads its solver wasm from.
+   *
+   * A local Cap serves it through nginx under `/cap/assets/`; a Cap on another origin serves
+   * its own copy, and pointing the widget at this origin in that case would fetch four-oh-four
+   * wasm - a widget that renders and never solves.
+   */
+  assetsBase?: string | null
+  /**
    * Reports every token the widget produces, and `null` when it is reset.
    *
    * The parent keeps it in state and sends it with the login. A reset must clear that
@@ -114,6 +137,7 @@ interface CaptchaProps {
 export function Captcha({
   siteKey,
   apiEndpoint,
+  assetsBase,
   onToken,
   onError,
   resetSignal = 0,
@@ -127,6 +151,7 @@ export function Captcha({
   // of it. Building the fallback from the key keeps that true even if the server ever
   // stops sending the path.
   const endpoint = apiEndpoint ?? `/cap/${siteKey}/`
+  const wasmBase = assetsBase ?? "/cap/assets/"
 
   // Load the widget, once per page. `customElements.get` guards the second import so
   // React's development double-invoke does not log the library's own "already defined"
@@ -145,15 +170,15 @@ export function Captcha({
       setReady(true)
       return
     }
-    window.CAP_CUSTOM_WASM_URL = "/cap/assets/cap_wasm_bg.wasm"
-    window.CAP_CUSTOM_HASHWX_URL = "/cap/assets/hashwx.wasm"
+    window.CAP_CUSTOM_WASM_URL = `${wasmBase}cap_wasm_bg.wasm`
+    window.CAP_CUSTOM_HASHWX_URL = `${wasmBase}hashwx.wasm`
     void import("cap-widget").then(() => {
       if (!cancelled) setReady(true)
     })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [wasmBase])
 
   // Bind the events after the element exists. The callbacks are read through refs so a
   // re-render with new closures does not unbind and rebind mid-solve.

@@ -1,6 +1,6 @@
 import { Bar, BarChart, CartesianGrid, XAxis } from "recharts"
-import { BarChart3 } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   ChartContainer,
@@ -37,12 +37,11 @@ export function TokenChart({
         {loading ? (
           <Skeleton className="h-[250px] w-full" />
         ) : empty ? (
-          <div className="flex h-[250px] items-center justify-center">
-            <div className="text-center">
-              <BarChart3 className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">No usage recorded in this period.</p>
-            </div>
-          </div>
+          <Empty className="h-[250px] border-0">
+            <EmptyHeader>
+              <EmptyTitle>No usage recorded in this period.</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <ChartContainer config={config} className="aspect-auto h-[250px] w-full">
             <BarChart data={data} margin={{ left: 12, right: 12 }}>

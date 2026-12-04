@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import {
   createAppColumnHelper,
   DataTable,
@@ -313,7 +314,7 @@ export default function Quota() {
           <>
             {withQuota.length === 0 ? (
               <Card>
-                <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                <CardContent className="p-0">
                   {/*
                     The providers named here come from the server (`spec.quota`),
                     not from a list in this file: a hardcoded sentence goes stale
@@ -321,10 +322,16 @@ export default function Quota() {
                     tells the operator to add an account of a kind the gateway no
                     longer reads.
                   */}
-                  No account has a readable meter yet.
-                  {metered.length > 0
-                    ? ` Add a ${metered.map(providerLabel).join(", ")} account, then re-check.`
-                    : ""}
+                  <Empty className="border-0">
+                    <EmptyHeader>
+                      <EmptyTitle>No account has a readable meter yet</EmptyTitle>
+                      {metered.length > 0 ? (
+                        <EmptyDescription>
+                          Add a {metered.map(providerLabel).join(", ")} account, then re-check.
+                        </EmptyDescription>
+                      ) : null}
+                    </EmptyHeader>
+                  </Empty>
                 </CardContent>
               </Card>
             ) : (

@@ -647,3 +647,53 @@ export function useSetKeyGrace() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["gateway-keys"] }),
   });
 }
+
+// ─── Notifications ──────────────────────────────────────────────────
+/**
+ * The bell, read from the server so every device shows the same list.
+ *
+ * `staleTime` is short because the list is written by other actions in this same
+ * tab: every `toast.*` call files a row and invalidates this key, so the panel that
+ * opens two seconds later already has it.
+ */
+export function useNotifications() {
+  return useQuery({
+    queryKey: ["notifications"],
+    queryFn: () =>
+      api.get("/notifications").then(
+        (r) =>
+          (r.data.data ?? { items: [], unread: 0 }) as {
+            items: {
+              id: string;
+              level: "success" | "error" | "warning" | "info";
+              message: string;
+              source: string | null;
+              count: number;
+              read: boolean;
+              at: number;
+              atIso: string;
+            }[];
+            unread: number;
+          },
+      ),
+    staleTime: 15 * 1000,
+  });
+}
+
+/** Mark every row read. Called when the panel opens: seen is seen. */
+export function useMarkNotificationsRead() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post("/notifications/read").then((r) => r.data.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
+  });
+}
+
+/** Empty the bell. The rows are gone for this person on every device. */
+export function useClearNotifications() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.delete("/notifications").then((r) => r.data.data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
+  });
+}

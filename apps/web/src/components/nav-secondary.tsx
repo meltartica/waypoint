@@ -19,6 +19,17 @@ export type NavSecondaryItem = {
   onSelect?: () => void
 }
 
+/**
+ * Does this entry leave the app's own origin?
+ *
+ * True for the `documentUrl()` result when the other shell is on another
+ * origin, and false when it is the same one (dev, or a bare single-origin run).
+ * An absolute URL is not something `Link` can route, so it must be an anchor.
+ */
+function isAbsolute(url: string) {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(url)
+}
+
 export function NavSecondary({
   items,
   ...props
@@ -39,13 +50,22 @@ export function NavSecondary({
                   <span>{item.title}</span>
                 </SidebarMenuButton>
               ) : (
-                // `Link`, like the main nav: this group now crosses shells (the
-                // Chat entry leaves for `/chat`), and a raw anchor would reload
-                // the whole app to get there.
-                <SidebarMenuButton render={<Link to={item.url} />}>
-                  {item.icon}
-                  <span>{item.title}</span>
-                </SidebarMenuButton>
+                // An absolute URL is the OTHER document, on its own origin, so
+                // it is a real navigation: `Link` would push a path this
+                // bundle's router does not serve and then bounce through its
+                // catch-all. `/origins.js` supplies the address, so the same
+                // entry is relative in a single-origin development run.
+                isAbsolute(item.url) ? (
+                  <SidebarMenuButton render={<a href={item.url} />}>
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </SidebarMenuButton>
+                ) : (
+                  <SidebarMenuButton render={<Link to={item.url} />}>
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </SidebarMenuButton>
+                )
               )}
             </SidebarMenuItem>
           ))}

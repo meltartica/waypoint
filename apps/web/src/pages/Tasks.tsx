@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Textarea } from "@/components/ui/textarea"
 import { Section, SectionHeader, SectionNote } from "@/components/section"
 import { PageHeaderActions } from "@/components/page-header-actions"
@@ -460,7 +461,7 @@ export default function Tasks() {
       <Section>
         <SectionHeader
           title="Scheduled tasks"
-          description="A prompt the gateway runs on a schedule, as you. Each run is an ordinary request: it is routed, charged and logged the same way one you sent yourself is."
+          description="A prompt this gateway runs on a schedule, as you."
           meta={rows.length > 0 ? `${rows.length} task${rows.length === 1 ? "" : "s"}` : undefined}
           actions={
             <Button size="sm" onClick={startNew} disabled={locked}>
@@ -485,10 +486,15 @@ export default function Tasks() {
         ) : null}
 
         {!isLoading && rows.length === 0 ? (
-          <SectionNote>
-            Nothing scheduled. Every task needs a model, because the run is a real request: without
-            one the gateway records the run as failed and says so rather than guessing.
-          </SectionNote>
+          <Empty className="border-0">
+            <EmptyHeader>
+              <EmptyTitle>Nothing scheduled</EmptyTitle>
+              <EmptyDescription>
+                Every task needs a model, because the run is a real request: without one the gateway
+                records the run as failed and says so rather than guessing.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : null}
 
         <div className="grid gap-3 @lg/section:grid-cols-2">
@@ -509,7 +515,7 @@ export default function Tasks() {
       <Section>
         <SectionHeader
           title="Asking for help writing one"
-          description="Describe what you want in Chat and the assistant will work out the schedule. The cron table it uses is a built-in skill, loaded only when the request is about scheduling."
+          description="Or describe the schedule in Chat and the assistant writes it."
         />
         <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" variant="outline" render={<Link to="/chat" />}>
@@ -570,10 +576,14 @@ export default function Tasks() {
               <pre className="text-xs/relaxed whitespace-pre-wrap">{inspecting.lastOutput}</pre>
             </ScrollArea>
           ) : !inspecting?.lastError ? (
-            <SectionNote>
-              Nothing has been written back yet. A run records its output here, and the newest one
-              replaces the last.
-            </SectionNote>
+            <Empty className="border-0 p-4">
+              <EmptyHeader>
+                <EmptyTitle>Nothing has been written back yet</EmptyTitle>
+                <EmptyDescription>
+                  A run records its output here, and the newest one replaces the last.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : null}
           <DialogFooter>
             <Button variant="outline" onClick={() => setInspecting(null)}>
