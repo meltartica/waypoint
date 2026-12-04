@@ -9,6 +9,13 @@ dist
 build
 **/build
 
+# Rust build output. `crates/` is copied into the builder stage of
+# `crates/Dockerfile`, and a host `target/` is several GB of artifacts for the
+# host's platform: uploading it makes the context transfer slower than the build
+# it feeds, and a Windows target dir inside a Linux image is dead weight.
+target
+**/target
+
 # VCS and tooling
 #
 # `.git` is NOT excluded: the About dialog reports this build's real commit count
