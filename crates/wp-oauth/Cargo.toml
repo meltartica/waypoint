@@ -1,0 +1,32 @@
+[package]
+name = "wp-oauth"
+description = "The sign-in role: GitHub device flow, Copilot token mint, Codex PKCE with the loopback server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tower.workspace = true
+reqwest.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+base64.workspace = true
+sha2.workspace = true
+rand.workspace = true
+sqlx.workspace = true
+wp-types = { workspace = true }
+wp-core = { workspace = true }
+wp-db = { workspace = true }
+
+[lints]
+workspace = true

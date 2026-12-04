@@ -1,0 +1,41 @@
+[package]
+name = "wp-api"
+description = "axum wiring, tower layers, controllers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+reqwest.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+# `PgPool` is a field of `AppState`, and every wiring adapter issues its own statement.
+# Declared in `[workspace.dependencies]` already; nothing new is pulled in.
+sqlx.workspace = true
+wp-types = { workspace = true }
+wp-core = { workspace = true }
+wp-db = { workspace = true }
+wp-stream = { workspace = true }
+wp-adapters = { workspace = true }
+wp-auth = { workspace = true }
+wp-proto = { workspace = true }
+wp-features = { workspace = true }
+wp-admin = { workspace = true }
+# The Codex sign-in row: state, PKCE verifier and the claims its id_token carries.
+wp-oauth = { workspace = true }
+
+[lints]
+workspace = true

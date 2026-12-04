@@ -1,0 +1,48 @@
+[package]
+name = "wp-core"
+description = "Crypto, logging, rate limiting, validators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+aes-gcm.workspace = true
+sha2.workspace = true
+base64.workspace = true
+rand.workspace = true
+
+# Added by this port; all four were already pinned in [workspace.dependencies]
+# at the repo root, so no new crate enters the build graph and none of them
+# compiles C (docs/rust-porting-guide.md §3).
+#
+#   subtle            constant-time equality, instead of a hand-rolled XOR loop
+#                     the optimiser is free to rewrite into an early exit.
+#   bcrypt            pure-Rust password hashing, so BCRYPT_COST has a reader.
+#   tokio             the lease is async and needs a timer; `macros` for
+#                     `select!`. Deliberately only the features used here.
+#   tokio-util        `CancellationToken`, the Rust spelling of `AbortSignal`.
+#   redis             the lease store (SET PX NX + two Lua scripts).
+#   tracing-subscriber  the logger facade has to install a subscriber.
+subtle.workspace = true
+bcrypt.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "macros"] }
+tokio-util.workspace = true
+redis.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# `test-util` gives `#[tokio::test(start_paused = true)]`, so the lease renewal
+# tests prove the timer without sleeping for real seconds.
+tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
+
+[lints]
+workspace = true

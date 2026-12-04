@@ -1,0 +1,264 @@
+{
+  "$comment": "Modularity debt, measured by scripts/check-code-budget.ts. Both lists may only shrink: lower a number after a split, or delete an entry. Adding one needs a reviewed reason in the diff.",
+  "entries": [
+    {
+      "file": "apps/api/src/index.ts",
+      "lines": 439,
+      "reason": "→ app/{build,startup,routes,middleware}.ts"
+    },
+    {
+      "file": "apps/api/src/middleware/protocol-auth.ts",
+      "lines": 732,
+      "reason": "→ protocol-auth/{caller,policy,session,permissions}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/account.ts",
+      "lines": 462,
+      "reason": "→ account/{profile,password,sessions,2fa}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/accounts.ts",
+      "lines": 487,
+      "reason": "→ accounts/{crud,health,discovery}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/anthropic.ts",
+      "lines": 571,
+      "reason": "→ anthropic/{handler,envelope,stream}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/auth.ts",
+      "lines": 349,
+      "reason": "→ auth/{login,refresh,register,logout}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/chat.ts",
+      "lines": 809,
+      "reason": "→ chat/{handler,envelope,attachments,tool-loop}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/conversations.ts",
+      "lines": 759,
+      "reason": "→ conversations/{crud,folders,messages,search}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/gateway-keys.ts",
+      "lines": 418,
+      "reason": "→ gateway-keys/{crud,rotation,usage}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/gemini.ts",
+      "lines": 396,
+      "reason": "→ gemini/{handler,envelope,stream}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/mcp.ts",
+      "lines": 381,
+      "reason": "→ mcp/{crud,public-rpc,probe}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/oauth.ts",
+      "lines": 400,
+      "reason": "→ oauth/{start,callback,status}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/ollama.ts",
+      "lines": 336,
+      "reason": "→ ollama/{handler,envelope,ndjson}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/providers.ts",
+      "lines": 710,
+      "reason": "→ providers/{crud,models-list,discovery}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/quick-answers.ts",
+      "lines": 316,
+      "reason": "→ quick-answers/{crud,resolve}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/responses.ts",
+      "lines": 441,
+      "reason": "→ responses/{handler,envelope,stream}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/scheduled-tasks.ts",
+      "lines": 331,
+      "reason": "→ scheduled-tasks/{crud,run,sweep}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/skills.ts",
+      "lines": 330,
+      "reason": "→ skills/{crud,index,match}.ts"
+    },
+    {
+      "file": "apps/api/src/routes/users-admin.ts",
+      "lines": 499,
+      "reason": "→ users-admin/{crud,roles,guards}.ts"
+    },
+    {
+      "file": "apps/api/src/services/analytics.ts",
+      "lines": 338,
+      "reason": "→ analytics/{summary,requests,tokens}.ts"
+    },
+    {
+      "file": "apps/api/src/services/audit.ts",
+      "lines": 352,
+      "reason": "→ audit/{queue,diff,redact}.ts"
+    },
+    {
+      "file": "apps/api/src/services/budgets.ts",
+      "lines": 317,
+      "reason": "→ budgets/{check,spend,threshold}.ts"
+    },
+    {
+      "file": "apps/api/src/services/gateway-limits.ts",
+      "lines": 399,
+      "reason": "→ gateway-limits/{admission,body-cap,slot}.ts"
+    },
+    {
+      "file": "apps/api/src/services/instance-settings.ts",
+      "lines": 456,
+      "reason": "→ instance-settings/{registry,validate,snapshot}.ts"
+    },
+    {
+      "file": "apps/api/src/services/legal-text.ts",
+      "lines": 418,
+      "reason": "→ legal-text/{parse,render,markers}.ts"
+    },
+    {
+      "file": "apps/api/src/services/legal.ts",
+      "lines": 367,
+      "reason": "→ legal/{documents,footer,validate}.ts"
+    },
+    {
+      "file": "apps/api/src/services/mcp.ts",
+      "lines": 384,
+      "reason": "→ mcp/{transport,stdio,http,health}.ts"
+    },
+    {
+      "file": "apps/api/src/services/model-catalog.ts",
+      "lines": 334,
+      "reason": "→ model-catalog/{build,aliases,disabled}.ts"
+    },
+    {
+      "file": "apps/api/src/services/oidc.ts",
+      "lines": 439,
+      "reason": "→ oidc/{discovery,verify,flow,ticket}.ts"
+    },
+    {
+      "file": "apps/api/src/services/provider.ts",
+      "lines": 1163,
+      "reason": "→ provider/{stream-once,routing-policy,capable-accounts,alias-resolve,gateway-guards,usage-normalize}.ts"
+    },
+    {
+      "file": "apps/api/src/services/quota.ts",
+      "lines": 700,
+      "reason": "→ quota/index.ts + quota/providers/<name>.ts"
+    },
+    {
+      "file": "apps/api/src/services/request-log.ts",
+      "lines": 321,
+      "reason": "→ request-log/{record,flush,attribution}.ts"
+    },
+    {
+      "file": "packages/adapters/src/oauth-manager.ts",
+      "lines": 416,
+      "reason": "→ oauth/{github-device,refresh,store}.ts"
+    },
+    {
+      "file": "packages/adapters/src/providers/codex/adapter.ts",
+      "lines": 546,
+      "reason": "→ codex/{adapter,body,stream,session}.ts"
+    },
+    {
+      "file": "packages/types/src/index.ts",
+      "lines": 402,
+      "reason": "→ types/{chat,account,provider,settings}.ts"
+    }
+  ],
+  "headerExempt": [
+    "apps/api/src/index.ts",
+    "apps/api/src/middleware/protocol-auth.ts",
+    "apps/api/src/middleware/roles.ts",
+    "apps/api/src/routes/account.ts",
+    "apps/api/src/routes/accounts.ts",
+    "apps/api/src/routes/aliases.ts",
+    "apps/api/src/routes/anthropic.ts",
+    "apps/api/src/routes/audit.ts",
+    "apps/api/src/routes/auth.ts",
+    "apps/api/src/routes/billing.ts",
+    "apps/api/src/routes/budgets.ts",
+    "apps/api/src/routes/chat.ts",
+    "apps/api/src/routes/gateway-keys.ts",
+    "apps/api/src/routes/gemini.ts",
+    "apps/api/src/routes/instance-settings.ts",
+    "apps/api/src/routes/knowledge.ts",
+    "apps/api/src/routes/legal.ts",
+    "apps/api/src/routes/mcp.ts",
+    "apps/api/src/routes/memories.ts",
+    "apps/api/src/routes/models-admin.ts",
+    "apps/api/src/routes/oauth.ts",
+    "apps/api/src/routes/oidc.ts",
+    "apps/api/src/routes/ollama.ts",
+    "apps/api/src/routes/personalization.ts",
+    "apps/api/src/routes/provider-config.ts",
+    "apps/api/src/routes/providers.ts",
+    "apps/api/src/routes/quick-answers.ts",
+    "apps/api/src/routes/replay.ts",
+    "apps/api/src/routes/responses.ts",
+    "apps/api/src/routes/routing.ts",
+    "apps/api/src/routes/skills.ts",
+    "apps/api/src/routes/tenants.ts",
+    "apps/api/src/routes/users-admin.ts",
+    "apps/api/src/routes/webhooks.ts",
+    "apps/api/src/services/analytics.ts",
+    "apps/api/src/services/auth.ts",
+    "apps/api/src/services/captcha.ts",
+    "apps/api/src/services/codex-loopback.ts",
+    "apps/api/src/services/gateway-limits.ts",
+    "apps/api/src/services/gateway-rate-limit.ts",
+    "apps/api/src/services/instance-settings.ts",
+    "apps/api/src/services/legal.ts",
+    "apps/api/src/services/mcp-agent.ts",
+    "apps/api/src/services/mcp.ts",
+    "apps/api/src/services/model-catalog.ts",
+    "apps/api/src/services/personal-crypto.ts",
+    "apps/api/src/services/prices-scheduler.ts",
+    "apps/api/src/services/pricing.ts",
+    "apps/api/src/services/prisma.ts",
+    "apps/api/src/services/prompt-personalization.ts",
+    "apps/api/src/services/provider.ts",
+    "apps/api/src/services/python-sandbox.ts",
+    "apps/api/src/services/quota.ts",
+    "apps/api/src/services/redis.ts",
+    "apps/api/src/services/second-factor.ts",
+    "apps/api/src/services/sessions.ts",
+    "apps/api/src/services/totp.ts",
+    "apps/api/tests/auth-refresh.test.ts",
+    "apps/api/tests/billing-replay.test.ts",
+    "apps/api/tests/captcha.test.ts",
+    "apps/api/tests/instance-settings.test.ts",
+    "apps/api/tests/keyword-match.test.ts",
+    "apps/api/tests/legal.test.ts",
+    "apps/api/tests/policy.test.ts",
+    "apps/api/tests/provider-drift.test.ts",
+    "apps/api/tests/provider-mapping.test.ts",
+    "apps/api/tests/provider-specs.test.ts",
+    "apps/api/tests/routing-plan.test.ts",
+    "apps/web/tests/about.test.ts",
+    "apps/web/tests/citations.test.ts",
+    "apps/web/tests/legal-footer.test.ts",
+    "apps/web/tests/qr-code.test.ts",
+    "packages/adapters/src/openai-compat.ts",
+    "packages/adapters/src/openai-compatible.ts",
+    "packages/adapters/src/provider-spec.ts",
+    "packages/adapters/src/providers/anthropic/adapter.ts",
+    "packages/adapters/src/providers/codex/adapter.ts",
+    "packages/adapters/src/providers/deepseek-web/adapter.ts",
+    "packages/adapters/src/providers/github-copilot/adapter.ts",
+    "packages/adapters/src/providers/google/adapter.ts",
+    "packages/adapters/src/router.ts",
+    "packages/utils/src/rate-limiter.ts"
+  ]
+}

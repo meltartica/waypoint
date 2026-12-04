@@ -1,0 +1,32 @@
+[package]
+name = "wp-cli"
+description = "The waypoint command line client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# The installed command is `waypoint`, matching `apps/cli/package.json`'s
+# `bin: { "waypoint": ... }`. Without this line cargo would name the binary after
+# the package (`wp-cli`) and every documented invocation would be wrong.
+[[bin]]
+name = "waypoint"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+# `native-tls`, never `rustls-tls` (docs/rust-porting-guide.md §3): rustls pulls
+# `ring`, whose build script compiles C, and this environment cannot run a C
+# compiler from inside a build script. The workspace pin already carries
+# `json`, `stream` and `native-tls`, so nothing new enters the graph.
+reqwest.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+wp-types = { workspace = true }
+
+[lints]
+workspace = true

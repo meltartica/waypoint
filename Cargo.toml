@@ -1,0 +1,140 @@
+# Waypoint Rust workspace.
+#
+# Crate boundaries mirror `docs/rust-backend-migration-plan.md` §6.4. Each crate
+# owns exactly one concern and may only depend on the ones below it in this list
+# order, so the dependency graph stays acyclic by construction:
+#
+#   wp-types → wp-core → wp-db → wp-stream → wp-adapters → wp-auth
+#                → wp-proto → wp-features → wp-api → wp-cli
+#
+# `wp-types` is deliberately dependency-light (serde only): it is the shared
+# vocabulary, and pulling tokio into it would make every crate's build graph
+# larger than it needs to be.
+
+[workspace]
+resolver = "2"
+members = [
+  "crates/wp-types",
+  "crates/wp-core",
+  "crates/wp-db",
+  "crates/wp-stream",
+  "crates/wp-adapters",
+  "crates/wp-auth",
+  "crates/wp-proto",
+  "crates/wp-features",
+  "crates/wp-admin",
+  "crates/wp-api",
+  "crates/wp-oauth",
+  "crates/wp-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+authors = ["meltartica <hi@wincs.dev>"]
+repository = "https://github.com/meltartica/waypoint"
+
+[workspace.lints.rust]
+# The comment contract from docs/code-conventions.md §4, made mechanical: a
+# public item without a doc comment is a build error, not a review note.
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# A 300-line ceiling (docs/code-conventions.md §1) is meaningless if a function
+# can still grow to 200 lines inside one file.
+too_many_lines = "warn"
+too_many_arguments = "warn"
+
+[workspace.dependencies]
+# Internal crates
+wp-types = { path = "crates/wp-types" }
+wp-core = { path = "crates/wp-core" }
+wp-db = { path = "crates/wp-db" }
+wp-stream = { path = "crates/wp-stream" }
+wp-adapters = { path = "crates/wp-adapters" }
+wp-auth = { path = "crates/wp-auth" }
+wp-proto = { path = "crates/wp-proto" }
+wp-features = { path = "crates/wp-features" }
+wp-admin = { path = "crates/wp-admin" }
+wp-oauth = { path = "crates/wp-oauth" }
+wp-api = { path = "crates/wp-api" }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+toml = "0.8"
+
+# Async runtime and HTTP
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+axum = { version = "0.8", features = ["macros"] }
+axum-extra = { version = "0.10", features = ["typed-header"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "limit"] }
+hyper = { version = "1", features = ["server", "http1"] }
+# `native-tls`, never `rustls-tls`. rustls pulls `ring`, whose build script
+# compiles C through cc-rs, and in this build environment cl.exe cannot spawn
+# its own front-end (c1.dll) from inside a cargo build script. On Windows
+# native-tls is schannel: no C compiler at build time at all.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls", "gzip"] }
+http = "1"
+bytes = "1"
+futures = "0.3"
+futures-util = "0.3"
+async-stream = "0.3"
+
+# Errors and logging
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Data
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "macros", "migrate"] }
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager", "script"] }
+
+# Time, ids, misc
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+glob = "0.3"
+
+# Crypto
+#
+# Deliberately NO `jsonwebtoken` and no `ring`: both compile C at build time.
+# The gateway signs its own tokens with HS256, which `hmac` + `sha2` + `base64`
+# do in pure Rust; OIDC/JWKS needs RS256/ES256 verification, which `rsa` and
+# `p256` also provide in pure Rust. Trading one crate for three is the price of
+# a build that needs no C toolchain, and it is the only reason this workspace
+# builds at all here.
+hmac = "0.12"
+sha2 = "0.10"
+sha1 = "0.10"
+subtle = "2"
+base64 = "0.22"
+data-encoding = "2"
+rsa = { version = "0.9", features = ["sha2"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+pkcs8 = { version = "0.10", features = ["pem"] }
+spki = { version = "0.7", features = ["pem"] }
+aes-gcm = "0.10"
+bcrypt = "0.16"
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# NOT `panic = "abort"`. This service parses untrusted uploads (PDF, DOCX, MCP stdio
+# output, provider JSON), and several of those parsers panic on malformed input rather
+# than returning an error — `pdf-extract` calls `.expect("MediaBox")` on a page that
+# omits one, which a user can produce in a text editor. With `abort`, that one upload
+# takes down every in-flight request on the replica; with unwinding, `catch_unwind` at
+# the boundary turns it into a note on that attachment. The binary is a little larger
+# and a little slower, which is the right trade for a server that reads other people's
+# files.

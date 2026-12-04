@@ -1,0 +1,22 @@
+[package]
+name = "wp-db"
+description = "sqlx models and queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wp-types = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,39 @@
+[package]
+name = "wp-auth"
+description = "JWT, sessions, TOTP, OIDC and permissions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rsa = { workspace = true }
+p256 = { workspace = true }
+pkcs8 = { workspace = true }
+spki = { workspace = true }
+bcrypt.workspace = true
+# Added for this crate: TOTP secrets, recovery codes and the PKCE verifier are all
+# random bytes, and a CSPRNG is not something to hand-roll. Already in the
+# workspace manifest (wp-adapters uses it for the same reason).
+rand.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+base64.workspace = true
+data-encoding.workspace = true
+subtle.workspace = true
+reqwest.workspace = true
+wp-types = { workspace = true }
+wp-core = { workspace = true }
+wp-db = { workspace = true }
+
+[lints]
+workspace = true

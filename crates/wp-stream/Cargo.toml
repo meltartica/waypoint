@@ -1,0 +1,25 @@
+[package]
+name = "wp-stream"
+description = "StreamEvent normalization and SSE/NDJSON framing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+futures.workspace = true
+# `frame_stream`, `pump` and `swallow_duplicate_done` are written as async-stream
+# generators: the framing path is a straight `for await` loop and hand-rolling the
+# same thing over `futures::stream::unfold` costs a state machine per framing rule.
+async-stream.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wp-types = { workspace = true }
+
+[lints]
+workspace = true
