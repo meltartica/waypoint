@@ -117,3 +117,28 @@ describe("the registry itself", () => {
     }
   });
 });
+
+describe("choice settings", () => {
+  const humanCheck = SETTINGS["auth.humanCheck"];
+
+  test("the human check offers every mode the proxy can actually run", () => {
+    // The list is the contract between the select, the validator and the verify path: a mode
+    // here with no branch there is a control that renders and does nothing.
+    expect(humanCheck.type).toBe("choice");
+    expect(humanCheck.options?.map(option => option.value)).toEqual(["off", "cap-local", "cap-remote", "turnstile"]);
+    for (const option of humanCheck.options ?? []) expect(option.label.length).toBeGreaterThan(0);
+  });
+
+  test("an unlisted mode is refused and the message names the alternatives", () => {
+    // A free string would store "turnstle" happily and disable the check without a word.
+    expect(validateSetting(humanCheck, "turnstle")).toEqual({
+      ok: false,
+      message: "Expected one of: off, cap-local, cap-remote, turnstile.",
+    });
+    expect(validateSetting(humanCheck, true).ok).toBe(false);
+  });
+
+  test("every listed mode passes its own validation", () => {
+    for (const option of humanCheck.options ?? []) expect(validateSetting(humanCheck, option.value).ok).toBe(true);
+  });
+});

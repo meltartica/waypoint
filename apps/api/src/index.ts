@@ -43,6 +43,7 @@ import { webhookRoutes } from "./routes/webhooks.js";
 import { routingRoutes } from "./routes/routing.js";
 import { auditRoutes } from "./routes/audit.js";
 import { aliasRoutes } from "./routes/aliases.js";
+import { healthRoutes } from "./routes/health.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { requireConfigCaller } from "./middleware/protocol-auth.js";
 import { ensureSystemRoles } from "./services/roles-seed.js";
@@ -104,12 +105,6 @@ app.use("*", auditMutations());
  * rows that have aged out of the window so the table stops growing forever.
  */
 
-/** How often a health sample is written, however often the page is opened. */
-const HEALTH_SAMPLE_INTERVAL_MS = Number(process.env.HEALTH_SAMPLE_INTERVAL_MS ?? 300_000);
-
-/** The dashboard's uptime history window, and therefore the retention limit. */
-const HEALTH_HISTORY_DAYS = 90;
-
 /** Liveness. Deliberately does not touch the database or write anything. */
 app.get("/healthz", (c) => {
   const logs = requestLogStats();
@@ -167,95 +162,16 @@ app.get("/healthz", (c) => {
   });
 });
 
-/** Status plus 90-day history, for the dashboard. */
-app.get("/health", async (c) => {
-  let db = "ok";
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-  } catch {
-    db = "down";
-  }
-
-  const cutoff = new Date(Date.now() - HEALTH_HISTORY_DAYS * 86400000);
-
-  /*
-   * Sample, throttled and pruned.
-   *
-   * The throttle is what turns "one row every 15 seconds because a container
-   * asked" into "one row every five minutes because we decided to keep a
-   * history". The prune rides along with it so retention needs no second timer
-   * and cannot drift out of sync with the window being displayed.
-   */
-  try {
-    const last = await prisma.healthCheck.findFirst({
-      orderBy: { createdAt: "desc" },
-      select: { createdAt: true },
-    });
-    const due = !last || Date.now() - last.createdAt.getTime() >= HEALTH_SAMPLE_INTERVAL_MS;
-    if (due) {
-      await prisma.healthCheck.create({ data: { apiStatus: "ok", dbStatus: db } });
-      await prisma.healthCheck.deleteMany({ where: { createdAt: { lt: cutoff } } });
-    }
-  } catch {
-    // A DB write failing means the database is down; still answer.
-    db = "down";
-  }
-
-  /*
-   * Aggregate in SQL, one row per day.
-   *
-   * The last status of each day wins, which is what the previous in-JS loop did
-   * (ascending scan, later rows overwrite earlier ones). `array_agg ... ORDER BY
-   * created_at DESC` picks it in the database, so ~90 rows cross the wire instead
-   * of ~32,000.
-   */
-  let daily: { day: Date; api_status: string; db_status: string }[] = [];
-  try {
-    daily = await prisma.$queryRaw<{ day: Date; api_status: string; db_status: string }[]>`
-      SELECT date_trunc('day', created_at) AS day,
-             (array_agg(api_status ORDER BY created_at DESC))[1] AS api_status,
-             (array_agg(db_status  ORDER BY created_at DESC))[1] AS db_status
-      FROM health_checks
-      WHERE created_at >= ${cutoff}
-      GROUP BY 1
-      ORDER BY 1
-    `;
-  } catch {
-    db = "down";
-  }
-
-  const dayKey = (d: Date) => d.toISOString().slice(0, 10);
-  const apiByDay = new Map<string, string>();
-  const dbByDay = new Map<string, string>();
-  for (const row of daily) {
-    apiByDay.set(dayKey(new Date(row.day)), row.api_status);
-    dbByDay.set(dayKey(new Date(row.day)), row.db_status);
-  }
-
-  const days: string[] = [];
-  for (let i = HEALTH_HISTORY_DAYS - 1; i >= 0; i--) {
-    days.push(dayKey(new Date(Date.now() - i * 86400000)));
-  }
-
-  const pick = (m: Map<string, string>) =>
-    days.map((d) => m.get(d) ?? "unknown");
-
-  const status = db === "ok" ? "ok" : "degraded";
-  const uptimeSeconds = Math.floor((Date.now() - startTime) / 1000);
-
-  return c.json({
-    status,
-    version: pkg.version,
-    uptime: uptimeSeconds,
-    timestamp: new Date().toISOString(),
-    services: {
-      api: { status: "ok", history: pick(apiByDay) },
-      database: { status: db, history: pick(dbByDay) },
-    },
-  });
-});
 
 // ─── Mount Routes ──────────────────────────────────────────────────
+/*
+ * The public status page. Mounted at the root because the route path IS
+ * `/health`: the page, Docker's probe and any uptime monitor all ask for that
+ * exact path. The route lives in `routes/health.ts` rather than here because the
+ * throttled sample and the 90-day aggregate are what pushed this file past its
+ * module budget.
+ */
+app.route("/", healthRoutes(startTime));
 app.route("/auth", authRoutes);
 app.route("/providers", providerRoutes);
 app.route("/accounts", accountRoutes);

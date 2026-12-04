@@ -23,67 +23,66 @@ model User {
 
   /**
    * This person's own spend cap, same shape as `GatewayKey.budget`.
-   *
    * Enforced in ADDITION to any per-key budget, because they answer different
    * questions: a key budget bounds one credential, this bounds the person, and a
    * person with five keys would otherwise have five times the allowance.
    */
-  budget         Json?   @map("budget")
+  budget Json? @map("budget")
 
   /**
    * This person's request limit over a window, same shape as
    * `GatewayKey.rateLimits` (`{ requests, window }`).
-   *
    * A per-key limit cannot express "this person may make 100 requests a minute":
    * they can mint another key. This is the limit that follows the account rather
    * than the credential, and both are enforced when both are set.
    */
-  rateLimits     Json?   @map("rate_limits")
+  rateLimits Json? @map("rate_limits")
 
   /**
    * The shared secret behind this user's TOTP second factor, in base32.
-   *
    * **Never returned by any endpoint except `POST /account/2fa/setup`.** It is a
    * bearer credential in the strongest sense: anyone holding it can mint valid
    * codes forever, so a list endpoint that included it would make 2FA decorative.
    * It is written when setup begins and cleared when 2FA is disabled, so a
    * disabled account keeps no usable secret.
    */
-  twoFactorSecret String?  @map("two_factor_secret")
+  twoFactorSecret      String? @map("two_factor_secret")
   /**
    * Whether a code is required at sign-in.
-   *
    * Separate from `twoFactorSecret` on purpose: setup writes a secret the user has
    * not yet proved they can read, and turning the requirement on before that proof
    * is how people lock themselves out of their own account. This only flips after a
    * code from the app has been accepted once.
    */
-  twoFactorEnabled Boolean @default(false) @map("two_factor_enabled")
+  twoFactorEnabled     Boolean @default(false) @map("two_factor_enabled")
   /**
    * Single-use recovery codes, stored as a JSON array of strings.
-   *
    * In the database rather than hashed like `passwordHash`, because they are
    * generated once, shown once, and used rarely: hashing them would be defensible
    * but buys little against an attacker who already has the row, and it would make
    * "which of these are left" impossible to show. They are removed from the array
    * as they are spent, so a code cannot be replayed.
    */
-  twoFactorBackupCodes Json? @map("two_factor_backup_codes")
+  twoFactorBackupCodes Json?   @map("two_factor_backup_codes")
 
-  requests        Request[]
-  gatewayKeys     GatewayKey[]
-  mcpServers      McpServer[]
-  /** Accounts this user added. Provenance only — accounts are not owned. */
-  accountsCreated Account[]    @relation("AccountCreatedBy")
-  conversations   Conversation[]
-  savedPrompts    SavedPrompt[]
+  requests            Request[]
+  gatewayKeys         GatewayKey[]
+  mcpServers          McpServer[]
+  /**
+   * Accounts this user added. Provenance only — accounts are not owned.
+   */
+  accountsCreated     Account[]            @relation("AccountCreatedBy")
+  conversations       Conversation[]
+  savedPrompts        SavedPrompt[]
   conversationFolders ConversationFolder[]
-  webhooks        Webhook[]
-  loginTickets    LoginTicket[]
-  /** Every sign-in this person has made, for the Account page's session list. */
-  sessions        Session[]
+  webhooks            Webhook[]
+  loginTickets        LoginTicket[]
+  /**
+   * Every sign-in this person has made, for the Account page's session list.
+   */
+  sessions            Session[]
 
-  /*
+  /**
    * Personalization. Each is per-account and cascades with the user: none of it
    * should outlive the account it describes, and leaving orphaned ciphertext
    * behind would be the one copy nobody can decrypt or delete.
@@ -94,54 +93,53 @@ model User {
   knowledgeEntries KnowledgeEntry[]
   skills           Skill[]
   scheduledTasks   ScheduledTask[]
+  /// This person's bell: written wherever the event happened, read on every device.
+  notifications    Notification[]
   /// Null means an instance-level operator: every account, shared or not (T3-4b).
-  tenantId        String?   @map("tenant_id")
-  tenant          Tenant?   @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  tenantId         String?              @map("tenant_id")
+  tenant           Tenant?              @relation(fields: [tenantId], references: [id], onDelete: SetNull)
 
   @@map("users")
 }
 
 /**
  * One sign-in, and the token pair that came out of it.
- *
  * This exists so "where am I signed in" has an answer. A JWT is stateless, so
  * without a row the gateway cannot name the browsers holding a live session for an
  * account, and a user who suspects someone else has their password has nothing to
  * look at and nothing to revoke.
- *
  * `id` is carried as a `sessionId` claim on both tokens issued from this sign-in.
  * That is what makes the list honest and revocation real rather than cosmetic: the
  * `current` flag is a claim comparison, and revoking a row makes the next request
  * with that token pair fail. Without the claim, a list can only ever be a history.
- *
  * A row is NOT deleted on revoke: "this browser was signed out on Tuesday" is the
  * fact worth keeping, and a deleted row cannot say it.
  */
 model Session {
-  id        String @id @default(cuid())
-  userId    String @map("user_id")
-  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   /**
    * The browser's own `User-Agent` string, verbatim.
-   *
    * Stored unparsed because parsing happens in the client and the parser will
    * improve; keeping the original means a better parser can reread old rows, while
    * a parsed-and-stored label could never be corrected.
    */
   userAgent String? @map("user_agent")
-  ip            String?
+  ip        String?
 
   createdAt  DateTime  @default(now()) @map("created_at")
   /**
    * The last time this session's token was presented.
-   *
    * Updated on a throttle rather than every request: a busy agent can make hundreds
    * of calls a minute, and a write per call turns a screen into a write amplifier
    * for information that only needs to be roughly current.
    */
   lastUsedAt DateTime? @map("last_used_at")
-  /** Non-null once revoked. The row stays so the sign-out itself is still visible. */
+  /**
+   * Non-null once revoked. The row stays so the sign-out itself is still visible.
+   */
   revokedAt  DateTime? @map("revoked_at")
 
   /// Newest first on the Account page, so the ordering has an index behind it.
@@ -151,49 +149,50 @@ model Session {
 
 /**
  * An outbound alert destination: "tell me when something goes wrong".
- *
  * Until this existed, a failure was discoverable only by opening the dashboard,
  * which means the events that most need attention (an account benched, a spend cap
  * breached, a key refusing traffic) were the ones nobody saw. `logger.warn` is not
  * monitoring.
- *
  * ## What is deliberately NOT here
- *
  * - **No retry ladder.** One delivery attempt, with the outcome recorded on the
- *   row. A queue with retries is a bigger machine than this needs, and an alert
- *   about an alert is its own failure mode; the row says what happened so a human
- *   can see a dead endpoint.
+ * row. A queue with retries is a bigger machine than this needs, and an alert
+ * about an alert is its own failure mode; the row says what happened so a human
+ * can see a dead endpoint.
  * - **No auto-disable.** Disabling a webhook after N failures would silently turn
- *   alerting off exactly when things are broken. The failure count is SHOWN
- *   instead, and the operator decides.
+ * alerting off exactly when things are broken. The failure count is SHOWN
+ * instead, and the operator decides.
  * - **The `secret` is never returned by the API.** It signs the body so the
- *   receiver can prove the call came from this gateway; a secret you can read back
- *   from a list endpoint is not much of a secret.
+ * receiver can prove the call came from this gateway; a secret you can read back
+ * from a list endpoint is not much of a secret.
  */
 model Webhook {
-  id        String  @id @default(cuid())
-  userId    String  @map("user_id")
-  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  name      String
+  name   String
   /// Absolute http(s) URL. Validated on write, because a typo here is silence.
-  url       String
+  url    String
   /// HMAC-SHA256 key for the `X-Waypoint-Signature` header. Optional.
-  secret    String?
+  secret String?
   /**
    * Subscribed event types. An EMPTY array means every type, which is the
    * documented default so a new webhook is not silently subscribed to nothing -
    * the failure mode of an allowlist with no entries.
    */
-  events    String[]
-  active    Boolean @default(true)
+  events String[]
+  active Boolean  @default(true)
 
   // ─── Delivery outcome, so a dead endpoint is visible ──────────────
   lastDeliveryAt DateTime? @map("last_delivery_at")
-  /** HTTP status of the last attempt, or NULL when it never got a response. */
+  /**
+   * HTTP status of the last attempt, or NULL when it never got a response.
+   */
   lastStatus     Int?      @map("last_status")
   lastError      String?   @map("last_error")
-  /** Consecutive failures. Reset by a success. Surfaced, never acted on. */
+  /**
+   * Consecutive failures. Reset by a success. Surfaced, never acted on.
+   */
   failureCount   Int       @default(0) @map("failure_count")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -205,7 +204,6 @@ model Webhook {
 
 /**
  * A chat conversation.
- *
  * Persisted server-side rather than in the browser so a transcript survives a
  * refresh, a different browser and a container restart — and so the same history
  * is visible wherever the user signs in. Messages live in their own table rather
@@ -218,7 +216,9 @@ model Conversation {
   userId String @map("user_id")
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  /** Auto-derived from the first user message; renameable. */
+  /**
+   * Auto-derived from the first user message; renameable.
+   */
   title String @default("New chat")
 
   /**
@@ -230,7 +230,6 @@ model Conversation {
   /**
    * The user-made folder this chat is filed under (`food`, `tech`, `work`…), or
    * null for unfiled.
-   *
    * ONE folder, not a label set: `onDelete: SetNull` means deleting a folder
    * returns its chats to Unfiled instead of destroying them — the chats are the
    * user's data and the folder is only a filing decision, so losing the folder
@@ -238,20 +237,19 @@ model Conversation {
    * guarantee harder to state (a chat survives only if ANOTHER label remains),
    * which is part of why it was rejected.
    */
-  folderId String?                 @map("folder_id")
-  folder   ConversationFolder?     @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  folderId String?             @map("folder_id")
+  folder   ConversationFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
   /**
    * Per-conversation generation settings.
-   *
    * Stored as nullable columns rather than a JSON blob so a future migration can
    * add one without rewriting anything, and so "unset" is distinguishable from
    * "set to the default value" — the client falls back to its own defaults only
    * when these are null.
    */
-  systemPrompt String?  @map("system_prompt")
+  systemPrompt String? @map("system_prompt")
   temperature  Float?
-  maxTokens    Int?     @map("max_tokens")
+  maxTokens    Int?    @map("max_tokens")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -264,20 +262,20 @@ model Conversation {
    * the list always reads newest-first.
    */
   @@index([userId, updatedAt(sort: Desc)])
-  /** Filing a chat moves it between folders, so this is the read for one folder. */
+  /**
+   * Filing a chat moves it between folders, so this is the read for one folder.
+   */
   @@index([folderId])
   @@map("conversations")
 }
 
 /**
  * A user-made folder in the chat history sidebar.
- *
  * Deliberately flat: no parent, no nesting. One level answers "which is which"
  * for a personal history, and a tree would add path handling to every rename,
  * delete and move (what happens to a deleted parent's children?) for a payoff
  * nobody has asked for. `position` exists so the order is the user's rather than
  * alphabetical — "work, tech, food" is a meaningful order and A-Z is not.
- *
  * `@@unique([userId, name])` stops two folders called "work", which would be
  * indistinguishable in the sidebar and impossible to pick between when moving a
  * chat. A collision is reported (409), never silently suffixed.
@@ -302,7 +300,6 @@ model ConversationFolder {
 
 /**
  * One message in a conversation.
- *
  * `segments` holds the ordered thought / tool / text sequence exactly as the
  * transcript rendered it, so reopening a conversation shows the real turn —
  * including the reasoning and the tool calls that produced the answer. Storing
@@ -315,15 +312,18 @@ model ConversationMessage {
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   role    String // "user" | "assistant"
-  /** User messages only: exactly what they typed. */
+  /**
+   * User messages only: exactly what they typed.
+   */
   content String @default("")
 
-  /** Assistant only: the ordered `Segment[]` from the client. */
+  /**
+   * Assistant only: the ordered `Segment[]` from the client.
+   */
   segments Json?
 
   /**
    * Files attached to a user turn.
-   *
    * Only the NAME and size are stored. The extracted text was folded into the
    * request that has already been answered, and keeping document contents in the
    * database would mean retaining a copy of the user's file indefinitely for no
@@ -331,13 +331,15 @@ model ConversationMessage {
    */
   attachments Json?
 
-  /** Assistant-only metadata, for the footer line and the model badge. */
+  /**
+   * Assistant-only metadata, for the footer line and the model badge.
+   */
   provider     String?
   model        String?
   tokens       Int?
-  latencyMs    Int?     @map("latency_ms")
-  outputTokens Int?     @map("output_tokens")
-  ttftMs       Int?     @map("ttft_ms")
+  latencyMs    Int?    @map("latency_ms")
+  outputTokens Int?    @map("output_tokens")
+  ttftMs       Int?    @map("ttft_ms")
 
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -347,7 +349,6 @@ model ConversationMessage {
 
 /**
  * A reusable prompt, insertable into the composer.
- *
  * `body` is the prompt text; `title` is what the picker shows. Kept per-user and
  * deliberately plain — a saved prompt is a snippet, not a template engine, and
  * adding variables would make the common case (paste a paragraph you reuse)
@@ -370,7 +371,6 @@ model SavedPrompt {
 
 /**
  * A named set of permissions.
- *
  * `permissions` holds keys from the catalog in `@waypoint/types`
  * (`packages/types/src/permissions.ts`), or the wildcard `*` for "everything,
  * including permissions added later". Roles are freely creatable and editable;
@@ -379,13 +379,19 @@ model SavedPrompt {
  */
 model Role {
   id          String   @id @default(cuid())
-  /** Stable lowercase identifier, e.g. "operator". Unique. */
+  /**
+   * Stable lowercase identifier, e.g. "operator". Unique.
+   */
   name        String   @unique
   label       String
   description String?
-  /** Permission keys, or ["*"]. Validated against the catalog on write. */
+  /**
+   * Permission keys, or ["*"]. Validated against the catalog on write.
+   */
   permissions String[]
-  /** Seeded roles: editable, but not deletable. */
+  /**
+   * Seeded roles: editable, but not deletable.
+   */
   system      Boolean  @default(false)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -414,32 +420,32 @@ model Account {
   provider String // "openai", "anthropic", "groq", "deepseek_web", etc.
 
   // For API Key providers
-  apiKey     String? @db.Text @map("api_key")
+  apiKey     String? @map("api_key") @db.Text
   apiKeyHash String? @map("api_key_hash")
 
   // For OAuth providers
-  oauthCode      String?  @map("oauth_code")
-  accessToken    String?  @db.Text @map("access_token")
-  refreshToken   String?  @db.Text @map("refresh_token")
-  tokenExpiresAt Int?     @map("token_expires_at") // Unix timestamp
+  oauthCode      String? @map("oauth_code")
+  accessToken    String? @map("access_token") @db.Text
+  refreshToken   String? @map("refresh_token") @db.Text
+  tokenExpiresAt Int?    @map("token_expires_at") // Unix timestamp
 
   // For web-based providers (DeepSeek Web)
   email             String?   @map("email")
-  passwordEncrypted String?   @db.Text @map("password_encrypted")
-  sessionCookie     String?   @db.Text @map("session_cookie")
-  sessionToken      String?   @db.Text @map("session_token")
+  passwordEncrypted String?   @map("password_encrypted") @db.Text
+  sessionCookie     String?   @map("session_cookie") @db.Text
+  sessionToken      String?   @map("session_token") @db.Text
   sessionExpiresAt  DateTime? @map("session_expires_at")
 
   /// OpenCode console organisation id (`wrk_…`). The console's quota API is
   /// addressed by organisation and requires it as the `x-org-id` header, and it
   /// is NOT derivable from the session cookie — the cookie is a sealed Iron
   /// token whose payload is encrypted, so the id has to be stored.
-  orgId             String?   @db.Text @map("org_id")
+  orgId String? @map("org_id") @db.Text
 
   // Metadata
   nickname        String?   @map("nickname")
   priority        Int       @default(0) @map("priority") // 1 = highest priority
-  endpoint        String?   @db.Text @map("endpoint")
+  endpoint        String?   @map("endpoint") @db.Text
   models          Json?     @map("models") // Saved model list
   active          Boolean   @default(true)
   lastUsedAt      DateTime? @map("last_used_at")
@@ -469,35 +475,35 @@ model DisabledModel {
 }
 
 model Request {
-  id           String   @id @default(cuid())
-  userId       String   @map("user_id")
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  provider     String
-  model        String
+  provider String
+  model    String
 
-  inputTokens  Int      @map("input_tokens")
-  outputTokens Int      @map("output_tokens")
+  inputTokens  Int @map("input_tokens")
+  outputTokens Int @map("output_tokens")
 
   // Provider-reported prompt cache usage
   cacheReadTokens  Int @default(0) @map("cache_read_tokens")
   cacheWriteTokens Int @default(0) @map("cache_write_tokens")
 
-  cost         Float // USD
-  unpriced     Boolean  @default(false) // true when no catalog price matched
-  latencyMs    Int      @map("latency_ms") // Response time
+  cost      Float // USD
+  unpriced  Boolean @default(false) // true when no catalog price matched
+  latencyMs Int     @map("latency_ms") // Response time
 
   /// Time to first visible token, in ms. Only meaningful for streamed requests
   /// (reasoning models can stay silent for 10-25s before any content), so it is
   /// null for buffered calls and for rows written before this column existed.
-  ttftMs       Int?     @map("ttft_ms")
+  ttftMs Int? @map("ttft_ms")
 
-  status       String // "success", "failed", "rate_limited"
+  status     String // "success", "failed", "rate_limited"
   /// HTTP-style status for the row: 200 on success, otherwise the upstream
   /// provider's status (400/401/429/5xx). Null on rows written before failures
   /// were recorded; readers fall back to deriving it from `status`.
-  statusCode   Int?     @map("status_code")
-  error        String?
+  statusCode Int?    @map("status_code")
+  error      String?
 
   // ─── Caller attribution ───────────────────────────────────────────
   //
@@ -536,12 +542,12 @@ model Request {
   /// means the gateway paid a round trip it did not want; this is the metric that
   /// makes a dead account visible in the dashboard instead of only in container
   /// logs.
-  upstreamAttempts Int?    @map("upstream_attempts")
+  upstreamAttempts Int?     @map("upstream_attempts")
   /// Requests against an account it had already been quarantined for.
   /// A high count here means the quarantine TTL is too short.
-  quarantinedSkips Int?    @map("quarantined_skips")
+  quarantinedSkips Int?     @map("quarantined_skips")
 
-  timestamp    DateTime @default(now())
+  timestamp DateTime @default(now())
 
   /// The replayable body, when one was stored (T3-1). Absent for `noLog` keys and for
   /// anything over the size cap.
@@ -561,12 +567,10 @@ model Request {
 
 /**
  * Instance-wide settings, one row per key.
- *
  * A key-value table rather than a column per setting, because these are things a
  * deployment toggles (the global spend cap, the routing strategy) and each new one
  * should not need a schema change. Values are JSON so a setting can grow a shape
  * without a migration.
- *
  * Deliberately NOT `UserSettings`: that table is keyed by user and holds per-person
  * preferences, while this holds decisions that apply to everyone routing through
  * the instance, which only an operator may change.
@@ -581,22 +585,19 @@ model SystemSetting {
 
 /**
  * Who changed what, and how they reached the gateway.
- *
  * By the end of Tier 1 this gateway could bound another person's spending, repoint
  * a provider at a different host, change which provider pays for every request, and
  * mint or revoke access. None of that was recorded anywhere: the only trace of an
  * administrative change was the current state, with no way to answer "who made
  * this $200 cap" or "when did this key start refusing traffic".
- *
  * ## What is deliberately NOT here
- *
  * - **No credential values.** `changes` records that a secret field changed, never
- *   what it changed to (`audit.ts` redacts by field name). An audit log is read by
- *   operators and rendered in a browser; one that leaks an API key or a session
- *   cookie is a worse security outcome than having no log at all.
+ * what it changed to (`audit.ts` redacts by field name). An audit log is read by
+ * operators and rendered in a browser; one that leaks an API key or a session
+ * cookie is a worse security outcome than having no log at all.
  * - **No authentication attempts.** A wrong key is a rejected request, not a change;
- *   recording each one would bury the events that matter and is what the request
- *   log is for.
+ * recording each one would bury the events that matter and is what the request
+ * log is for.
  * - **No generation traffic.** Same reason: `requests` already records it.
  */
 model AuditLog {
@@ -663,15 +664,15 @@ model ModelPrice {
 }
 
 model ProviderConfig {
-  id            String   @id @default(cuid())
-  userId        String   @map("user_id")
+  id     String @id @default(cuid())
+  userId String @map("user_id")
 
   provider      String
-  endpoint      String?  @db.Text
-  customHeaders Json?    @map("custom_headers")
+  endpoint      String? @db.Text
+  customHeaders Json?   @map("custom_headers")
 
-  active        Boolean  @default(true)
-  createdAt     DateTime @default(now()) @map("created_at")
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
 
   /// One override per provider per user, so a write is an upsert rather than a
   /// second row that silently shadows the first.
@@ -688,10 +689,48 @@ model UserSettings {
   @@map("user_settings")
 }
 
+/// One line in the bell, kept on the server so every device shows the same thing.
+///
+/// A toast lives for eight seconds in one browser tab, which meant the record of
+/// "the price sync failed" or "that key was revoked" existed only where it
+/// happened: sign in on a phone and the bell was empty. The row is written by the
+/// client that saw the event (and by the gateway for its own alerts) and read by
+/// whoever is signed in.
+///
+/// `message` is flattened text, never a rendered node: the panel shows it in a
+/// different surface from the toast, and storing markup would make the two drift.
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// `success` | `error` | `warning` | `info`, the same four the toast uses.
+  level     String    @default("info")
+  message   String
+  /// Where it came from (`web`, `worker`, …), for a panel that later differs.
+  source    String?
+  /// Repeats inside the fold window increment this instead of appending a row.
+  count     Int       @default(1)
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
 model HealthCheck {
   id        String   @id @default(cuid())
   apiStatus String   @map("api_status")
   dbStatus  String   @map("db_status")
+  /// The two page documents, probed over HTTP by the API.
+  ///
+  /// Chat and the console are separate bundles, so "the site is up" can be true
+  /// for one and false for the other: a build that shipped `index.html` without
+  /// `chat.html` leaves the console working and every conversation 404. Probed
+  /// only when a sample is due (see GET /health), and `unknown` rather than
+  /// `down` when the probe could not run at all, so a missing WEB_ORIGIN is not
+  /// reported as an outage.
+  consoleStatus String @default("unknown") @map("console_status")
+  chatStatus    String @default("unknown") @map("chat_status")
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([createdAt])
@@ -713,14 +752,14 @@ model UserPersonalization {
 
   /// Free-standing instructions that precede everything else in the prompt.
   /// Formerly the per-conversation "system prompt"; this is the account-wide one.
-  customInstructions String? @db.Text @map("custom_instructions")
+  customInstructions String? @map("custom_instructions") @db.Text
 
   /// Short, factual identity fields. Kept as separate columns rather than one
   /// blob so the settings UI can edit them independently and the prompt can
   /// label each one.
   nickname   String? @db.Text
   occupation String? @db.Text
-  moreInfo   String? @db.Text @map("more_info")
+  moreInfo   String? @map("more_info") @db.Text
 
   /// Preset id from the client's tone list ("default", "professional", ...).
   /// Stored as the id, not the sentence, so the copy can be reworded later
@@ -800,9 +839,9 @@ model QuickAnswer {
   /// Slash command without the slash, e.g. "refund" for `/refund`.
   command String?
 
-  uses     Int      @default(0)
+  uses     Int       @default(0)
   lastUsed DateTime? @map("last_used")
-  active   Boolean  @default(true)
+  active   Boolean   @default(true)
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -823,13 +862,13 @@ model KnowledgeEntry {
   userId String @map("user_id")
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  title   String
+  title    String
   /// The knowledge itself. Ciphertext, and `@db.Text` because entries are prose.
-  body    String @db.Text
+  body     String @db.Text
   /// Space or comma separated terms that select this entry.
   keywords String @db.Text
   /// "private" (this account only) or "shared" (every account may match it).
-  scope   String @default("private")
+  scope    String @default("private")
 
   active Boolean @default(true)
 
@@ -863,14 +902,14 @@ model Skill {
 
   /// "private" or "public". Public means any account can list and use it; it
   /// does NOT mean the content is served to anonymous callers.
-  visibility String @default("private")
+  visibility String  @default("private")
   /// Whether this skill is offered to the model on every request.
   active     Boolean @default(true)
 
   /// Slug unique to the owner, so two people may both own "commit-helper".
   slug String
 
-  usedCount Int      @default(0)
+  usedCount Int       @default(0)
   lastUsed  DateTime? @map("last_used")
 
   createdAt DateTime @default(now()) @map("created_at")
@@ -894,7 +933,7 @@ model ScheduledTask {
   userId String @map("user_id")
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  name String
+  name   String
   /// What to ask the model. Ciphertext, since a task prompt is as personal as
   /// a chat message.
   prompt String @db.Text
@@ -907,13 +946,13 @@ model ScheduledTask {
 
   enabled Boolean @default(true)
 
-  lastRunAt   DateTime? @map("last_run_at")
-  nextRunAt   DateTime? @map("next_run_at")
-  lastStatus  String?   @map("last_status")
-  lastError   String?   @db.Text @map("last_error")
-  lastOutput  String?   @db.Text @map("last_output")
-  runCount    Int       @default(0) @map("run_count")
-  failureCount Int      @default(0) @map("failure_count")
+  lastRunAt    DateTime? @map("last_run_at")
+  nextRunAt    DateTime? @map("next_run_at")
+  lastStatus   String?   @map("last_status")
+  lastError    String?   @map("last_error") @db.Text
+  lastOutput   String?   @map("last_output") @db.Text
+  runCount     Int       @default(0) @map("run_count")
+  failureCount Int       @default(0) @map("failure_count")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -924,46 +963,43 @@ model ScheduledTask {
 }
 
 model GatewayKey {
-  id             String    @id @default(cuid())
-  userId         String    @map("user_id")
-  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Display
-  name           String    // "Production", "Staging", etc.
-  keyPrefix      String    @map("key_prefix") // "sk_abc123..." (first 8 chars for display)
-  keyHash        String    @unique @map("key_hash") // bcrypt/sha256 hash of full key
+  name      String // "Production", "Staging", etc.
+  keyPrefix String @map("key_prefix") // "sk_abc123..." (first 8 chars for display)
+  keyHash   String @unique @map("key_hash") // bcrypt/sha256 hash of full key
 
   // Access control
-  active         Boolean   @default(true)
-  allowedModels  Json      @default("\"all\"") @map("allowed_models") // "all" or ["gpt-4", "claude-3"]
+  active        Boolean @default(true)
+  allowedModels Json    @default("\"all\"") @map("allowed_models") // "all" or ["gpt-4", "claude-3"]
 
   // Rate limiting
-  maxSessions    Int       @default(0) @map("max_sessions") // 0 = unlimited
-  rateLimits     Json?     @map("rate_limits") // { requests: 100, window: "1m" }
+  maxSessions Int   @default(0) @map("max_sessions") // 0 = unlimited
+  rateLimits  Json? @map("rate_limits") // { requests: 100, window: "1m" }
 
   /**
    * Spend cap for calls made with this key:
    * `{ limitUsd: number, period: "day"|"month"|"total", action: "warn"|"block" }`.
-   *
    * Stored as JSON for the same reason as `rateLimits`: one column, no schema
    * change per new dimension. A null/absent value means NO budget, which is
    * deliberately different from a limit of 0 (rejected by the parser) — "no cap"
    * and "spend nothing" must not be the same value.
    */
-  budget         Json?     @map("budget")
+  budget Json? @map("budget")
 
   // Schedule
-  schedule       Json?     // { enabled: true, hours: [9,17], days: [1,2,3,4,5] }
+  schedule Json? // { enabled: true, hours: [9,17], days: [1,2,3,4,5] }
 
   /**
    * Rotation grace window (T3-3).
-   *
    * Rotating a key replaced its digest outright, so the old credential stopped working at
    * that instant - an outage for every agent already holding it, which is the worst
    * possible behaviour for the operation whose whole purpose is to change a credential
    * safely. The previous digest is kept here and accepted until `previousKeyExpiresAt`,
    * so a rotation can be rolled out at the caller's pace.
-   *
    * Only ONE previous credential is held: two generations of grace would make "which key
    * is still valid" a question with several answers, and the realistic case is a single
    * rotation in flight.
@@ -971,13 +1007,15 @@ model GatewayKey {
   previousKeyPrefix    String?   @map("previous_key_prefix")
   previousKeyHash      String?   @map("previous_key_hash")
   previousKeyExpiresAt DateTime? @map("previous_key_expires_at")
-  /** When the current credential was issued, so the UI can show how old it is. */
+  /**
+   * When the current credential was issued, so the UI can show how old it is.
+   */
   rotatedAt            DateTime? @map("rotated_at")
 
   // Privacy & behavior
-  noLog          Boolean   @default(false) @map("no_log")
-  autoResolve    Boolean   @default(false) @map("auto_resolve")
-  configManage   Boolean   @default(false) @map("config_manage")
+  noLog        Boolean @default(false) @map("no_log")
+  autoResolve  Boolean @default(false) @map("auto_resolve")
+  configManage Boolean @default(false) @map("config_manage")
 
   /// Let requests made with this key use MCP tools WITHOUT asking.
   ///
@@ -991,18 +1029,18 @@ model GatewayKey {
   /// this key, with no per-conversation opt-in left. It does NOT bypass
   /// `mcp.invoke` — that is still checked — so the effective gate becomes the
   /// key's owner holding the permission plus the per-server switch.
-  mcpDefault     Boolean   @default(false) @map("mcp_default")
+  mcpDefault Boolean @default(false) @map("mcp_default")
 
   // Connections
-  allowedConnections Json  @default("\"all\"") @map("allowed_connections") // "all" or ["openai", "anthropic"]
+  allowedConnections Json @default("\"all\"") @map("allowed_connections") // "all" or ["openai", "anthropic"]
 
   // Expiration
-  expiresAt      DateTime? @map("expires_at")
+  expiresAt DateTime? @map("expires_at")
 
   // Metadata
-  lastUsedAt     DateTime? @map("last_used_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
 
   @@index([userId])
   @@index([keyHash])
@@ -1016,24 +1054,24 @@ model GatewayKey {
 /// the API's privileges — only commands a user explicitly registered here are
 /// ever run; a command is never accepted from a request path.
 model McpServer {
-  id        String   @id @default(cuid())
-  userId    String   @map("user_id")
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   name      String
   /// URL-safe, unique; forms the /mcp/<slug> path segment.
-  slug      String   @unique
-  transport String   // "stdio" | "http"
+  slug      String @unique
+  transport String // "stdio" | "http"
 
   // stdio transport
-  command   String?
-  args      Json?
-  env       Json?
+  command String?
+  args    Json?
+  env     Json?
 
   // http transport
-  url       String?
+  url String?
 
-  enabled   Boolean  @default(true)
+  enabled Boolean @default(true)
 
   /// Whether a MODEL may call this server's tools during a chat request.
   ///
@@ -1043,7 +1081,7 @@ model McpServer {
   /// stdio server it means a model's decision spawns a local process with this
   /// API's privileges. Existing servers therefore do NOT become model-callable
   /// when this feature ships; an operator opts each one in deliberately.
-  invocable Boolean  @default(false)
+  invocable Boolean @default(false)
 
   // ─── Health ───────────────────────────────────────────────────────
   //
@@ -1069,7 +1107,6 @@ model McpServer {
 
 /**
  * A cached answer (T2-6).
- *
  * Keyed by a hash of the normalised request, so a repeat lookup is one indexed read.
  */
 model PromptCacheEntry {
@@ -1086,41 +1123,38 @@ model PromptCacheEntry {
   usage        Json
 
   /// Truncated, for display. A cache table is not a transcript.
-  promptText String @db.Text @map("prompt_text")
+  promptText String  @map("prompt_text") @db.Text
   /// How often this entry answered.
-  hits         Int @default(0)
+  hits       Int     @default(0)
   /// What one avoided call would have cost, so the overview multiplies instead of
   /// re-pricing every entry on every read.
-  savedUsd     Decimal @default(0) @map("saved_usd") @db.Decimal(18, 10)
+  savedUsd   Decimal @default(0) @map("saved_usd") @db.Decimal(18, 10)
 
-  createdAt  DateTime  @default(now()) @map("created_at")
-  lastHitAt  DateTime? @map("last_hit_at")
-  expiresAt  DateTime  @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  lastHitAt DateTime? @map("last_hit_at")
+  expiresAt DateTime  @map("expires_at")
 
   @@index([model, expiresAt])
   @@index([expiresAt])
   @@index([lastHitAt])
   @@map("prompt_cache_entries")
 }
+
 /**
  * The body of a replayable request (T3-1).
- *
  * ## Why the prompt is stored at all
- *
  * The request log could say a call cost $0.0004 with 39 input tokens but not what was
  * asked, so "re-run that with a different model" was impossible: the messages existed
  * only in the client's process. Storing the normalised request is what turns the log
  * from a record into a tool.
- *
  * ## The limits are part of the feature, not an afterthought
- *
  * - **Image and attachment parts are stripped.** They dominate the size and a replay
- *   cannot faithfully reproduce them, so keeping them would be storage without use.
+ * cannot faithfully reproduce them, so keeping them would be storage without use.
  * - **Bounded** by `REPLAY_BODY_MAX_BYTES`; a larger body is stored truncated and
- *   flagged, and the API refuses to replay it rather than silently sending half a
- *   prompt.
+ * flagged, and the API refuses to replay it rather than silently sending half a
+ * prompt.
  * - **`noLog` keys store nothing**, because such a key already writes no row at all -
- *   the switch means "no log", not "a log of everything except the counts".
+ * the switch means "no log", not "a log of everything except the counts".
  */
 model RequestBody {
   id        String  @id @default(cuid())
@@ -1128,21 +1162,21 @@ model RequestBody {
   request   Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
 
   /// The normalised `ChatRequest`, minus the signal and the gateway extensions.
-  body      Json
-  bytes     Int
+  body          Json
+  bytes         Int
   /// True when the body exceeded the cap and was cut, which makes it non-replayable.
-  truncated Boolean @default(false)
+  truncated     Boolean @default(false)
   /// Parts dropped because they cannot be replayed faithfully (images today).
-  strippedParts Int @default(0) @map("stripped_parts")
+  strippedParts Int     @default(0) @map("stripped_parts")
 
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([createdAt])
   @@map("request_bodies")
 }
+
 /**
  * An in-flight SSO login (T3-4).
- *
  * DB-backed rather than in-process: the authorization request and its callback can land
  * on DIFFERENT replicas behind a load balancer, and an in-memory map would make SSO fail
  * intermittently - the worst kind of outage to diagnose. `state` doubles as the CSRF
@@ -1152,11 +1186,17 @@ model RequestBody {
 model OidcState {
   id           String   @id @default(cuid())
   state        String   @unique
-  /** PKCE verifier, presented at the token endpoint. Never sent to the browser. */
+  /**
+   * PKCE verifier, presented at the token endpoint. Never sent to the browser.
+   */
   codeVerifier String   @map("code_verifier")
-  /** Ties the id_token back to THIS authorization request. */
+  /**
+   * Ties the id_token back to THIS authorization request.
+   */
   nonce        String
-  /** Where to send the browser after a successful login. Validated to be a local path. */
+  /**
+   * Where to send the browser after a successful login. Validated to be a local path.
+   */
   redirectTo   String?  @map("redirect_to")
   createdAt    DateTime @default(now()) @map("created_at")
   expiresAt    DateTime @map("expires_at")
@@ -1167,7 +1207,6 @@ model OidcState {
 
 /**
  * A single-use ticket that carries a completed SSO login to the SPA (T3-4).
- *
  * The callback runs on the server, so it cannot hand a dashboard session to the browser
  * without putting something in a URL. Tokens in a query string end up in history, logs and
  * referrers, so the URL carries an opaque ticket that is exchanged over XHR for the real
@@ -1185,21 +1224,17 @@ model LoginTicket {
   @@index([expiresAt])
   @@map("login_tickets")
 }
+
 /**
  * A tenant: a pool of provider accounts, and the people who may route through them (T3-4b).
- *
  * ## Why a nullable tenant on Account
- *
  * `Account.tenantId = null` means the SHARED pool, and that is the default, so an existing
  * install is unaffected: every account it has stays shared and every caller keeps seeing
  * all of them. Only an account explicitly assigned to a tenant becomes exclusive.
- *
  * The alternative - a required `tenantId` with a synthetic "default" tenant - would have
  * meant a data migration on upgrade and a subtle behaviour change for anyone who had one
  * account and one user, which is the shape this gateway was built in.
- *
  * ## Why a nullable tenant on User
- *
  * A user with no tenant is an INSTANCE-LEVEL operator (today's single-user setup): they
  * see every account, shared or not. A user with a tenant sees their tenant's accounts plus
  * the shared pool. Putting the old behaviour on "no tenant" means the feature is opt-in
@@ -1218,4 +1253,51 @@ model Tenant {
   accounts Account[]
 
   @@map("tenants")
+}
+
+/**
+ * One Codex sign-in, from `start-callback-server` to the redirected browser.
+ * The TypeScript kept these in a module-level `Map` inside the `oauth` process, which is why
+ * that service cannot be replicated and why a restart loses a sign-in in flight. A row is not
+ * better at keeping a secret - it holds a PKCE verifier, so it is read once and cleared - but it
+ * survives a restart and needs no sticky session.
+ * `state` is the primary identity, not `id`: the OAuth redirect returns `state` and nothing
+ * else, so it is the only column a lookup can use. `status` is a plain string (no enum in this
+ * schema) holding `pending`, `complete`, `failed` or `expired`.
+ */
+model CodexSignIn {
+  id          String  @id @default(cuid())
+  /**
+   * The OAuth `state` value; the redirect returns this and no other identifier.
+   */
+  state       String  @unique
+  /**
+   * The dashboard user who started the sign-in.
+   */
+  userId      String  @map("user_id")
+  /**
+   * PKCE verifier, presented at the token endpoint. Never sent to the browser.
+   */
+  verifier    String
+  /**
+   * The redirect URI the authorization request named, replayed at the token endpoint.
+   */
+  redirectUri String  @map("redirect_uri")
+  /**
+   * Unix milliseconds; compared against the lifetime in code, not stored as a deadline.
+   */
+  startedMs   BigInt  @map("started_ms")
+  status      String  @default("pending")
+  /**
+   * The authorization code, once the provider sent it. Cleared on a new attempt.
+   */
+  code        String?
+  /**
+   * The provider's refusal, when it refused.
+   */
+  error       String?
+  completedMs BigInt? @map("completed_ms")
+
+  @@index([userId, startedMs])
+  @@map("codex_sign_ins")
 }

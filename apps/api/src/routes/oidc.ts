@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { authService, openSession } from "../services/auth.js";
 import { captchaGate } from "../services/captcha.js";
 import {
@@ -25,6 +26,25 @@ import { logger } from "@waypoint/utils";
  * a proxy log or a `Referer` header.
  */
 export const oidcRoutes = new Hono();
+
+/**
+ * The browser origin this request was made from.
+ *
+ * The two legs of one flow arrive differently: the start is an XHR, which carries an
+ * `Origin` header, and the callback is a top-level navigation, which carries none - only
+ * `Host` (nginx forwards the browser's, `$host`, with `X-Forwarded-Proto`). Both answer
+ * the same origin for the same browser, which is what makes the callback URL agree with
+ * the one the authorization request named.
+ */
+function requestOrigin(c: Context): string | null {
+  const fromHeader = c.req.header("origin");
+  if (fromHeader) return fromHeader;
+
+  const host = c.req.header("x-forwarded-host") ?? c.req.header("host");
+  if (!host) return null;
+  const proto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim() ?? new URL(c.req.url).protocol.replace(/:$/, "");
+  return `${proto}://${host}`;
+}
 
 /** Public: the login page needs to know whether to offer the button. */
 oidcRoutes.get("/oidc/config", (c) => {
@@ -69,6 +89,7 @@ oidcRoutes.post("/oidc/start", async (c) => {
   try {
     const { url } = await startOidcFlow({
       redirectTo: sanitiseRedirect(typeof body.redirect === "string" ? body.redirect : null),
+      origin: requestOrigin(c),
     });
     return c.json({ success: true, data: { url } });
   } catch (err) {
@@ -99,7 +120,7 @@ oidcRoutes.get("/oidc/callback", async (c) => {
   let redirectTo: string | null = null;
   try {
     const config = oidcConfig()!;
-    const result = await completeOidcFlow(code, state);
+    const result = await completeOidcFlow(code, state, requestOrigin(c));
     redirectTo = result.redirectTo;
 
     const decision = await resolveOidcRole(config, result.identity);

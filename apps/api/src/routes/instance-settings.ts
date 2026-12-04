@@ -34,6 +34,8 @@ instanceSettingsRoutes.get("/", requirePermission("usage.view"), async (c) => {
         unit: entry.definition.unit ?? null,
         min: entry.definition.min ?? null,
         max: entry.definition.max ?? null,
+        /* For a `choice`: the values the dashboard offers, so it renders no list of its own. */
+        options: entry.definition.options ?? null,
         default:
           typeof entry.definition.default === "function" ? null : entry.definition.default,
       })),

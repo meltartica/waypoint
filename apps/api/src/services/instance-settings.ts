@@ -1,4 +1,6 @@
 import { prisma } from "./prisma.js";
+import { HUMAN_CHECK_SETTING } from "./human-check-setting.js";
+import { defaultValueOf, durationToMs, validateSetting } from "./setting-values.js";
 
 /**
  * Instance settings: the operational knobs, stored in the database.
@@ -47,7 +49,7 @@ import { prisma } from "./prisma.js";
  * is read on every request.
  */
 
-export type SettingType = "duration" | "number" | "boolean" | "string";
+export type SettingType = "duration" | "number" | "boolean" | "string" | "choice";
 
 /**
  * A setting's declaration.
@@ -66,6 +68,13 @@ export interface SettingDefinition {
   /** One line on what this actually changes, shown under the field. */
   description: string;
   default: string | number | boolean | (() => string | number | boolean);
+  /**
+   * For `choice`: the values an operator may pick, in the order the dashboard offers them.
+   *
+   * A choice rather than several booleans whenever the values are exclusionary - two switches
+   * can express "both on", which has no meaning for one form field.
+   */
+  options?: ReadonlyArray<{ value: string; label: string }>;
   /** For `duration`: the unit the value is DISPLAYED in. Storage and validation are ms. */
   unit?: "ms" | "s" | "m" | "h" | "d";
   /*
@@ -126,6 +135,8 @@ export const SETTINGS: Record<string, SettingDefinition> = {
     // 365 days: the ceiling has to clear the 90d default, or the default fails its own validation.
     max: 31_536_000_000,
   },
+  // The sign-in human check; see `human-check-setting.ts` for why the definition is not here.
+  "auth.humanCheck": HUMAN_CHECK_SETTING,
   "accounts.quarantineMs": {
     key: "accounts.quarantineMs",
     type: "duration",
@@ -271,85 +282,12 @@ export interface ResolvedSetting {
   source: "database" | "default";
 }
 
-const DURATION_PATTERN = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/;
-const DURATION_UNIT_MS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-
-/**
- * A duration as milliseconds.
- *
- * Also accepts a bare number, because JSON from a dashboard form arrives as a number and
- * "60000" and "60s" meaning different things depending on the caller would be a trap.
+/*
+ * Values and their validation live in `setting-values.ts`: the rules are the part with tests,
+ * and keeping them here pushed this file past the line budget. Re-exported so every existing
+ * `import { validateSetting } from "./instance-settings.js"` keeps working.
  */
-export function durationToMs(value: string | number | boolean, fallback: number): number {
-  if (typeof value === "number") return Number.isFinite(value) ? value : fallback;
-  if (typeof value === "boolean") return fallback;
-  const match = DURATION_PATTERN.exec(String(value).trim());
-  if (!match) return fallback;
-  const amount = Number(match[1]);
-  const unit = match[2] ?? "ms";
-  const ms = amount * (DURATION_UNIT_MS[unit] ?? 1);
-  return Number.isFinite(ms) ? ms : fallback;
-}
-
-/** The duration units, longest first, so a millisecond count can be shown in the largest one that fits. */
-const DURATION_UNITS: ReadonlyArray<readonly [string, number]> = [
-  ["d", 86_400_000],
-  ["h", 3_600_000],
-  ["m", 60_000],
-  ["s", 1_000],
-  ["ms", 1],
-];
-
-/**
- * A millisecond count in the largest unit that divides it exactly.
- *
- * Bounds are stored in milliseconds, so without this a rejected value comes back as
- * "Must be at most 2592000000" - a number the reader has to divide by 86.4 million before it
- * means anything. As "30d" it says what it means.
- */
-export function formatDuration(ms: number): string {
-  for (const [unit, factor] of DURATION_UNITS) {
-    if (ms >= factor && ms % factor === 0) return `${ms / factor}${unit}`;
-  }
-  return `${ms}ms`;
-}
-
-const defaultValueOf = (definition: SettingDefinition): string | number | boolean =>
-  typeof definition.default === "function" ? definition.default() : definition.default;
-
-/**
- * Whether a candidate is an acceptable value for a setting.
- *
- * Bounds are enforced rather than clamped: silently turning a mistyped `100000` minutes into
- * the maximum would leave the operator believing they had set what they typed.
- */
-export function validateSetting(definition: SettingDefinition, raw: unknown): { ok: true; value: string | number | boolean } | { ok: false; message: string } {
-  if (definition.type === "boolean") {
-    if (typeof raw !== "boolean") return { ok: false, message: "Expected true or false." };
-    return { ok: true, value: raw };
-  }
-  if (definition.type === "string") {
-    if (typeof raw !== "string") return { ok: false, message: "Expected text." };
-    return { ok: true, value: raw };
-  }
-
-  // Both `duration` and `number` are numeric with bounds; they differ in how the value is
-  // written and read back, not in what is valid.
-  const numeric = definition.type === "duration" ? durationToMs(raw as string | number, NaN) : Number(raw);
-  if (!Number.isFinite(numeric)) {
-    return { ok: false, message: definition.type === "duration" ? "Expected a duration like 30s, 15m, 24h or 7d." : "Expected a number." };
-  }
-  // A duration is reported back in the unit a person writes it in, not in milliseconds.
-  const bound = (value: number) => (definition.type === "duration" ? formatDuration(value) : String(value));
-  if (definition.min !== undefined && numeric < definition.min) {
-    return { ok: false, message: `Must be at least ${bound(definition.min)}.` };
-  }
-  if (definition.max !== undefined && numeric > definition.max) {
-    return { ok: false, message: `Must be at most ${bound(definition.max)}.` };
-  }
-  return { ok: true, value: numeric };
-}
-
+export { durationToMs, formatDuration, validateSetting } from "./setting-values.js";
 /**
  * The in-memory snapshot.
  *

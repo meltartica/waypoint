@@ -6,7 +6,8 @@ import { prisma } from "../services/prisma.js";
 import { sessionForClaim } from "../services/sessions.js";
 import { isLocalPasswordHash } from "../services/auth.js";
 import { consumeBackupCode, verifySecondFactor } from "../services/second-factor.js";
-import { captchaConfig, captchaGate } from "../services/captcha.js";
+import { captchaGate } from "../services/captcha.js";
+import { humanCheckBrowserConfig } from "../services/human-check.js";
 
 export const authRoutes = new Hono();
 
@@ -83,34 +84,15 @@ authRoutes.get("/setup", async (c) => {
 });
 
 /**
- * Public: the login page needs to know whether to render the human check, and with which
- * site key, before anyone has a session.
+ * Public: the login page needs to know whether to render the human check, which widget to
+ * render, and with which site key, before anyone has a session.
  *
- * The SITE key is published on purpose - it is in the widget's markup and in every
- * challenge request. The SECRET key is not, and there is no code path that returns it.
+ * The SITE key is published on purpose - it is in the widget's markup and in every challenge
+ * request. The SECRET key is not, and there is no code path that returns it. The body is built
+ * in `services/human-check.ts`, next to the mode it describes, so the three providers are
+ * described in one place rather than in a route that must be updated for each of them.
  */
-authRoutes.get("/captcha", (c) => {
-  const config = captchaConfig();
-  return c.json({
-    success: true,
-    data: config
-      ? {
-          enabled: true,
-          siteKey: config.siteKey,
-          // The browser reaches Cap through nginx on this same origin, so the widget's
-          // endpoint is a path, not the API's internal service address.
-          //
-          // The SITE KEY IS PART OF THIS PATH, not a separate parameter. The widget
-          // treats `data-cap-api-endpoint` as a prefix and appends `challenge` (and the
-          // trailing slash if missing), so `/cap/` alone asks Cap for
-          // `POST /challenge` - a route that does not exist, answered as a 500 that
-          // reaches the browser as "Internal server error". Cap's own docs spell the
-          // full `https://<instance>/<site-key>/` for exactly this reason.
-          apiEndpoint: `/cap/${config.siteKey}/`,
-        }
-      : { enabled: false, siteKey: null, apiEndpoint: null },
-  });
-});
+authRoutes.get("/captcha", (c) => c.json({ success: true, data: humanCheckBrowserConfig() }));
 
 /**
  * Every failed human check answers in the same shape as the rest of this router. The

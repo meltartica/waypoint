@@ -1,84 +1,43 @@
 import { logger } from "@waypoint/utils";
+import type { HumanCheckMode } from "./human-check-config.js";
+import { captchaRejection, humanCheckMode, resolveHumanCheck, type HumanCheckConfig } from "./human-check.js";
 
 /**
- * Cap (trycap.dev) proof-of-work human check.
+ * The verification half of the human check: turning a solved widget into "yes" or "no".
  *
- * The widget runs in the browser and returns an opaque token; only this module talks to
- * the Cap server, and only to ask one question: is this token one that Cap minted and has
- * not yet spent? Cap's `/siteverify` is the only authority, so nothing here tries to
- * validate a token locally - a token is not signed, it is a random string Cap remembers
- * (`token:<value>` in its Redis) and deletes on first use.
- *
- * Configured or not, not required or optional. `CAP_SITE_KEY` + `CAP_SECRET_KEY` are the
- * whole switch: with both set the login route demands a token, with either missing it
- * behaves exactly as it did before. That is the same shape as OIDC (`OIDC_ISSUER` +
- * `OIDC_CLIENT_ID`), and it means a half-configured captcha is not a locked door - an
- * operator who sets a site key and forgets the secret still gets a working login page
- * rather than a permanent 400.
- *
- * The keys stay in env rather than in `instance-settings.ts` on purpose: the secret is a
- * credential, and that registry is readable and writable from the dashboard.
+ * The widget runs in the browser and returns an opaque token; only this module talks to the
+ * verifier, and only to ask one question: did this provider mint this token, and has it not
+ * been spent? For Cap that is `/siteverify` against its Redis (`token:<value>`, deleted on
+ * first use); for Turnstile it is `challenges.cloudflare.com/turnstile/v0/siteverify`.
+ * Neither token is signed in a way this process could check, so nothing here validates one
+ * locally. Which verifier to call, and with which keys, is `human-check.ts`.
  */
-export interface CaptchaConfig {
-  siteKey: string;
-  /** The KEY secret (`sk-...`), never Cap's `ADMIN_KEY`. */
-  secretKey: string;
-  /** Cap's base URL as the API container reaches it. */
-  endpoint: string;
-}
 
 /**
- * Where Cap lives from the API's point of view.
- *
- * A compose service name by default (`http://cap:3000`), because the browser never calls
- * Cap directly - nginx proxies `/cap/` so the whole thing stays one origin and Cap needs
- * no CORS grant. Override it when Cap runs somewhere else.
- */
-const DEFAULT_ENDPOINT = "http://cap:3000";
-
-export function captchaConfig(): CaptchaConfig | null {
-  const siteKey = process.env.CAP_SITE_KEY?.trim();
-  const secretKey = process.env.CAP_SECRET_KEY?.trim();
-  if (!siteKey || !secretKey) return null;
-  const endpoint = (process.env.CAP_ENDPOINT?.trim() || DEFAULT_ENDPOINT).replace(/\/+$/, "");
-  return { siteKey, secretKey, endpoint };
-}
-
-export function captchaEnabled(): boolean {
-  return captchaConfig() !== null;
-}
-
-/**
- * Cap mounts siteverify at `/:siteKey/siteverify`, and the site key in the path must be
- * the one the token was minted for - it is also embedded as the token's first segment, so
- * a mismatch is answered 404 rather than verified against another key.
- */
-export function siteverifyUrl(config: CaptchaConfig): string {
-  return `${config.endpoint}/${config.siteKey}/siteverify`;
-}
-
-/**
- * What a siteverify response means.
+ * What one siteverify response means.
  *
  * Split out from the request so it can be tested without a server, and because the three
  * outcomes need different answers: `invalid` is the user's problem (solve it again),
- * `unavailable` is the instance's (Cap is down, and nothing the user does will help).
- *
- * Every 4xx is `invalid`. Cap answers 400 for a malformed token, 403 for an expired one
- * and 404 for one it has never seen (or has already spent) - from here they are one fact:
- * this token cannot be accepted. A 5xx, a timeout or an unparseable body is
- * `unavailable`: Cap did not say no, it failed to answer.
- *
- * A 200 WITHOUT `success: true` is also `unavailable`, and that is the deliberate part.
- * Cap has no such response - it answers 200 only to mean yes, and every refusal carries a
- * 4xx - so a 200 this client cannot read is not Cap refusing a token, it is something else
- * answering in Cap's place: a reverse proxy serving a page, a version that changed shape, a
- * truncated body. Treating that as `invalid` would tell the user to solve the widget again,
- * which is the one action guaranteed to keep failing, and it would hide an infrastructure
- * fault behind a message about their browser.
+ * `unavailable` is the instance's (the verifier is down, and nothing the user does will help).
  */
 export type CaptchaOutcome = "ok" | "invalid" | "unavailable";
 
+/**
+ * Cap's response.
+ *
+ * Every 4xx is `invalid`. Cap answers 400 for a malformed token, 403 for an expired one and
+ * 404 for one it has never seen (or has already spent) - from here they are one fact: this
+ * token cannot be accepted. A 5xx, a timeout or an unparseable body is `unavailable`: Cap did
+ * not say no, it failed to answer.
+ *
+ * A 200 WITHOUT `success: true` is also `unavailable`, and that is the deliberate part. Cap
+ * has no such response - it answers 200 only to mean yes, and every refusal carries a 4xx - so
+ * a 200 this client cannot read is not Cap refusing a token, it is something else answering in
+ * Cap's place: a reverse proxy serving a page, a version that changed shape, a truncated body.
+ * Treating that as `invalid` would tell the user to solve the widget again, which is the one
+ * action guaranteed to keep failing, and it would hide an infrastructure fault behind a
+ * message about their browser.
+ */
 export function interpretSiteverify(status: number, body: unknown): CaptchaOutcome {
   const success =
     typeof body === "object" && body !== null && (body as { success?: unknown }).success === true;
@@ -88,100 +47,107 @@ export function interpretSiteverify(status: number, body: unknown): CaptchaOutco
 }
 
 /**
- * The three ways a human check can fail, as the HTTP body every router answers with.
+ * Turnstile's response - the mirror image of Cap's, which is why it is a separate function
+ * rather than a flag.
  *
- * Lives here rather than in the login route because SSO needs the identical shape and the
- * identical wording. Two copies would drift, and a user who saw "Complete the human
- * verification check before signing in" on one button and something else on the other
- * would reasonably conclude the two buttons are gated differently.
- *
- * `captcha_required` and `captcha_failed` stay separate codes even though the client shows
- * one message for both: in a log, one is a client that never solved the widget and the
- * other is a token Cap refused.
+ * Turnstile answers **200 for everything**, including a bad token (`success: false` plus
+ * `error-codes`), so status tells us almost nothing: a non-200 means the request itself was
+ * wrong or Cloudflare is down, and both are `unavailable`. A 200 with `success: false` is
+ * normally `invalid`, except for the codes that describe our side of the exchange -
+ * `internal-error`, and a secret Cloudflare rejects - because "solve it again" is useless
+ * advice from a server holding a bad secret.
  */
-export type CaptchaRejectionCode = "captcha_required" | "captcha_failed" | "captcha_unavailable";
-
-export function captchaRejection(code: CaptchaRejectionCode) {
-  return {
-    success: false as const,
-    error: {
-      code: code.toUpperCase(),
-      message:
-        code === "captcha_unavailable"
-          ? "The human verification service is not responding. Try again in a moment."
-          : code === "captcha_required"
-            ? // Same words as the widget's own label ("Verify you are human"), because the
-              // client shows this string under that widget: a user reading both should see
-              // one name for one thing. The action is deliberately not named - this route
-              // answers both the password form and the SSO start, so any verb here would be
-              // wrong for one of them.
-              "Verify you are human, then try again."
-            : "That verification did not pass. Solve it again and retry.",
-    },
-  };
+export function interpretTurnstile(status: number, body: unknown): CaptchaOutcome {
+  if (status !== 200) return "unavailable";
+  if (typeof body !== "object" || body === null) return "unavailable";
+  const payload = body as { success?: unknown; "error-codes"?: unknown };
+  if (payload.success === true) return "ok";
+  const codes = Array.isArray(payload["error-codes"]) ? payload["error-codes"] : [];
+  const ours = ["internal-error", "invalid-input-secret", "missing-input-secret"];
+  if (codes.some((code) => ours.includes(String(code)))) return "unavailable";
+  // `invalid-input-response`, `timeout-or-duplicate`, and anything new: the token cannot be
+  // accepted, and a fresh one might be.
+  return "invalid";
 }
 
 /**
- * The gate itself, as one call, so every entry point that must be human-checked asks the
- * same question in the same order.
+ * The gate itself, as one call, so every entry point that must be human-checked asks the same
+ * question in the same order.
  *
  * Returns a result rather than throwing or answering, because the two callers answer
- * differently: the login route replies JSON, and `/oidc/start` on a GET has to redirect a
- * browser back to the form. A gate that decided the response shape would force one of them
- * to unwind it.
- *
- * A no-op when no captcha is configured, so an instance without one is unchanged.
+ * differently: the login route replies JSON, and `/oidc/start` has to redirect a browser back
+ * to the form. A gate that decided the response shape would force one of them to unwind it.
  */
 export type CaptchaGate =
   | { ok: true }
   | { ok: false; status: 400 | 503; body: ReturnType<typeof captchaRejection> };
 
+/** The gate for the configured mode. A no-op when nothing is configured. */
 export async function captchaGate(token: string | null | undefined): Promise<CaptchaGate> {
-  if (!captchaEnabled()) return { ok: true };
+  return humanCheckGate(humanCheckMode(), token);
+}
+
+/**
+ * The gate for one explicit mode, so a test does not have to move the settings snapshot.
+ * Passing the mode in also means `captchaGate` reads the setting once, not twice.
+ */
+export async function humanCheckGate(mode: HumanCheckMode, token: string | null | undefined): Promise<CaptchaGate> {
+  const { config } = resolveHumanCheck(mode);
+  if (!config) return { ok: true };
 
   const value = token?.trim() ?? "";
   if (!value) {
     return { ok: false, status: 400, body: captchaRejection("captcha_required") };
   }
 
-  const outcome = await verifyCaptcha(value);
+  const outcome = await verifyHumanCheck(config, value);
   if (outcome === "ok") return { ok: true };
-  // 400 for a token that cannot be accepted (solve again), 503 when Cap itself did not
-  // answer - retrying the same token is pointless, and the operator needs the difference
+  // 400 for a token that cannot be accepted (solve again), 503 when the verifier itself did
+  // not answer - retrying the same token is pointless, and the operator needs the difference
   // when reading logs.
   return outcome === "invalid"
     ? { ok: false, status: 400, body: captchaRejection("captcha_failed") }
     : { ok: false, status: 503, body: captchaRejection("captcha_unavailable") };
 }
 
-/**
- * Ask Cap whether a token is good, consuming it.
- *
- * A token is single-use by construction (`getdel` on Cap's side), so a caller must not
- * retry a request whose verification succeeded but whose login then failed - the retry
- * would be answered "Token not found". The client resets the widget after every attempt
- * for exactly that reason.
- *
- * A captcha that silently stops checking when its verifier is unreachable is not a gate,
- * so an unreachable Cap fails CLOSED. The cost is real and worth stating: while Cap is
- * down, nobody can sign in, including the operator who would fix it. Recovery does not
- * need this API - `docker compose restart cap`, or unset the two env vars and restart the
- * api, which turns the check off entirely.
- */
-export async function verifyCaptcha(token: string): Promise<CaptchaOutcome> {
-  const config = captchaConfig();
-  if (!config) return "ok";
+/** The request each provider expects: Cap reads JSON, Turnstile reads a form. */
+function verifyRequest(config: HumanCheckConfig, token: string): RequestInit {
+  if (config.provider === "turnstile") {
+    return {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({ secret: config.secretKey, response: token }),
+      signal: AbortSignal.timeout(10_000),
+    };
+  }
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ secret: config.secretKey, response: token }),
+    signal: AbortSignal.timeout(5_000),
+  };
+}
 
+/**
+ * Ask the verifier whether a token is good, consuming it.
+ *
+ * A token is single-use by construction (`getdel` on Cap's side, one redemption at Turnstile),
+ * so a caller must not retry a request whose verification succeeded but whose login then
+ * failed - the retry is answered "not valid" / "timeout-or-duplicate". The client resets the
+ * widget after every attempt for exactly that reason.
+ *
+ * A check that silently stops checking when its verifier is unreachable is not a gate, so an
+ * unreachable verifier fails CLOSED. The cost is real and worth stating: while the verifier is
+ * down nobody can sign in, including the operator who would fix it. Recovery needs no API -
+ * the verifier coming back, or the mode switched to Off in Settings, which turns the check off
+ * entirely.
+ */
+export async function verifyHumanCheck(config: HumanCheckConfig, token: string): Promise<CaptchaOutcome> {
   let response: Response;
   try {
-    response = await fetch(siteverifyUrl(config), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ secret: config.secretKey, response: token }),
-      signal: AbortSignal.timeout(5_000),
-    });
+    response = await fetch(config.verifyUrl, verifyRequest(config, token));
   } catch (err) {
-    logger.warn(`Cap siteverify request failed: ${(err as Error).message}`);
+    logger.warn(`${config.provider} siteverify request failed: ${(err as Error).message}`);
     return "unavailable";
   }
 
@@ -189,14 +155,17 @@ export async function verifyCaptcha(token: string): Promise<CaptchaOutcome> {
   try {
     body = await response.json();
   } catch {
-    // A non-JSON body is not a rejection, so `interpretSiteverify` reads it as a failure
-    // to answer rather than as a bad token.
+    // A non-JSON body is not a rejection, so the interpreters read it as a failure to answer
+    // rather than as a bad token.
     body = null;
   }
 
-  const outcome = interpretSiteverify(response.status, body);
+  const outcome =
+    config.provider === "turnstile"
+      ? interpretTurnstile(response.status, body)
+      : interpretSiteverify(response.status, body);
   if (outcome === "unavailable") {
-    logger.warn(`Cap siteverify answered ${response.status}; treating the check as unavailable.`);
+    logger.warn(`${config.provider} siteverify answered ${response.status}; treating the check as unavailable.`);
   }
   return outcome;
 }

@@ -38,74 +38,11 @@ import { prisma } from "./prisma.js";
 import { logger } from "@waypoint/utils";
 import { settingMs } from "./instance-settings.js";
 
-export interface OidcConfig {
-  issuer: string;
-  clientId: string;
-  clientSecret: string | null;
-  redirectUri: string;
-  scopes: string;
-  buttonLabel: string;
-  /** Claim carrying the user's groups/roles. */
-  roleClaim: string;
-  /** Claim value -> gateway role name. */
-  roleMap: Record<string, string>;
-  defaultRole: string;
-  autoCreate: boolean;
-  allowedDomains: string[];
-  allowedGroups: string[];
-}
+import { type OidcConfig, oidcConfig, redirectUriFor } from "./oidc-config.js";
 
-/** Read the configuration. Returns null when SSO is not configured at all. */
-export function oidcConfig(): OidcConfig | null {
-  const issuer = process.env.OIDC_ISSUER?.trim();
-  const clientId = process.env.OIDC_CLIENT_ID?.trim();
-  if (!issuer || !clientId) return null;
-
-  let roleMap: Record<string, string> = {};
-  const rawMap = process.env.OIDC_ROLE_MAP?.trim();
-  if (rawMap) {
-    try {
-      const parsed = JSON.parse(rawMap) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        roleMap = Object.fromEntries(
-          Object.entries(parsed as Record<string, unknown>)
-            .filter(([, v]) => typeof v === "string")
-            .map(([k, v]) => [k, String(v)]),
-        );
-      }
-    } catch {
-      // A malformed map is ignored with a warning rather than disabling SSO: the
-      // fallback role still works, and silently refusing every login would be worse.
-      logger.warn("OIDC_ROLE_MAP is not valid JSON; ignoring it and using the default role.");
-    }
-  }
-
-  const list = (value: string | undefined) =>
-    (value ?? "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-
-  return {
-    issuer: issuer.replace(/\/+$/, ""),
-    clientId,
-    clientSecret: process.env.OIDC_CLIENT_SECRET?.trim() || null,
-    redirectUri: process.env.OIDC_REDIRECT_URI?.trim() || "http://localhost:3000/api/auth/oidc/callback",
-    scopes: process.env.OIDC_SCOPES?.trim() || "openid email profile",
-    buttonLabel: process.env.OIDC_BUTTON_LABEL?.trim() || "Sign in with SSO",
-    roleClaim: process.env.OIDC_ROLE_CLAIM?.trim() || "groups",
-    roleMap,
-    defaultRole: process.env.OIDC_DEFAULT_ROLE?.trim() || "viewer",
-    autoCreate: (process.env.OIDC_AUTO_CREATE ?? "true").toLowerCase() !== "false",
-    allowedDomains: list(process.env.OIDC_ALLOWED_DOMAINS),
-    allowedGroups: list(process.env.OIDC_ALLOWED_GROUPS),
-  };
-}
-
-export function oidcEnabled(): boolean {
-  return oidcConfig() !== null;
-}
-
+/* Configuration lives in `oidc-config.ts` (see its header for why the callback URL is not
+ * a constant); re-exported so every existing importer keeps its single import site. */
+export { OIDC_CALLBACK_PATH, oidcConfig, oidcEnabled, redirectUriFor, type OidcConfig } from "./oidc-config.js";
 /* ─────────────────────── Discovery, cached ─────────────────────── */
 
 interface Metadata {
@@ -184,7 +121,7 @@ export interface StartedFlow {
  * matching row is refused rather than trusted - the state is the CSRF token, not a value
  * to be compared against the cookie the browser happens to hold.
  */
-export async function startOidcFlow(opts: { redirectTo?: string | null }): Promise<StartedFlow> {
+export async function startOidcFlow(opts: { redirectTo?: string | null; origin?: string | null }): Promise<StartedFlow> {
   const config = oidcConfig();
   if (!config) throw new Error("SSO is not configured.");
   const meta = await discover(config);
@@ -209,7 +146,7 @@ export async function startOidcFlow(opts: { redirectTo?: string | null }): Promi
   const params = new URLSearchParams({
     response_type: "code",
     client_id: config.clientId,
-    redirect_uri: config.redirectUri,
+    redirect_uri: redirectUriFor(config, opts.origin ?? null),
     scope: config.scopes,
     state,
     nonce,
@@ -241,7 +178,11 @@ export interface OidcIdentity {
  * (auto-creation, domain and group gates), because that is a policy question and this
  * function is about the protocol.
  */
-export async function completeOidcFlow(code: string, state: string): Promise<{ identity: OidcIdentity; redirectTo: string | null }> {
+export async function completeOidcFlow(
+  code: string,
+  state: string,
+  origin?: string | null,
+): Promise<{ identity: OidcIdentity; redirectTo: string | null }> {
   const config = oidcConfig();
   if (!config) throw new Error("SSO is not configured.");
 
@@ -259,7 +200,7 @@ export async function completeOidcFlow(code: string, state: string): Promise<{ i
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     code,
-    redirect_uri: config.redirectUri,
+    redirect_uri: redirectUriFor(config, origin ?? null),
     client_id: config.clientId,
     code_verifier: row.codeVerifier,
   });
