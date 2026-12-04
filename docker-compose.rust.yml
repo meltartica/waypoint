@@ -1,0 +1,105 @@
+# Overlay that runs the **Rust** gateway where `docker-compose.yml` runs the
+# TypeScript one. It changes nothing else: every service, network, volume and
+# environment variable is inherited from the base file, because Compose merges
+# this document onto it field by field rather than replacing services.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.rust.yml up -d
+#
+# Roll back with the base file alone; the TypeScript image is still on disk:
+#
+#   docker compose up -d --no-deps api oauth worker
+#
+# ## One image, three services, three roles
+#
+# `api`, `oauth` and `worker` all run the same binary and differ only in
+# `environment`. That is the whole point of the role split: the process that
+# answers HTTP, the process that owns the loopback callback and the process that
+# runs the timers share a codebase, a schema and a dependency graph, so shipping
+# them as three images would be three chances to drift.
+#
+# - `api`      `WAYPOINT_ROLE=api`     the HTTP gateway on 3001.
+# - `oauth`    `WAYPOINT_ROLE=api`     a second API replica that additionally
+#                                      answers the Codex callback on 1455, because
+#                                      `CODEX_OAUTH_PORT` is set. OpenAI registers
+#                                      exactly `http://localhost:1455/auth/callback`,
+#                                      so that port has to be reachable; the
+#                                      sign-in itself is a row (`codex_sign_ins`),
+#                                      so the replica holding the port is
+#                                      interchangeable with the one that answered
+#                                      `/oauth/codex/start-callback-server`.
+# - `worker`   `WAYPOINT_ROLE=worker`  no API, five loops, liveness on `WORKER_PORT`.
+#
+# ## What is deliberately NOT overridden
+#
+# `migrate` stays the TypeScript image running `prisma db push`, and it stays a
+# dependency of `api`. The schema is one artifact with one owner, and the Prisma
+# schema is it: the Rust queries were written against those 30 models. Two
+# migration systems racing over the same tables is how a column gets dropped by
+# the side that did not know about it.
+#
+# `command` on `worker` is cleared. The base file starts it with
+# `bun run apps/api/dist/worker.js`; the Rust binary takes nothing on the command
+# line, so an inherited argv would be a message to a program that does not read it.
+services:
+  api:
+    image: waypoint-api-rust:latest
+    build:
+      context: .
+      dockerfile: crates/Dockerfile
+    # NOTE: no bind mount for the registered `filesystem` MCP server. It points at
+    # `/app/packages`, which existed because the TypeScript image copied its source
+    # to `/app`; this image carries no source, so that server has nothing to serve
+    # until an operator either shares a host path with Docker or changes the
+    # argument to a path that exists in here. A mount of `./packages` was tried and
+    # Docker Desktop refused it (`the path "D:\...\packages" is not shared from the
+    # host`), which failed container creation outright — a broken `up` is worse
+    # than one server reporting what it lacks.
+    # The TypeScript health check runs `bun -e`, and there is no Bun in the Rust
+    # image. Same URL: `/healthz` is liveness only, so this poll never touches the
+    # database or writes a row.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3001/healthz"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  oauth:
+    image: waypoint-api-rust:latest
+    build:
+      context: .
+      dockerfile: crates/Dockerfile
+    environment:
+      # The Rust name for the loopback port. The base file's `CODEX_LOOPBACK_PORT`
+      # is inherited too and simply unread, which is cheaper than proving no other
+      # reader exists.
+      CODEX_OAUTH_PORT: "1455"
+    # `ports: 3001:3001` and `1455:1455` are inherited. 3001 is published so the
+    # host can reach the API without nginx; 1455 is published because the browser
+    # is on the host, not in this network.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3001/healthz"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    image: waypoint-api-rust:latest
+    build:
+      context: .
+      dockerfile: crates/Dockerfile
+    command: []
+    environment:
+      WAYPOINT_ROLE: worker
+      WORKER_PORT: "3003"
+    # A worker that has lost a loop still answers 200 on a plain liveness probe, so
+    # the Rust `/healthz` answers **503** when any loop's task has finished. The
+    # healthcheck is therefore a real assertion, not a socket check, and Docker
+    # restarts the container instead of leaving a half-dead scheduler running.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3003/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

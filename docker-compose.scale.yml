@@ -10,8 +10,8 @@
 # port list rather than appending to it, which a profile cannot express.
 #
 # What still works at N replicas, and by what mechanism:
-#   - All host traffic goes through nginx (web:3000), which resolves `api` through
-#     Docker's DNS on every request (apps/web/nginx.conf), so it spreads across
+#   - All host traffic goes through nginx (console:3000), which resolves `api` through
+#     Docker's DNS on every request (apps/web/nginx/proxies.conf), so it spreads across
 #     replicas instead of pinning the one it resolved at boot.
 #   - Each replica applies the schema at start (`prisma db push`). Concurrent
 #     pushes are safe here (idempotent DDL, same schema); set SKIP_DB_PUSH=1 on all

@@ -2271,3 +2271,645 @@ cubic-bezier(0.22,1,0.36,1)`, clearing the inline styles on `transitionend`.
 
 Measured across an opencode_zen -> Groq switch: 771 -> 540 -> 436 -> 385 over ~200ms, instead of
 771 -> 385 in one frame.
+
+## Round: selecting a chat leaves /chat/tasks and /chat/skills
+
+The conversation selection is a shared store that the CHAT page reads, but `/chat/tasks` and
+`/chat/skills` render their own pages: clicking a thread there changed the store and nothing
+else, so the row highlighted and the page stayed put - which reads as being stuck. `ChatSidebar`
+now navigates to `/chat` whenever a conversation is selected or "New chat" is pressed, so the
+store change and the page change happen together.
+
+Verified on the published bundle (5/5): from `/chat/tasks` a conversation click lands on `/chat`
+with the thread rendered (8 messages); from `/chat/skills`, New chat lands on `/chat` with the
+empty state.
+
+## Round: assistant settings are pages, listed like the console's sections
+
+**The dialog is gone.** Instructions, Memory, Quick answers and Knowledge were four tabs inside
+one modal; a modal is the wrong shell for surfaces you edit at length, so each tab is a route:
+`/chat/settings/instructions`, `/memory`, `/quick-answers`, `/knowledge` (`/chat/settings`
+redirects to instructions). The four panel components are unchanged - the same components the
+dialog rendered, exported and given a page each.
+
+**The chat sidebar lists them the console way**: `NavMain` with a group label ("Assistant") over
+icon-and-label rows, marking the current page from the pathname (`aria-current="page"`), exactly
+the component the console sidebar uses for its own sections.
+
+**Everything that opened the dialog now navigates**: the user menu's Settings goes to
+`/chat/settings/instructions`, and a document result in search goes to
+`/chat/settings/knowledge`.
+
+Verified on the published bundle (12/12): the sidebar shows the Assistant section with all four
+rows; each route renders its own heading and no dialog; the active row follows the route (Memory
+lit on `/chat/settings/memory`); the user-menu Settings lands on the instructions page.
+
+## Round: settings has its own sidebar, not a section of the chat one
+
+The four settings pages were rows inside the conversation column, which made it read as two
+sidebars stacked - the same complaint the console's Assistant group got. `/chat/settings/*` now
+renders `SettingsSidebar` instead of `ChatSidebar`: brand header, a labelled "Assistant" group of
+icon-and-label rows (`NavMain`, the console's own component), and "Back to chat" at the foot. The
+conversation list is nowhere on it, and the header page name is "Settings".
+
+Verified on the published bundle (8/8): the chat sidebar has no settings rows and keeps the
+conversation list; the settings sidebar lists all four pages under the Assistant label, has no
+conversation list, offers "Back to chat", names the page "Settings" in the header, and lights
+Memory on `/chat/settings/memory`.
+
+## Round: on a phone the settings pages carry their own navigation
+
+Settings has a column on a desktop and NONE on a phone: the layout renders `SettingsSidebar` only
+when `!isMobile`, and the header's sidebar trigger is hidden there too, because a sheet that only
+repeats four links costs a tap and covers the content it was opened to reach.
+
+The pages are subpages instead: a back-to-chat arrow, a "Settings" label, and the four sections
+as chips that scroll sideways when they do not fit, with the current one filled. The desktop page
+keeps just the heading (the sidebar is its navigation), so the two shells do not both draw a
+switcher.
+
+Verified on the published bundle (8/8): on a 390px phone there is no sidebar and no trigger, the
+back link and four chips are present, the Memory chip is filled on `/chat/settings/memory`, and
+the heading reads "Memory"; on a 1280px window the settings sidebar is present and no chips are
+drawn.
+
+## Round: the phone's settings back button lives in the header
+
+The in-page back row cost a line of vertical space on a screen that has little. On a phone's
+settings page the header's left control is now a back button (where the sidebar trigger would
+be - there is no sidebar to open), and the page starts directly with the section chips. The
+trigger is gone from that route entirely.
+
+Verified on the published bundle (5/5): the header carries a "Back to chat" button and no sidebar
+trigger; the page has no back link of its own; the four chips remain; the button lands on
+`/chat`.
+
+## Round: tool rows start collapsed, with display names
+
+Every tool row was `defaultOpen`, so a turn that called three tools pushed the answer down the
+page before you read it. They are collapsed now - the row still shows its state (spinner while
+running, green/red dot after) and opens on click.
+
+The title is a display name, not the wire id: `web_search` reads **Web Search**, `python` reads
+**Python**, and an MCP tool `mcp__github__create_issue` reads **Github · Create Issue** (server,
+then tool). Anything unrecognised is title-cased from its identifier rather than shown raw.
+
+Verified on the published bundle (3/3): a saved conversation renders four tool rows, the first is
+closed on load, and its title reads "Python".
+
+## Round: usage, the provider page, quota and health - all four read the same wire
+
+Three pages were blank or empty and one was quietly wrong, and every one of them was a shape
+mismatch rather than a missing feature. `/console/providers/groq` unmounted the React root with
+`n.map is not a function` because `GET /providers/:p/models` answered `{success, data:{data…}}`
+- `ok()` wraps its argument, and the handler had already wrapped it. The same double wrap made
+the model **sync** look silent, made a failing **test** read as a pass, and made the Codex dialog
+say "Connected. The account is ready." on the first poll, before any sign-in. `/console` was
+empty because `GET /tokens/analytics` hand-wrote `{range, since, models}` while the dashboard
+reads `totals`, `series`, `byModel` and `byUser`; `/quota` said "No account has a readable meter
+yet" over five accounts because it answered a bare array where the page reads
+`{accounts, usage, meteredProviders}`; `/health` blanked because `services.api` had no `history`.
+
+The analytics answer is now produced by `wp-admin`'s own domain model rather than by SQL written
+into the route, which also fixed a disclosure bug: the port answered **every user's** rows to any
+viewer, and now scopes totals, series, by-model and the request page to the caller, with
+`include=users` behind `usage.viewAll` (403 rather than a silently narrower answer, as the
+TypeScript does).
+
+Verified live (all measured through nginx on the running stack, admin JWT):
+
+- `POST /providers/groq/models/sync` -> 200 `{success:true, data:[7 ids], skippedModels:[4],
+  priceSnapshot:{syncedAt}, message:"Synced 7 models"}`; `GET /providers/groq/models` -> 200 with
+  `data` = 7 **ids** and `details` = 7 objects carrying `name`, `limit.context`, `pricing`.
+  The page prints "7 models available" and "GPT OSS 120B 131K ctx 66K out".
+- `GET /tokens/analytics?range=days` -> `totals:{cost, requests:10, tokens:225, cacheReadTokens,
+  cacheWriteTokens, cacheReadShare, unpriced}`, `series:[{bucket:"2026-11-05T00:00:00+00:00", …}]`;
+  `range=total` -> one point `{bucket:"Total"}` with `requests:1083`, `cost:2.2328`,
+  `cacheReadShare:0.4923`; `include=users` adds `byUser:[{id, user:"Win", email, lastUsed, …}]`.
+  The dashboard cards read Cost $0.0001 / Requests 10 / Tokens 225 and its three tables render
+  6 / 2 / 10 rows.
+- `GET /tokens/requests?range=days&page=1&pageSize=5` -> `{items:[5 of total 10], page, pageSize}`
+  with the camelCase item fields the table reads (`inputTokens`, `ttftMs`, `tokensPerSecond`,
+  `gatewayKeyPrefix`, `statusCode`).
+- `GET /quota` -> `{accounts:[5 cards, each with fetchedAt], usage:[13 provider rows seeded at
+  zero], meteredProviders:["github_copilot","codex","opencode_go"]}`; the page's usage table shows
+  1,154 requests / $2.23 / 35 unpriced across Anthropic..Xiaomi MiMo. "No account has a readable
+  meter" is now **correct**: two accounts 401 and three providers publish no meter.
+- `GET /health` -> both histories are 90 entries, oldest first, with `"unknown"` for days that
+  have no sample; the page reads 100.00% uptime and two "Operational" rows.
+- Whole site swept, not just the reported pages: 20 routes loaded in a same-origin iframe (every
+  console page, `/chat`, `/health`, `/login`, `/setup`), root non-empty on all 20, no `NaN`,
+  `undefined`, `Invalid Date` or `$NaN` in any rendered text; 43 page-read endpoints answer 200;
+  a scan for `body.data.data` over 68 captured responses finds none; and a real generation was
+  run through the gateway both buffered (`finish_reason:"stop"`, content `"pong"`, billed 78
+  prompt / 48 completion to `groq`) and streamed (40 SSE frames).
+
+`docs/rust-port-findings.md` gained **F12** for the envelope class, which is a different mistake
+from F11's wrong-field-inside-the-envelope: the fix is `respond::raw` (a flat answer, no wrapper)
+plus a test that the two shapes differ, and every route whose page reads `data.<field>` off its
+own POST now uses it.
+## Round: a write with no body is not a 415
+
+`useConversations.ts:137` creates a chat with `api.post("/conversations")` - no second
+argument, so axios sends no body and no `Content-Type` - and the Rust gateway answered
+`415 Unsupported Media Type`. The browser reported "Failed to load resource: the server
+responded with a status of 415" and a toast read "Answer not saved to history": the reply
+streamed fine and then could not be attached to a conversation that was never created.
+
+axum selects the `Json<T>` extractor by the `Content-Type` header, so all 44 dashboard write
+handlers refused a request that declares no media type, before any handler code ran - which is
+why none of them logged it. The TypeScript never had this shape of failure: every handler reads
+`c.req.json().catch(() => ({}))`, so an absent body is an empty object and the handler's own
+validation answers 400 naming the field.
+
+`middleware::json_body::fill_absent_json` is one layer in front of the router, not 44 extractor
+edits, for the same reason `auditMutations()` is one layer: register it once and a writer added
+later cannot be missing it. It acts only on a `POST`/`PUT`/`PATCH` with no `Content-Type`, no
+`Transfer-Encoding` and no `Content-Length` (or one that is exactly `0`), substitutes `{}` with
+matching headers, and never reads the body of any other request, so SSE and a 25MB upload are
+untouched.
+
+Verified live on the running stack (6 new tests, one of which is the counter-experiment: the same
+request without the layer is still 415):
+
+- `POST /conversations` with no body and no `Content-Type`, through nginx -> **201** with a real
+  conversation (`"title":"New chat"`); with a JSON body -> 201 and the title respected.
+- The real browser path, driven in the page: "New chat", then one message. The api log shows
+  `POST /conversations -> 201`, `POST /v1/chat/completions -> 200`,
+  `POST /conversations/{id}/messages -> 201`, and **zero 415s** in the whole window. The sidebar
+  shows the conversation with 2 messages.
+- `cargo test --workspace` 1,126 passed / 0 failed / 1 ignored; clippy clean;
+  `bun run check:crates` 524 files / 84,744 lines / 0 failures.
+
+`docs/rust-port-findings.md` gained **F13**: "a write with no body is not a 415". The lesson is
+about which failures a type system can see - `Json<Value>` is right for "a JSON object" and
+wrong for "the body a browser sends when it sends nothing", and the two differ by a header the
+client never sets.
+---
+
+## Round: MCP reachable, and the image runs a package runner - 2026-12-04
+
+Reported as two lines: `shadcn/ui: could not start bunx: No such file or directory (os error 2)`
+and `mcp not working now`. They turned out to be one product problem with two causes, plus a
+third that had been invisible since the port went in.
+
+**The public MCP endpoint was never mounted.** `POST /mcp/<slug>` answered **405** through nginx
+and direct to `:3001`. Nothing was missing from `crates/wp-features/src/mcp/endpoint.rs` - the
+whole contract was there with five tests: `Accept` checked before the slug (406), 200 JSON for a
+request, 202 with no body for a notification, 405 for `GET`, 404 for an unknown or disabled
+slug, 502 for an upstream failure. What was missing was four lines of mounting: `wp-api`
+registered only the dashboard's `/mcp`, `/mcp/check-all`, `/mcp/{id}` and `/mcp/{id}/probe`, so
+axum matched nothing and answered the status the spec reserves for `GET`. The mount is
+`routes/public/mcp_gateway.rs` plus one route in `routes/public/mod.rs`; the path parameter must
+be spelled `{id}` because the admin router already owns that segment, and the slug lookup is
+synchronous so the route table's decision does not depend on a database round trip.
+
+**The runtime could not spawn a package runner.** `mcp_servers.command` is `bunx` for both
+registrations, because the TypeScript image was Bun and supplied it for free. The
+`debian:bookworm-slim` runtime had no interpreter, so every `stdio` server died at probe time.
+`crates/Dockerfile` now copies the Node 22 runtime from `node:22-bookworm-slim` (not apt:
+bookworm ships Node 18 and `shadcn@latest` declares 20 or newer) and installs a two-line `bunx`
+shim in front of `npx`, so the stored command keeps meaning what the operator wrote.
+
+**`/app/packages` did not exist**, which is where the registered `filesystem` server points. A
+compose bind mount was tried first and Docker Desktop refused it outright (`the path ... is not
+shared from the host`), so the directory is copied into the image instead - the gateway never
+reads it.
+
+Verified live on the running stack, all three containers rebuilt and healthy:
+
+- `POST /mcp/shadcn-ui` `initialize` -> 200 with the registered server's own `serverInfo`
+  (`{"name":"shadcn","version":"1.0.0"}`); `tools/list` -> its seven tools.
+- a notification -> **202 with a zero-length body**; `GET` -> 405 with the no-stream message;
+  an unknown slug -> 404 naming it.
+- `tools/call list_directory /app/packages` on `filesystem` -> `[DIR] adapters, types, utils`.
+- Both probes: `shadcn/ui ok=True tools=7`, `Filesystem ok=True tools=14`. The api log for the
+  window read `200 x3, 202 x1, 404 x1, 405 x1` - the six probes and nothing else.
+- `cargo test --workspace` 1,130 passed / 0 failed / 1 ignored; clippy clean;
+  `bun run check:crates` 526 files / 84,964 lines / 0 failures.
+
+`docs/rust-port-findings.md` gained **F14** (a contract with five tests and no route - the second
+instance of the class that also hid the agent tool loop) and **D12** (Node in the Rust image, and
+why a `bunx` shim beats a data migration). `docs/rust-deploy.md` gained "The image is not
+Node-free, on purpose" and a section on verifying the public endpoint, which no browser will
+ever exercise.
+**Follow-up in the same round: a stdio spawn that skipped the handshake and closed stdin.** The
+public endpoint answered `POST /mcp/shadcn-ui tools/call` with `502 MCP server "shadcn/ui" exited
+(code 0)` while `tools/list` on the same server worked. Two defects in the spawner, both invisible
+to the fake-spawner tests: `stdin` was shut the instant the line was written (so a server that
+answers after its own registry fetch read the EOF first and exited 0 with no reply), and the caller's
+message was the only line the server ever saw - no `initialize`, which the spec makes the first
+message of a session. `SpawnRequest` gained `handshake`; the spawner writes the handshake then the
+message, holds stdin open, reads stdout until the requested `id` arrives, and only then kills. A
+notification gets 250ms of grace instead of a full ceiling of silence.
+
+Verified live: `initialize` 200 with the server's own `serverInfo`, `tools/list` 7 tools,
+notification 202 with a zero-length body, `GET` 405, unknown slug 404, `tools/call
+list_directory /app/packages` -> `[DIR] adapters, types, utils`, `tools/call
+search_items_in_registries` -> **33 items from @shadcn**, and the model-driven path answers
+"Total count: 33. First item: button." `cargo test --workspace` 1,131 passed / 0 failed / 1 ignored;
+clippy clean; `bun run check:crates` 527 files / 85,125 lines / 0 failures. Splitting
+`mcp/stdio.rs` into `stdio/mod.rs` + `stdio/tests.rs` and extracting `await_answer` out of
+`TokioSpawner::run` were both forced by the gates, not chosen.
+**Round: every provider with a models.dev entry takes its list from there.** `opencode_zen` and
+`opencode_go` declare `DiscoveryKind::Custom` with `models_url: None`, so the sync answered
+`NO_CATALOGUE` and told the operator to type model ids by hand - a dead end presented as
+documentation. `crates/wp-api/src/routes/admin/providers/ask.rs` now falls back to
+`wp_admin::pricing::catalogue_ids` for exactly that error, keyed by the same billing id the price
+snapshot already uses, and says so in the envelope (`source: "models.dev"`) instead of reporting a
+sync that reads as if the provider had answered. **Only `NO_CATALOGUE` falls back** - a refused
+credential stays a 502, because answering a third-party list after a refused credential turns a
+broken account into a green sync, and the Test button deliberately never uses the fallback for the
+same reason. This removes a dead end rather than adding a second source of truth: `filter_sync_models`
+keeps only ids the price snapshot can name, and that snapshot *is* the models.dev payload, so an id
+models.dev does not list could never have survived a sync anyway.
+
+Verified on the running stack: `POST /providers/opencode_go/models/sync` -> `Synced 47 models from
+models.dev` (`source: "models.dev"`, `fetched: 47`, `skippedModels: []`), `opencode_zen` 20 -> 146,
+`/api/models` 93 -> **230 rows**, and the provider page reads "47 models available" with names and
+context windows. `deepseek_web` keeps `NO_CATALOGUE` because it has no models.dev entry either, and
+its message now names both absences instead of one. `cargo test --workspace` 1,135 passed / 0 failed /
+1 ignored; clippy clean; `bun run check:crates` 529 files / 85,358 lines / 0 failures.
+
+Also in this round: the last standing console 404. `apps/web/index.html` asked for `/vite.svg` while
+`apps/web/public` does not exist, so every page load logged a 404 that had nothing to do with the app.
+It is now an inline data-URI icon (no new file, no new request); the `web` image was rebuilt and the
+Models page loads with **zero** failing resources.
+## Round: a phone screenshot, six fixes, one of them a real bug
+
+Verified on the running stack (api on `waypoint-api-rust:latest`, web rebuilt, all four containers healthy).
+
+**KaTeX.** `[ \frac{d}{dx}(6x^6)=36x^5 ]` rendered as literal text because nothing in the pipeline knew LaTeX. Added `remark-math` + `rehype-katex` + the stylesheet, plus `apps/web/src/lib/math.ts` rewriting `\[ ... \]` and `\( ... \)` into dollars (markdown eats the backslash; fenced code is left alone so a LaTeX sample still reads as source). Live: one `.katex` node, one `.katex-display`, `annotation` = the original expression, and the display box scrolls instead of widening the transcript.
+
+**Thinking levels.** Seven options ("none" through "max") in a single flex row left `max` outside the drawer on a phone with no way to scroll to it. The row is now a grid of at most four columns. Live with codex GPT-5.6 Luna: 7 tabs, 2 rows, every tab inside the viewport.
+
+**Range tabs.** The control is the shadcn `ToggleGroup` (`variant="outline"`, `spacing={0}`, single-select), the same construction `chat-search.tsx` uses for its scope filters, not a hand-rolled tab row. Four segments measure 213px; the page-title row already holds the menu button, the title and the bell, so the group portals into the header from `sm` up and sits above the first section below it. Both copies drive the same state.
+
+**Notifications moved to the server.** `notifications` table (Prisma model + `crates/wp-db/src/models/notification.rs`), four routes in `crates/wp-api/src/routes/admin/notifications.rs`: list with `unread`, record (folds an identical message inside 3s by incrementing `count`, keeps the newest 100), mark-all-read, clear. Every statement binds `user_id` from the token, so a device signs in and sees the same bell. The client no longer keeps a local list: `notify.ts` posts and invalidates the query, and drops the old `waypoint-notifications` key once on load so a stale browser copy cannot be mistaken for the source of truth.
+- **A signed-out toast writes nothing.** `pushNotification` returns before the request when there is no access token, so the failed-login case that used to land in the bell no longer does. Verified: an isolated browser context with no session produced zero `/notifications` requests and zero 401s on that path.
+- Live: record 201, repeat 201 `{folded:true}` same id `count:2`, unknown level stored as `info`, missing message 400, read `{marked:4}`, clear `{deleted:4}`, list `{items:[],unread:0}`. A real toast in the browser ("Routing settings saved") turned the bell into `Notifications, 1 unread`, the panel showed the sentence with "just now", and opening it cleared the badge.
+
+**Copy pass.** 26 sentences that explained the product to its own operator cut to one line each, including the four routing strategy descriptions (which ran to four lines and are now "Spread requests across capable accounts in turn, ignoring priority." and three peers).
+
+Gates: `cargo test --workspace` 1,145 passed, clippy clean with `-D warnings`, `bun run check:crates` 532 files / 85,768 lines / 0 failures, `tsc --noEmit` clean, `bun run test` 188 pass, `check:budget` 0 fail.
+
+## Round: two documents, three shadcn primitives, and a health page that knows the difference
+
+**Code blocks.** The chat transcript rendered tool payloads and fenced markdown in a hand-rolled `pre`,
+so nothing highlighted, nothing copied, and a long JSON result was an unscrollable wall. The shadcn
+`code-block` primitive is installed (`apps/web/src/components/ui/code-block.tsx`) and wired to
+`lib/highlighter.tsx`: shiki core with `createJavaScriptRegexEngine` (the WASM engine adds ~1MB to
+the bundle for grammar matching a regex engine already does) and one dynamic import per language
+(bash, css, diff, html, javascript, json, jsx, markdown, python, sql, tsx, typescript, yaml), so the
+first paint of the console still ships no grammars. `components/markdown.tsx` renders every fenced
+block through it (language label, copy button), and `pages/QuickChat.tsx` uses it for both halves of a
+tool call: the arguments as a wrapped `font-sans` block, the result under a `Result` title with a copy
+button.
+
+**Empty.** `ui/empty.tsx` is now the only empty state in the app: 20 call sites, including the ones
+inside a sidebar surface, which is where a page-shaped `div` used to look wrong. The bell panel
+(`notification-center.tsx`), the assistant settings drawer (`EmptySurface` over memories, skills and
+quick answers), the shared `data-table`, the recent-requests table, the routing card, the prompt-cache
+card, the aliases section, the tenants card, the token chart, and the Audit, Account, MCP,
+ProviderDetail, Personalization, GatewayKey, Quota, Skills, Tasks, Users and Webhooks pages. It is
+`flex-1` so it fills a bounded pane instead of floating in the middle of one.
+
+**Range tabs.** The dashboard's usage range was a `ToggleGroup`, which can be cleared by clicking the
+active segment. That is a state the analytics endpoint has no answer for (the old component carried a
+guard against it). It is now `Tabs` from `@base-ui/react/tabs` via `ui/tabs.tsx`: a controlled
+`TabsList` with no `TabsContent`, because the page owns the range and all three consumers (stat strip,
+chart, usage tables) read it from there. Four mutually exclusive windows over one dataset are exactly
+what a tab strip means, and reselecting the active tab is a no-op by construction. The same primitive
+backs Settings, GatewayKeys, Personalization and the assistant settings panel.
+
+**Compare is gone.** `apps/web/src/pages/Compare.tsx` deleted, its route and its app-sidebar entry
+removed. The two doc comments that still described it (the pagination note in `data-table.tsx` and the
+container-query note in `section.tsx`) were rewritten, because a comment that names a page nobody can
+open reads as documentation and is not.
+
+**Chat and console are two documents.** `index.html` loads `src/console.tsx` -> `console-app.tsx`; the
+new `chat.html` loads `src/chat.tsx` -> `chat-app.tsx`; `boot.tsx` holds what both entries share
+(providers, `PersistGate`). This is a build input, not a route: `vite.config.ts` lists both documents
+in `rollupOptions.input`, or the build emits one entry and both pages download the same code. nginx
+serves `chat.html` from `location = /chat` and `location /chat/`; the Vite dev server rewrites `/chat`
+to `/chat.html`, because the SPA fallback answers `index.html`, boots the console bundle, and hands a
+path it does not serve to its catch-all - one redirect into an endless reload. `page-documents.test.ts`
+fails the suite if either document starts loading the other's bundle, if a vite input or an nginx block
+disappears, or if the two shells start importing each other's pages.
+
+**Health reports Console and Chat.** `/health` answered `api` and `database`, so a broken dashboard
+document was invisible while the gateway was fine. It now answers four services, each with its own
+90-day history: `console` and `chat` are probed over HTTP against `WEB_ORIGIN` and matched on their
+`<title>` marker, because nginx answers a missing `chat.html` with `index.html` and a page that renders
+the wrong bundle is indistinguishable from a healthy one by status code. An unanswered probe is
+`unknown`, never `down`: an unset `WEB_ORIGIN` says nothing about the page. The page probes ride the
+existing 5-minute sample, so a page check costs one request per interval rather than one per page load,
+and between samples the stored status is replayed. `is_healthy()` still means api + database only; a
+broken dashboard is not a gateway outage. Both implementations moved: `apps/api/src/routes/health.ts`
+(extracted from `index.ts`, 537 -> 381 lines) and the Rust port (`wiring/page_probe.rs`,
+`wiring/health_history.rs` with two new columns, `routes/health.rs` with a pure `services()` so the
+shape is testable without a database, `startup/config.rs` gained `web_origin`).
+
+The Prisma schema and `crates/wp-db/migrations/0001_init.sql` both gained `console_status` and
+`chat_status`. The live database could not take `prisma db push` (the schema engine exits `EPERM`), so
+the two columns were added to the running `health_checks` table by hand (34,015 rows, both
+`text NOT NULL DEFAULT 'unknown'`); the column default is what backfills the history that predates
+them.
+
+**The probe origin is port 80, not 3000.** `WEB_ORIGIN` defaulted to `http://web:3000` and both
+services recorded `unknown` for every sample: `3000` is the host-side publication (`"3000:80"`),
+while nginx listens on `80` inside the network, so the connection was refused and `probePage()`
+correctly reported that it could not answer. Verified by running the same fetch from inside the api
+container (`ECONNREFUSED`, 0-5ms) and then against `web:80` (`200`, marker matched, 8ms). The default
+is now `http://web:80` in `apps/api/src/routes/health.ts`, `docker-compose.yml` and the Rust port's
+`wiring/page_probe::DEFAULT_ORIGIN`, with the reason written down at each site. Live check after the
+rebuild: `/api/health` reports `api ok`, `database ok`, `console ok`, `chat ok` at 14:45:46Z.
+
+Gates: `cargo test --workspace` 1,159 passed / 0 failed / 1 ignored, clippy clean with `-D warnings`,
+`bun run check:crates` 536 files / 86,135 lines / 0 failures, `bun run check:budget` 160 files / 35
+allowlisted / 0 fail / 21 warn, `tsc --noEmit` clean in all six workspaces, `bun run test` 193 pass /
+0 fail / 18 files.
+
+The images were **not** rebuilt in this round (Docker was unreachable from the session that made these
+edits), so nothing here is visible yet: `docker compose up -d --build web api` is the step that makes
+it real.
+
+## Round: console and chat are two containers, not two documents in one
+
+The earlier split gave each shell its own document and its own bundle, but both were served by one
+nginx process, so a chat change meant restarting the container that also serves the login form and
+every `/api` call. They are now **two containers from one image**, differing only in `command`:
+
+| Service | Config | Publishes | Serves |
+|---|---|---|---|
+| `web` | `nginx/console.conf` | `3000:80` | `index.html`, every proxy, `/chat` forwarded to `web-chat` |
+| `web-chat` | `nginx/chat.conf` | `expose: 80` only | `chat.html` for every path |
+
+**One image, because the output is one build.** The dist is identical, so the hashed `/assets` names
+are the same and either container can serve them; `image: waypoint-web` on both services means
+compose builds once and "which chat build is running" has exactly one answer. nginx chooses a config
+with `-c`, which takes a whole **main** config, so `apps/web/nginx/` now holds two main configs plus
+the parts they share: `common.conf` (http-level: mime, sendfile, gzip, `resolver 127.0.0.11`),
+`api.conf` (every proxied surface, included by `console.conf` only), `console.conf`, `chat.conf`.
+
+**The console is the only origin.** It keeps `/api`, `/v1`, `/v1beta`, `/mcp` and `/cap` and forwards
+`/chat` and `/chat/*` to `$chat_upstream = http://web-chat:80` **with the URI unchanged**, so
+`chat.conf` needs no knowledge of the prefix: its root location is
+`try_files $uri $uri/ /chat.html`. `chat.conf` carries **no `proxy_pass` at all** - a browser session
+is one origin, so a second proxy path would be an unexercised route with its own timeouts and its own
+502 whenever only one container was up, and publishing its port would invite loading the chat
+document from an origin whose `/api` does not exist (a 404 per request instead of an error).
+
+**The Dockerfile now fails the build on a broken config** (`nginx -t` on both, in the runner stage)
+and deletes `conf.d/default.conf`, so a container started without a command override fails to start
+instead of answering 200 with a blank page.
+
+Verified on the rebuilt stack:
+
+- Both containers up: `waypoint-web-1` (healthy, `0.0.0.0:3000->80`) and `waypoint-web-chat-1`
+  (healthy, `80/tcp`), the second created by the same `docker compose up -d --build web web-chat`.
+- `GET /` -> `<title>Waypoint</title>` and `<script src="/assets/index-Bh6UDFGz.js">`;
+  `GET /chat` -> 200 `<title>Waypoint Chat</title>`; `GET /chat/abc123` -> the same document.
+- **The isolation is real, not just two processes**: `docker compose stop web-chat` left `/` at **200**
+  and turned `/chat` into **504** (the edge could resolve no upstream); `start web-chat` brought
+  `/chat` back to 200.
+- Both `nginx -t` runs inside the image succeed for `console.conf` and `chat.conf`, and
+  `/etc/nginx/conf.d/` is empty in both containers, so nothing falls back to the default config.
+- `/api/health` reports `api ok`, `database ok`, `console ok`, `chat ok` - the probe still goes
+  through the edge (`http://web:80`), so it measures the path a browser takes, now across two
+  containers.
+
+`apps/web/tests/page-documents.test.ts` was rewritten for the new contract (7 tests): the two
+documents still load only their own entry, the vite inputs still both exist, the console container
+sets `$chat_upstream` and forwards both `/chat` shapes, the chat container falls back to
+`chat.html` and contains **no** `proxy_pass`, and the Dockerfile validates both configs and still
+defaults a bare `docker run` to the console.
+
+
+One measurement note from that check: the sample is throttled to 5 minutes and a sample that lands inside
+the deliberate stop records `chat: unknown` (the page then reads "Chat 0.00% / Unknown" until the next
+tick). That is the probe telling the truth about a window in which /chat really was down, not a bug -
+the row at 15:27:16 is unknown, the row at 15:32:22 is ok, and the page returned to four
+"Operational / 100.00%" rows without a restart.
+
+## Round: a deleted page that kept coming back was a cached document, not a stale build - 2026-12-04
+
+Report: the Compare page had already been removed from source, and it still appeared every time the
+owner navigated from chat back to console.
+
+**The build was never the problem.** `apps/web/src/pages/Compare.tsx` is deleted, `console-app.tsx`
+declares no `console/compare` route, `app-sidebar.tsx` carries no such entry, and the image built at
+15:26Z (23:26 local) contains exactly one console entry chunk (`assets/index-Bh6UDFGz.js`) whose only
+"Compare" strings are `localeCompare`, a UI-kit `onAfterCompare`, and the roadmap blurb in
+`QuickChat.COMING_SOON`. Grepping the **served** bundle is the cheap proof; rebuilding again was never
+going to change it.
+
+**The cache was.** Hashed bundles were served `expires 1y` + `Cache-Control: public, immutable`, and
+the documents carried **no `Cache-Control` at all** (only `Last-Modified`). A document with a
+`Last-Modified` and no explicit freshness is cached **heuristically** (10% of its age), so the
+previous `index.html` was re-served, and because it imports the previous hashed bundle, which is
+`immutable` in the same cache, the deleted page ran perfectly. Navigating chat to console is a **full
+document load** (two containers, two documents), which is exactly when the stale document came back.
+
+Fixed in `apps/web/nginx/console.conf` (`location /`), `apps/web/nginx/chat.conf` (`location /`) and
+`apps/web/nginx/api.conf` (`location = /mcp`, which answers the same console document): the document
+is `add_header Cache-Control "no-store" always`; the hashed assets stay `public, max-age=31536000,
+immutable`.
+
+Verified on the rebuilt stack (`docker compose up -d --build web web-chat`; both containers healthy,
+both `nginx -t` runs green inside the image):
+
+- `GET /console`, `/console/providers`, `/`, `/health` and `/mcp` -> `Cache-Control: no-store`, all
+  naming `assets/index-CIVGEh1i.js`; `GET /chat` and `/chat/abc` -> `no-store`, naming
+  `assets/chat-BqFOE4pO.js`.
+- `GET /assets/index-CIVGEh1i.js` -> `public, max-age=31536000, immutable`.
+- A fresh console load in the attached browser boots `index-CIVGEh1i.js` with no compare route and no
+  console errors; `/chat` boots the chat document with none either.
+- `apps/web/tests/page-documents.test.ts` gained a test (8 total): both documents are `no-store`, the
+  assets stay immutable, and the `/mcp` exact-match block carries the header too.
+
+One-time cost for whoever already had the page open: the previously cached document has to be dropped
+once with a hard reload, because `no-store` cannot retroactively un-cache a response the browser
+already holds.
+
+
+
+## Round: human check is three options, and the containers are named after their shells - 2026-12-05
+
+Two requests, one round.
+
+**Human check: off, Cap (local or remote), or Turnstile.** It used to be Cap only, enabled whenever
+both of `CAP_SITE_KEY` / `CAP_SECRET_KEY` was set. Now `auth.humanCheck` is a `choice` instance
+setting with four values and the login form renders whichever one is selected:
+
+- `off`
+- `cap-local`: the `cap` + `cap-redis` services in this compose file
+- `cap-remote`: another Cap instance, `CAP_REMOTE_URL` plus the same key pair
+- `turnstile`: Cloudflare, `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`
+
+The first-boot default follows the keys that are set (Cap keys with `CAP_REMOTE_URL` -> `cap-remote`,
+Cap keys alone -> `cap-local`, Turnstile keys alone -> `turnstile`, nothing -> `off`). A stored row
+wins over that default, which is the point of moving it into the registry: the mode is a decision the
+operator can change from the dashboard instead of a deploy.
+
+Verified live on the rebuilt stack:
+
+- `GET /api/auth/captcha` -> `{"enabled":true,"provider":"cap","siteKey":"22ef54e637",
+  "apiEndpoint":"/cap/22ef54e637/","assetsBase":"/cap/assets/","scriptUrl":null,
+  "misconfigured":false}` with the `.env` keys that existed before this round, i.e. the same
+  behaviour for an existing deployment and no migration step.
+- The built console bundle (`assets/index-Dyugm0fL.js`) carries `challenges.cloudflare.com/turnstile`,
+  `render=explicit`, `cap-widget`, `assetsBase` and the "switched on but not configured" copy, so
+  both providers ship in one bundle and the mode is data, not a build variant.
+- `GET /api/settings/instance` without a token is 401, so the new registry row did not make the route
+  reachable.
+- `/cap/assets/cap_wasm_bg.wasm` still 200 through the proxy, which is what `cap-local` needs.
+
+Design notes worth keeping:
+
+- **Turnstile tokens are single use**, so `apps/web/src/components/turnstile.tsx` renders explicitly
+  (`api.js?render=explicit`), keeps the widget id, and calls `reset()` after every submit. The
+  script's DOM scan would have mounted nothing, because the widget is created by React after load.
+- **Verification fails closed** the way Cap already did: `challenges.cloudflare.com/turnstile/v0/siteverify`
+  with form-encoded `secret` + `response`, 10s, and anything other than a JSON `success: true` becomes
+  503 `CAPTCHA_UNAVAILABLE`. Cloudflare's `internal-error` / `invalid-input-secret` /
+  `missing-input-secret` are instance faults and map to `unavailable`, not `failed`, or a broken
+  secret reads as every user failing a captcha.
+- **A mode with no keys is a no-op, not a locked door.** `misconfigured` is the only signal, and the
+  login form names it ("Human check is switched on but not configured") instead of silently asking for
+  nothing. The setting is a choice rather than a free string for the same reason `duration` bounds
+  reject: a typo has to be a validation error, not a quietly disabled control.
+- `auth.humanCheck` is a `choice` in `services/setting-values.ts` and its options live in
+  `services/human-check-config.ts`, so the API and the dashboard select are generated from one list.
+  `apps/web/src/pages/Settings.tsx` renders `Select` for a `choice` and `Input` for everything else.
+
+**Containers renamed to match the shells.** `web` / `web-chat` were really `console` / `chat` (two
+documents, two containers, AGENTS.md section 10), so the services are now named that: containers
+`waypoint-console-1` and `waypoint-chat-1`, `console.depends_on.chat`, `WEB_ORIGIN=http://console:80`,
+`set $chat_upstream http://chat:80`. `docker compose up -d --build --remove-orphans` recreated the
+stack and `docker compose ps` shows the new names, with all twelve services healthy and `/api/health`
+reporting `console: ok` and `chat: ok` (both probes were `unknown` before this round).
+
+## Round: the two shells are two origins, because one origin is one session - 2026-12-05
+
+The ask (YG): "console and chat should be separated literally separate to prevent unauthorized users
+to access console through javascript and so on". They were not. Both containers shipped the same
+image on the same origin `localhost:3000`: `console.conf` forwarded `/chat` to `web-chat`, and both
+documents therefore shared `localStorage`, so the chat bundle could read the dashboard token of
+whatever session was signed in on the console, and `/console` was reachable from the chat page by a
+plain URL.
+
+Separated by origin, not by route. `chat` now publishes `3100` and answers `chat.html` for everything
+under `/chat`; `console` keeps `3000` and no longer knows `/chat` exists. `nginx/api.conf` became
+`nginx/proxies.conf` and is included by **both** origins, because chat needs `/api`, `/v1`, `/v1beta`
+and `/cap` as much as console does - the login page is shared, and QuickChat calls `/v1` directly.
+`chat.conf` answers `location = /` with a 301 to `/chat` (without it the root lands in the fallback
+and bounces through `CrossDocument` forever) and **never** serves `index.html`.
+
+Where the other shell lives cannot be a build-time constant, because the same image runs on both
+origins and an operator may put them behind different hostnames. So `docker-entrypoint.d/40-document-origins.sh`
+writes `origins.js` from `CONSOLE_ORIGIN` / `CHAT_ORIGIN` at container start, and
+`apps/web/src/lib/origins.ts` reads it synchronously before the bundle runs. `documentUrl()` hands back
+an absolute URL cross-origin and a path otherwise; `homePath()` is the landing route of the shell that
+is running (a chat login used to navigate to `/`, i.e. into nothing); `CrossDocument` does the
+`location.replace`, because a router push cannot leave an origin. Every cross-shell link is an
+absolute URL through `documentUrl` (`app-sidebar` Chat, `chat-sidebar` back-to-console and the brand),
+and `nav-secondary` renders a plain `<a href>` for those instead of a router `Link`.
+
+SSO needed the same treatment in the API: one `OIDC_REDIRECT_URI` meant a chat login was completed
+back on the console origin, so an SSO-only account (no password) could never sign in to chat at all.
+`OIDC_REDIRECT_URI` is now a comma-separated list and `redirectUriFor(config, origin)` picks the entry
+for the origin the flow started on, with the first entry as the fallback; `startOidcFlow` and
+`completeOidcFlow` both resolve it from the request's `Origin` header (or `X-Forwarded-Host`/`Host`),
+so start and callback cannot disagree. That put `oidc.ts` over its 300-line budget, so the config half
+moved to `services/oidc-config.ts` (423 lines down from 557) rather than the allowlisted entry growing.
+
+Verified against the running stack (`docker compose up -d --build console chat api`, twelve services
+healthy):
+
+- `waypoint-chat-1` publishes `0.0.0.0:3100->80/tcp`, `waypoint-console-1` `0.0.0.0:3000->80/tcp`.
+- `:3000/console` answers `200` with `<title>Waypoint</title>` and `assets/index-BtdG8-RZ.js`;
+  `:3000/chat` answers the **console** document too - `chat.html` is not served from `:3000` at all.
+- `:3100/chat` answers `200` with `<title>Waypoint Chat</title>` and `assets/chat-BdYSqzPS.js`;
+  `:3100/console` answers the **chat** document, never `index.html`.
+- `:3100/` answers `301`.
+- Both origins answer `Cache-Control: no-store` on the document (`location /` in both confs).
+- `/origins.js` is generated per container with `console: "http://localhost:3000"`,
+  `chat: "http://localhost:3100"`, and **no built bundle contains either literal** (grep over
+  `assets/*.js` returned 0 for both), so the image stays origin-agnostic.
+- `:3100/api/auth/captcha` returns the same Cap config as `:3000`, and `:3100/api/health` answers:
+  both origins carry the proxy surface.
+- `/api/health` reports `api: ok`, `database: ok`, `console: ok`, `chat: ok`, each on its own origin
+  (`WEB_ORIGIN=http://console:80`, `CHAT_WEB_ORIGIN=http://chat:80/chat`); console and chat history
+  both end in `ok`.
+
+The cost is deliberate and stated in AGENTS.md: **one sign-in per shell for the same account**, and a
+registered SSO callback URL per origin. What this is not: server-side authorisation. Origin separation
+removes the token from the other shell's reach and makes `/console` unreachable from `:3100`; the
+permission check on every API route is still what stops a viewer from editing an account, and the
+hashed assets stay shared between the two origins because they are just files.
+
+**And the hostnames have to agree, or the split signs people out.** `localhost` and `127.0.0.1` are
+two origins to a browser, just like two ports. A deployment that configures
+`CONSOLE_ORIGIN=http://localhost:3000` while the operator browses `127.0.0.1:3000` would cross into a
+shell with a different `localStorage` and appear logged out - on the one machine this gets developed
+on. `alignHost()` in `apps/web/src/lib/origins.ts` therefore keeps the configured port and scheme but
+follows the viewer between the loopback spellings, and leaves every other hostname exactly as
+configured (two real domains are the operator's decision). Verified in the built image: the loopback
+list ships in the shared `Login-*.js` chunk, and `apps/web/tests/document-origins.test.ts` pins the
+four cases. Live: `http://127.0.0.1:3100/chat` answers its own login page with
+`document.documentElement.dataset.document === "chat"` and an `origins.js` naming both origins.
+
+## Round: three containers for two key spaces, so Cap moved into db 1 - 2026-12-05
+
+The stack ran `postgres`, `redis` and a second Redis container called `cap-redis`, which reads like
+three databases of the same kind. It is not: `postgres` is the only store, the gateway's `redis` held
+**0 keys** (`dbsize` on a running stack) because it is a lease lock and a pub/sub bus, and
+`cap-redis` held Cap's own 16 keys. Two Redis instances for two key spaces was the cost being paid,
+not two databases.
+
+**The reduction is `cap-redis` → `redis` db 1, never `postgres` → `redis`.** The gateway's Redis is
+deliberately non-durable (`services/redis.ts`: "used for exactly ONE thing here"), and the gateway
+itself runs with `REDIS_URL` unset, so it cannot hold `users`/`gateway_keys`/`requests`/32 models.
+
+What changed:
+
+- `redis` now runs `redis-server --appendonly yes --appendfsync everysec` on a new `redis_data`
+  volume. The persistence trade is paid for Cap's site keys; the only gateway-side key that survives
+  a restart is a lease, and every lease is `PX`-bounded (`services/lease.ts`), so it expires.
+- `cap` takes `REDIS_URL: redis://redis:6379/1`; `depends_on` moved from `cap-redis` to `redis`
+  (`service_healthy`).
+- `cap-redis` and `cap_redis_data` are deleted. 10 containers, down from 11.
+- A db index is **not** a security boundary, and the compose comment says so: a `FLUSHALL` by either
+  process takes the other down. What it does buy is two namespaces that never appear in each other's
+  `SCAN`/`DBSIZE`, which is what keeps `asset:*` and `lease:*` from being confused for one another.
+
+Migration, in the order that does not lose the site key (a full `redis` recreate destroys anything
+migrated before it, because there was no AOF yet):
+
+```
+docker compose up -d redis                        # new instance, empty, AOF on
+docker exec waypoint-cap-redis-1 redis-cli --scan | \
+  while IFS= read -r k; do docker exec waypoint-cap-redis-1 \
+    redis-cli migrate redis 6379 "" 1 5000 COPY REPLACE KEYS "$k"; done
+```
+
+Verified:
+
+- `redis` db 0 `dbsize` = 0, db 1 `dbsize` = 16, source still 16 (the `COPY` option keeps the old
+  instance intact until the new one is proven).
+- `SMEMBERS keys` on db 1 = `22ef54e637`, and `HKEYS key:22ef54e637` returned `secretHash`, `config`,
+  `created`, `name`, `jwtSecret` - the site key and its secret, which is the one thing a merge could
+  silently lose.
+- `docker compose up -d --force-recreate redis` (a full recreate, not a restart): db 1 still 16 keys,
+  `cap` still `healthy`. This is the test that would have caught the old bug.
+- `GET :3000/api/auth/captcha` → `{"provider":"cap","siteKey":"22ef54e637","misconfigured":false}`;
+  `POST :3000/cap/22ef54e637/challenge` → **200 with a real challenge JWT** (a lost site key answers
+  404 "Invalid site key or secret", which is what the earlier non-persistent `cap-redis` did);
+  `GET :3000/cap/assets/cap_wasm_bg.wasm` → 200, 22,608 bytes through nginx.
+- `docker logs waypoint-api-1` since the recreate: `✅ Connected to Redis`, no reconnect errors.
+- `docker compose config --quiet` exits 0; `cap_redis_data` was removed only after all of the above.
+
+What is still true and unchanged: Cap keeps its site keys forever, so the **`docker compose down -v`
+that drops `redis_data` still breaks the login page** with the same message. A site key is
+configuration, not request state.

@@ -1,4 +1,4 @@
-# Waypoint — full stack: postgres, redis, api, web.
+# Waypoint — full stack: postgres, redis, api, console (the web origin).
 #
 #   docker compose up -d --build
 #
@@ -27,8 +27,20 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # One Redis, two logical databases (see the `cap` service for who uses db 1).
+  #
+  # It started with no volume and no AOF, because this app stores nothing here that
+  # must survive a restart: leases are `PX`-bounded and pub/sub is per connection.
+  # Cap forced the change - it keeps its SITE KEYS here (`keys`, `key:<siteKey>`),
+  # which are long-lived configuration, and losing them breaks the login page with
+  # "Invalid site key or secret" (that is a bug this stack has already had once).
+  # Persistence is therefore on for the whole instance; the only thing that outlives
+  # a restart from the gateway side is a lease key, and its TTL expires it anyway.
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis_data:/data
     ports:
       - "6379:6379"
     healthcheck:
@@ -161,10 +173,15 @@ services:
       # The dashboard password. Cap refuses to boot with one shorter than 12
       # characters, so this cannot be left empty - it is the one required setting.
       ADMIN_KEY: ${CAP_ADMIN_KEY:-cap-admin-key-change-me-please}
-      # Its own Redis, not the app's: Cap stores short-lived challenge state and
-      # deletes keys on read, so sharing a database with the gateway would put
-      # two unrelated key spaces in one instance for no benefit.
-      REDIS_URL: redis://cap-redis:6379
+      # The gateway's Redis, LOGICAL DATABASE 1 - the gateway's own lease and
+      # pub/sub keys are in db 0. Two databases, one instance: Cap's keys
+      # (`keys`, `key:<siteKey>`, `asset:*`, `metrics:*`, `session*`, `token:*`)
+      # are its own namespace and must never be read as a lease (or vice versa).
+      #
+      # A separate db rather than a key prefix keeps the two from appearing in one
+      # another's SCAN/DBSIZE, but it is NOT a security boundary: a FLUSHALL by
+      # either process takes the other down, which is the cost of one instance.
+      REDIS_URL: redis://redis:6379/1
       # The solver's WebAssembly, served from HERE rather than from jsdelivr.
       #
       # The widget bundles its JavaScript (it is an npm dependency of the web app)
@@ -189,7 +206,7 @@ services:
     expose:
       - "3000"
     depends_on:
-      cap-redis:
+      redis:
         condition: service_healthy
     healthcheck:
       # `/health` PINGs Redis and answers 503 when it cannot, so this is a real
@@ -209,29 +226,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 10s
-    restart: unless-stopped
-
-  cap-redis:
-    image: redis:7-alpine
-    # Persisted, unlike the gateway's own Redis.
-    #
-    # This started as `--save "" --appendonly no` on the reasoning that everything Cap keeps
-    # here is a challenge that expires in minutes. That was wrong: Cap also stores its SITE
-    # KEYS here (`key:<siteKey>` and the `keys` set), and a site key is long-lived
-    # configuration, not request state. With no persistence, recreating this container wiped
-    # the key and every sign-in started failing with `POST /cap/<key>/challenge` 404 and
-    # "Invalid site key or secret" - a login page that breaks on `docker compose up` is a much
-    # worse trade than a few hundred kilobytes of append-only file.
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
-    volumes:
-      - cap_redis_data:/data
-    expose:
-      - "6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
     restart: unless-stopped
 
   api:
@@ -286,6 +280,13 @@ services:
       PERSONALIZATION_KEY: ${PERSONALIZATION_KEY:-}
       # Same origin as the web service, so browser calls from :3000 are allowed.
       CORS_ORIGIN: http://localhost:3000
+      # Where GET /health probes the two page documents. They are two origins now
+      # (console :3000, chat :3100), so each is probed through its own compose
+      # service. Container-to-container, so these name the services rather than
+      # localhost. An unset value leaves that page "unknown" instead of reporting
+      # an outage the operator cannot fix.
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://console:80}
+      CHAT_WEB_ORIGIN: ${CHAT_WEB_ORIGIN:-http://chat:80}
       # How stale the models.dev price snapshot may get before the API refreshes
       # it, in hours. The snapshot is what makes a model nameable, priceable and
       # routable, so a stale one silently hides newly added models. Set 0 to
@@ -330,6 +331,14 @@ services:
       # Where the API reaches Cap. A compose service name, NOT the browser's path:
       # the browser uses /cap/ through nginx, and only this process calls siteverify.
       CAP_ENDPOINT: ${CAP_ENDPOINT:-http://cap:3000}
+      # A Cap instance on another host, for the `cap-remote` mode. Set it and both the
+      # browser and this container use it instead of the service above; the login form
+      # loads its solver wasm from that origin, so nothing is proxied here.
+      CAP_REMOTE_URL: ${CAP_REMOTE_URL:-}
+      # Cloudflare Turnstile, for the `turnstile` mode: nothing to deploy, but the check
+      # then depends on a third party being reachable. Both keys or neither.
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       # Optional upgrade: when set, search uses Firecrawl instead of SearXNG.
       # Absent by default, so the keyless local instance is the working default.
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
@@ -513,21 +522,83 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  web:
+  # ── The two page containers ─────────────────────────────────────────
+  #
+  # Console and chat are TWO CONTAINERS from ONE image, and two ORIGINS.
+  #
+  # The image is identical (same built dist, so the hashed /assets keep the same
+  # names and either container can serve them); the difference is which nginx
+  # main config each starts with AND which host origin it is published on:
+  #
+  #   console   console.conf  :3000. The admin document, plus every /api, /v1,
+  #                           /v1beta, /mcp and /cap proxy it needs.
+  #   chat      chat.conf     :3100. The chat document and the same proxies,
+  #                           under its OWN origin.
+  #
+  # Why two origins instead of one: an origin owns its localStorage, so the
+  # console's access token is unreadable from any script running in the chat
+  # document. With `/chat` forwarded from the console edge (which is what this
+  # used to do) both documents shared one origin, the console document answered
+  # at /console on that origin, and a chat-origin script could read the token and
+  # drive the admin UI itself. The split is the enforcement.
+  #
+  # The cost is honest: one session per origin, so a user signs in to each shell.
+  # Signing in once and sharing the token across both is the same single origin
+  # with extra steps.
+  #
+  # `image:` with the same name on both services is deliberate: compose builds the
+  # image once (the second service hits the cache) and both containers run that
+  # single tag, so "which chat build is running" has exactly one answer.
+  console:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+    image: waypoint-web
+    command: ["nginx", "-c", "/etc/nginx/waypoint/console.conf", "-g", "daemon off;"]
     ports:
       - "3000:80"
+    environment:
+      # What `/origins.js` is generated from at start (see the entrypoint hook in
+      # the image). The client needs the absolute URL of the OTHER document, and
+      # that is a deployment fact: a port here, a domain behind a proxy. Both
+      # containers get both values.
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}
+      CHAT_ORIGIN: ${CHAT_ORIGIN:-http://localhost:3100}
     depends_on:
       api:
         condition: service_healthy
+      chat:
+        condition: service_started
     # nginx answers even when the API behind it is down, so this proves the SPA shell is
     # being served, not that the gateway works. That is the right question for a health
     # check on this container: a broken API is the api service's failure to report, and
-    # making web unhealthy for it would take the login page down twice.
+    # making console unhealthy for it would take the login page down twice.
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  chat:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: waypoint-web
+    command: ["nginx", "-c", "/etc/nginx/waypoint/chat.conf", "-g", "daemon off;"]
+    # Published as its OWN origin. Not a convenience: the browser has to load the
+    # chat document from an address that owns its storage, or the split is a
+    # naming convention over a shared session.
+    ports:
+      - "3100:80"
+    environment:
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}
+      CHAT_ORIGIN: ${CHAT_ORIGIN:-http://localhost:3100}
+    # Serves the chat document at /chat (see chat.conf; `/` answers a 301 to it),
+    # so the probe cannot pass without the document being on disk.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/chat"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -586,7 +657,7 @@ networks:
 
 volumes:
   postgres_data:
+  # The gateway's leases (db 0) and Cap's site keys (db 1) both live here.
+  redis_data:
   searxng_data:
-  # Cap's site keys live here; see the comment on the cap-redis service.
-  cap_redis_data:
 
