@@ -102,28 +102,125 @@ export function alignHost(origin: string, here: string = currentHostname()): str
   }
 }
 
-/** The absolute origin of `name`, or "" when it is the same origin as this one. */
-export function originOf(name: DocumentName): string {
-  if (name === currentDocument) return "";
-  return alignHost(trimOrigin(window.__DOCUMENT_ORIGINS__?.[name]));
+/** Hostname of an absolute URL, or null when it is not one. */
+function hostOf(origin: string): string | null {
+  if (!origin) return null;
+  try {
+    return new URL(origin).hostname;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * An absolute URL for `path` in `name`, or `path` itself when that is this
- * document (or when its origin is unknown, which is the dev default).
+ * The first hostname label each shell answers on, most likely first.
  *
- * Callers use it on every link that leaves the shell: the sidebar's Chat entry,
- * chat's way back to the console, and the router fallbacks that answer a path
- * belonging to the other document.
+ * `waypoint` before `console`: this project's own deployment serves the dashboard on
+ * `waypoint.<domain>` and chat on `chat.<domain>`, so that is the pair a derivation
+ * should produce. `console` is accepted as an INCOMING label - a `console./chat.`
+ * deployment still derives `chat.` from it - but it is not what the console is called
+ * by default. A deployment that keeps `console.` for the dashboard sets
+ * `CONSOLE_ORIGIN`, because from `chat.example.com` there is no way to tell whether the
+ * other host is `waypoint.` or `console.`.
+ */
+const SHELL_LABELS: Record<DocumentName, readonly string[]> = {
+  console: ["waypoint", "console"],
+  chat: ["chat"],
+};
+
+/**
+ * The other document on its sibling subdomain, or "" when this host has no such shape.
+ *
+ * `chat.wincs.dev` and `waypoint.wincs.dev` are one deployment with two hostnames, and
+ * docker compose's `CONSOLE_ORIGIN` / `CHAT_ORIGIN` defaults still say
+ * `http://localhost:3000` and `:3100` unless the operator sets them. Falling back to
+ * that default in a deployment is how "Back to Console" sends a phone looking for a
+ * gateway on its own loopback. The browser already knows the answer: the two hostnames
+ * differ only in the first label, and only when that label is one this app uses. A
+ * custom domain (`gw.example.com`) has no derivable sibling and is left to
+ * configuration.
+ *
+ * `here` is a parameter so the rule can be tested without a browser.
+ */
+export function siblingOrigin(
+  name: DocumentName,
+  here: { hostname: string; protocol: string; port: string } = location,
+): string {
+  const labels = here.hostname.split(".");
+  // A bare `localhost`, an IP, or `example.com`: nothing to derive from. Three labels
+  // is the minimum that can be `label.domain.tld`.
+  if (labels.length < 3) return "";
+  const known = [...SHELL_LABELS.console, ...SHELL_LABELS.chat];
+  if (!known.includes(labels[0])) return "";
+  const host = [SHELL_LABELS[name][0], ...labels.slice(1)].join(".");
+  return `${here.protocol}//${host}${here.port ? `:${here.port}` : ""}`;
+}
+
+/**
+ * The absolute origin of `name`, or "" when it is the same origin as this one.
+ *
+ * Three cases, in order:
+ *
+ *  1. A configured origin that belongs to the same world as this page. "Same world"
+ *     means both loopback or both not - a configured `http://localhost:3000` on a
+ *     page served from `chat.wincs.dev` is the compose default, not a decision.
+ *  2. No usable configuration, but a sibling subdomain: derive it.
+ *  3. Otherwise hand back whatever was configured, even if it looks stale. A wrong
+ *     link the operator can fix beats silently inventing a hostname.
+ */
+export function originOf(name: DocumentName): string {
+  if (name === currentDocument) return "";
+
+  const configured = alignHost(trimOrigin(window.__DOCUMENT_ORIGINS__?.[name]));
+  const weAreLoopback = LOOPBACK_HOSTS.has(currentHostname());
+  const configuredHost = hostOf(configured);
+
+  if (configured && configuredHost && LOOPBACK_HOSTS.has(configuredHost) === weAreLoopback) {
+    return configured;
+  }
+
+  return siblingOrigin(name) || configured;
+}
+
+/**
+ * Where the chat document lives when there is only ONE origin.
+ *
+ * The prefix is a development-only artefact. In production each shell answers at the
+ * root of its own origin (`console.example.com/`, `chat.example.com/`), so a path is
+ * just a path. The Vite dev server still serves both documents from 5173, and there
+ * `/` can only be one of them - so chat keeps `/chat` there, and only there. The same
+ * map is what `BrowserRouter`'s basename reads, so the router and the links cannot
+ * disagree about it.
+ */
+const DEV_BASENAME: Record<DocumentName, string> = { console: "", chat: "/chat" };
+
+/** The basename this bundle's router should mount under (undefined in production). */
+export function devBasename(name: DocumentName): string | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  return DEV_BASENAME[name] || undefined;
+}
+
+/**
+ * An absolute URL for `path` in `name`, or a path when that is this origin (or when
+ * the other origin is unknown, which is the dev default).
+ *
+ * Callers use it on every link that leaves the shell: the sidebars, chat's way back
+ * to the console, and the router fallbacks that answer a path belonging to the other
+ * document. The dev basename is applied HERE rather than at each call site, so
+ * `documentUrl("chat", "/tasks")` is `/chat/tasks` on a laptop and
+ * `https://chat.example.com/tasks` in a deployment, with no caller knowing.
  */
 export function documentUrl(name: DocumentName, path: string): string {
-  const origin = originOf(name);
-  return origin ? `${origin}${path}` : path;
+  const base = originOf(name) || devBasename(name) || "";
+  if (!base) return path;
+  const joined = `${base}${path}`;
+  // "/chat" + "/" is "/chat/"; one spelling, so a typed URL and a rendered link agree.
+  return joined.length > 1 ? joined.replace(/\/+$/, "") : joined;
 }
 
 /** Where the logo and the post-login redirect land in THIS document. */
 export function homePath(): string {
-  return currentDocument === "chat" ? "/chat" : "/console";
+  return documentUrl(currentDocument, "/");
 }
 
 /**

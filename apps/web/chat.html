@@ -1,6 +1,24 @@
 <!DOCTYPE html>
 <html lang="en" class="dark">
   <head>
+    <!--
+      The theme class BEFORE first paint.
+
+      `next-themes` can only set it once React mounts, which is a flash of the wrong theme
+      for anyone whose system disagrees with the fallback. This is the same rule the provider
+      applies: a stored choice wins, "system" or nothing follows the OS. `dark` stays on the
+      element as the fallback if this script cannot run.
+    -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("theme");
+          var dark = stored === "dark" || ((!stored || stored === "system") &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.classList.toggle("dark", dark);
+        } catch (e) {}
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!--

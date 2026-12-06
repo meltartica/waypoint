@@ -196,9 +196,12 @@ services:
       ENABLE_ASSETS_SERVER: "true"
       WIDGET_VERSION: "0.1.58"
       WASM_VERSION: "0.0.8"
-      # Cap checks the challenge's Origin against this. The browser always talks
-      # to :3000, because nginx proxies /cap/ from the same origin.
-      CORS_ORIGIN: http://localhost:3000
+      # Cap checks the challenge's Origin against this. The browser always talks to the
+      # CONSOLE origin (nginx proxies /cap/ from it), so this follows CONSOLE_ORIGIN
+      # rather than carrying a second localhost default: a deployment on
+      # `waypoint.example.com` that set only CONSOLE_ORIGIN used to leave Cap answering
+      # a challenge for a page that no longer exists.
+      CORS_ORIGIN: ${CAP_CORS_ORIGIN:-${CONSOLE_ORIGIN:-http://localhost:3000}}
       # Behind nginx, so the client address is in X-Forwarded-For. Without this
       # every request would appear to come from the proxy and the per-IP rate
       # limit would throttle the whole world as one client.
@@ -267,6 +270,10 @@ services:
       # Largest request body accepted, in MB. Bodies carry base64 attachments.
       # nginx enforces the same limit at the edge (client_max_body_size).
       GATEWAY_MAX_BODY_MB: ${GATEWAY_MAX_BODY_MB:-25}
+      # The parent domain the sign-in cookie is scoped to, so one sign-in covers both shells.
+      # Unset means host-only, which is right for a single-origin deployment.
+      #   AUTH_COOKIE_DOMAIN=.wincs.dev
+      AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
       REDIS_URL: redis://redis:6379
       # No default on purpose: a fallback would be a signing key published in this
       # file. The API refuses to boot without a real one, so a stack that forgot to
@@ -278,14 +285,21 @@ services:
       # ENCRYPTION_KEY only so an existing install keeps working; a deployment
       # that cares about the data should set this to its own 32 random bytes.
       PERSONALIZATION_KEY: ${PERSONALIZATION_KEY:-}
-      # Same origin as the web service, so browser calls from :3000 are allowed.
-      CORS_ORIGIN: http://localhost:3000
+      # The console origin, from the same variable the page containers read, so one
+      # value configures the browser links, this allowlist and Cap's.
+      CORS_ORIGIN: ${CORS_ORIGIN:-${CONSOLE_ORIGIN:-http://localhost:3000}}
       # Where GET /health probes the two page documents. They are two origins now
       # (console :3000, chat :3100), so each is probed through its own compose
       # service. Container-to-container, so these name the services rather than
       # localhost. An unset value leaves that page "unknown" instead of reporting
       # an outage the operator cannot fix.
       WEB_ORIGIN: ${WEB_ORIGIN:-http://console:80}
+      # The public console origin. Used to build the MCP OAuth callback URL, which is
+      # registered with each remote server's authorization server and must be
+      # reachable by the OPERATOR's browser - not by this container.
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}
+      # Override only when that callback lives on another hostname.
+      MCP_OAUTH_REDIRECT_URI: ${MCP_OAUTH_REDIRECT_URI:-}
       CHAT_WEB_ORIGIN: ${CHAT_WEB_ORIGIN:-http://chat:80}
       # How stale the models.dev price snapshot may get before the API refreshes
       # it, in hours. The snapshot is what makes a model nameable, priceable and
