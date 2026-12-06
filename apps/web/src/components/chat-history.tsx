@@ -1,18 +1,25 @@
 import * as React from "react"
 import { useState } from "react"
 import {
+  Archive,
+  ArrowUpDown,
   BookOpen,
   CalendarClock,
   Check,
   ChevronDown,
+  Download,
+  Eye,
   Folder,
   FolderPlus,
+  Loader2,
   MessageSquare,
   MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
   Plus,
+  Share2,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react"
@@ -23,9 +30,11 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { Input } from "@/components/ui/input"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -44,6 +53,7 @@ import {
 } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/notify"
+import api from "@/lib/api"
 import { useLocalStorage } from "@/hooks/use-local-storage"
 import {
   useConversations,
@@ -67,6 +77,9 @@ import {
  * to follow a label change would silently discard everyone's collapsed state.
  */
 const UNFILED_KEY = "__unfiled"
+
+/** The Projects section folds as one block, on top of each project folding on its own. */
+const PROJECTS_KEY = "__projects"
 
 /**
  * The one section-header treatment.
@@ -133,7 +146,7 @@ function SectionHeader({
   collapsed = false,
   onToggleCollapsed,
   menu,
-  nested = false,
+  prominent = false,
 }: {
   label: string
   count: number
@@ -142,21 +155,26 @@ function SectionHeader({
   onToggleCollapsed?: () => void
   menu?: React.ReactNode
   /**
-   * The date buckets live inside "Recents", so they stick one header-height
-   * lower. Two sticky headers at `top-0` would paint over each other, and a
-   * sub-label that does not stick slides under the header it belongs to.
+   * The section that holds the conversations: a larger label, and the chevron AFTER the
+   * text instead of in front of it.
+   *
+   * It reads as a heading rather than as one more row in a column of them, and the arrow
+   * no longer indents the only label on the page that matters most. The chevron is still a
+   * chevron, so "collapsed" is the same gesture as everywhere else.
    */
-  nested?: boolean
+  prominent?: boolean
 }) {
   const body = (
     <>
-      <span className={SECTION_LABEL_CLASS}>{label}</span>
+      <span className={cn(SECTION_LABEL_CLASS, prominent && "text-sm font-semibold text-foreground")}>
+        {label}
+      </span>
       <span className={cn(META_CLASS, "ms-auto ps-2")}>{count}</span>
     </>
   )
 
   return (
-    <div className={cn(SECTION_HEADER_CLASS, "group/section", nested && "top-8 z-10")}>
+    <div className={cn(SECTION_HEADER_CLASS, "group/section")}>
       {collapsible ? (
         <button
           type="button"
@@ -171,13 +189,23 @@ function SectionHeader({
             this chevron plus its gap, so a header without one still starts its
             label in the same column.
           */}
-          <ChevronDown
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform",
-              collapsed && "-rotate-90",
-            )}
-          />
+          {!prominent && (
+            <ChevronDown
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                collapsed && "-rotate-90",
+              )}
+            />
+          )}
           {body}
+          {prominent && (
+            <ChevronDown
+              className={cn(
+                "-me-1 size-4 shrink-0 text-muted-foreground transition-transform",
+                collapsed && "-rotate-90",
+              )}
+            />
+          )}
         </button>
       ) : (
         <div className="flex min-w-0 flex-1 items-center ps-[18px]">{body}</div>
@@ -221,71 +249,6 @@ function apiErrorMessage(err: any, fallback: string): string {
 }
 
 /**
- * Bucket a conversation by how long ago it was last used.
- *
- * "Today" is decided by CALENDAR DAY, not by "within 24 hours": a conversation
- * from 11pm last night reads as yesterday to a person even though it is only a
- * few hours old, and a rolling window would put it under Today.
- *
- * The boundaries are computed once per render from a single `now`, so a list
- * spanning midnight cannot show two different ideas of "today".
- */
-export function groupConversations(items: ConversationSummary[]): { label: string; items: ConversationSummary[] }[] {
-  const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const startOfYesterday = new Date(startOfToday)
-  startOfYesterday.setDate(startOfYesterday.getDate() - 1)
-  const startOfWeek = new Date(startOfToday)
-  startOfWeek.setDate(startOfWeek.getDate() - 7)
-  const startOfMonth = new Date(startOfToday)
-  startOfMonth.setDate(startOfMonth.getDate() - 30)
-
-  const buckets: { label: string; match: (d: Date) => boolean }[] = [
-    { label: "Today", match: (d) => d >= startOfToday },
-    { label: "Yesterday", match: (d) => d >= startOfYesterday && d < startOfToday },
-    { label: "Previous 7 days", match: (d) => d >= startOfWeek && d < startOfYesterday },
-    { label: "Previous 30 days", match: (d) => d >= startOfMonth && d < startOfWeek },
-    { label: "Older", match: () => true },
-  ]
-
-  /*
-   * Pinned items are lifted into their own group at the top.
-   *
-   * They are removed from the date groups rather than duplicated: seeing the same
-   * conversation twice in one list reads as a bug, and the pin is a statement
-   * about where it belongs.
-   */
-  const pinned = items.filter((c) => c.pinned)
-  const rest = items.filter((c) => !c.pinned)
-
-  const groups: { label: string; items: ConversationSummary[] }[] = []
-  if (pinned.length) groups.push({ label: "Pinned", items: pinned })
-
-  /*
-   * Each conversation goes into exactly ONE bucket.
-   *
-   * `claimed` tracks what earlier buckets took, and "Older" receives only the
-   * remainder. It must not be `match: () => true` over the whole list: "Older" is
-   * last, so it would re-match every conversation the earlier buckets already
-   * placed and render each one twice — which is exactly what it did. The `pinned`
-   * split above avoids the same mistake for a different reason, and having the
-   * guard in one place rather than two is why this now happens here.
-   */
-  const claimed = new Set<string>()
-
-  for (const bucket of buckets) {
-    const matched = rest.filter(
-      (c) => !claimed.has(c.id) && bucket.match(new Date(c.updatedAt)),
-    )
-    if (matched.length) {
-      matched.forEach((c) => claimed.add(c.id))
-      groups.push({ label: bucket.label, items: matched })
-    }
-  }
-  return groups
-}
-
-/**
  * A short, scannable date for one row.
  *
  * The group header answers "roughly when"; this answers "which one". Two threads
@@ -298,6 +261,37 @@ export function groupConversations(items: ConversationSummary[]): { label: strin
  * date: past today the exact minute stops mattering and the day is what you are
  * looking for.
  */
+/**
+ * A whole conversation as plain text, for the clipboard and the share sheet.
+ *
+ * Assistant turns are flattened from their segments (reasoning and tool rows are part of
+ * the record) - the same rule the server's Markdown export follows, so a shared text and a
+ * downloaded file tell the same story.
+ */
+function transcriptToText(detail: { title: string; messages: any[] }): string {
+  const body = detail.messages
+    .map((m) => {
+      const who = m.role === "user" ? "You" : m.model || m.provider || "Assistant"
+      const text = Array.isArray(m.segments)
+        ? m.segments
+            .map((seg: any) =>
+              seg?.kind === "text"
+                ? seg.text
+                : seg?.kind === "thought"
+                  ? `[thinking] ${seg.text}`
+                  : seg?.kind === "tool"
+                    ? `[tool ${seg.name}${seg.ok === false ? " failed" : ""}]`
+                    : "",
+            )
+            .filter(Boolean)
+            .join("\n")
+        : m.content
+      return `${who}:\n${text}`
+    })
+    .join("\n\n")
+  return `${detail.title}\n\n${body}`
+}
+
 function formatRowDate(value: string | Date): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ""
@@ -314,23 +308,34 @@ function formatRowDate(value: string | Date): string {
 function ConversationRow({
   conversation,
   active,
+  show,
   onSelect,
   onRename,
   onTogglePin,
   onDelete,
+  onArchive,
+  onShare,
+  onDownload,
   folders,
   onMove,
 }: {
   conversation: ConversationSummary
   active: boolean
+  /** Which halves of the subtitle to draw; see the "Show" menu. */
+  show: { time: boolean; count: boolean }
   onSelect: () => void
   onRename: (title: string) => void
   onTogglePin: () => void
   onDelete: () => void
+  /** Share this chat as text: the clipboard, or the OS share sheet where there is one. */
+  onShare: () => Promise<void> | void
+  /** Download the transcript. The API owns the format; this only asks for it. */
+  onDownload: () => Promise<void> | void
   /** Folders this chat can be moved into. */
   folders: ConversationFolder[]
   /** `null` files it under Recents. */
   onMove: (folderId: string | null) => void
+  onArchive: (archived: boolean) => void
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -372,86 +377,122 @@ function ConversationRow({
     <>
       <div
         className={cn(
-          "group/row flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+          /*
+           * `relative`: the hover controls sit in the row's own left padding, over the text
+           * once it slides. One line, no leading tile.
+           *
+           * The tile was a rounded square in front of every title - the same shape for a
+           * chat, a pinned chat and a chat with nothing in it. At this density the icon was
+           * the widest thing in the row and carried no information the title did not, so it
+           * went; the row is now the title, a pin when it has one, and the menu.
+           *
+           * ChatGPT is the reference the ask pointed at: `py-1.5`, 14px text, menu on hover,
+           * and the date/count demoted to a tooltip rather than a second line.
+           */
+          "group/row relative flex items-center gap-1 rounded-lg pe-1 ps-2 transition-colors",
           active ? "bg-accent text-foreground" : "hover:bg-accent/50",
         )}
       >
-        <button
+        {/*
+          The hover control: the PIN, and nothing else.
+
+          It held pin, share and download - three 24px targets that slid in over the row's
+          left edge and pushed the title 80px right. Two of the three were duplicates: Share
+          and Download are menu items two clicks away on the same row, and an action that is
+          already reachable did not need a second, unlabelled home in the narrowest part of the
+          sidebar. One button means one target, a title that only steps aside by its width, and
+          a row that still reads as a title rather than a toolbar.
+
+          `pointer-events-none` while hidden is load-bearing: an `opacity-0` element still
+          takes clicks, so the invisible cluster was swallowing taps on the left of every row -
+          opening a chat by clicking its title needed the pointer past 80px.
+        */}
+        <div
+          className={cn(
+            "absolute start-1 top-1/2 z-10 flex -translate-y-1/2 items-center",
+            "opacity-0 transition-all duration-200 ease-out",
+            "pointer-events-none -translate-x-1",
+            "group-hover/row:pointer-events-auto group-hover/row:translate-x-0 group-hover/row:opacity-100",
+            "group-focus-within/row:pointer-events-auto group-focus-within/row:translate-x-0 group-focus-within/row:opacity-100",
+          )}
+        >
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={conversation.pinned ? "Unpin" : "Pin"}
+            title={conversation.pinned ? "Unpin" : "Pin to the top"}
+            onClick={onTogglePin}
+          >
+            {conversation.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+          </Button>
+        </div>
+
+<button
           type="button"
           onClick={onSelect}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+          className="flex min-w-0 flex-1 flex-col gap-0.5 py-1.5 pe-2 text-start transition-transform duration-200 ease-out group-hover/row:translate-x-7 group-focus-within/row:translate-x-7"
           title={conversation.title}
         >
+          <span className="truncate text-sm font-medium leading-snug">{conversation.title}</span>
           {/*
-            A rounded tile, not a bare glyph. At this size the tile is what
-            makes a row scannable: the eye lands on the shape first and the
-            title second, which is how every chat app the user pointed at
-            reads. Pinned chats take the filled middle for the same reason —
-            a pinned row should be distinguishable without reading its text.
+            The when and the how-much, kept. They are the two things that separate
+            two conversations with similar titles, and the row is still two lines
+            short even with them - the leading tile was the expensive part.
           */}
-          <span
-            className={cn(
-              "grid size-8 shrink-0 place-items-center rounded-lg border border-border/60 bg-background/40 text-muted-foreground transition-colors",
-              active && "border-border bg-background text-foreground",
-            )}
-          >
-            {conversation.pinned ? (
-              <Pin className="size-3.5" />
-            ) : (
-              <MessageSquare className="size-3.5" />
-            )}
-          </span>
-          {/*
-            Two lines: the title carries the row, and the second line is the
-            turn count and age. The transcript itself is deliberately NOT
-            previewed — the list endpoint returns no message text (only a
-            search snippet), so a real excerpt would cost one request per row.
-          */}
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-xs font-medium leading-snug">
-              {conversation.title}
-            </span>
+          {show.time || show.count ? (
             <span className="truncate text-[11px] leading-snug text-muted-foreground/70">
-              {formatRowDate(conversation.updatedAt)}
-              <span className="px-1 text-muted-foreground/40">·</span>
-              {conversation.messageCount} message
-              {conversation.messageCount === 1 ? "" : "s"}
+              {show.time ? formatRowDate(conversation.updatedAt) : null}
+              {show.time && show.count ? (
+                <span className="px-1 text-muted-foreground/40">·</span>
+              ) : null}
+              {show.count
+                ? `${conversation.messageCount} message${conversation.messageCount === 1 ? "" : "s"}`
+                : null}
             </span>
-          </span>
+          ) : null}
         </button>
         {/*
-          The options button takes the row's right edge on hover or focus.
-          The age used to sit here and fade out to make room for it; now that
-          the subtitle carries the age, the column is free and the button can
-          simply appear without displacing anything.
+          The pin is a GLYPH at the right, not a filled tile at the left: it marks the row
+          without being the first thing the eye lands on, and it stays visible (a pinned row
+          should say so when you are not hovering it).
         */}
         {/*
-          The menu stays visible while open, and appears on hover or when focus
-          is anywhere in the row. Hiding it on hover alone would make it
-          unreachable by keyboard, and the row's own focus state keeps it up.
+          Generating right now - but only for a chat you are NOT already reading. While the answer is
+          on screen the transcript is its own indicator (the live turn says "Thinking…"), and a second
+          spinner in the list reads as "another chat is busy" while you are looking at this one.
         */}
+        {conversation.running && !active ? (
+          <span className="shrink-0" title="Generating" aria-label="Generating">
+            <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+          </span>
+        ) : null}
+        {conversation.pinned ? (
+          <Pin className="size-3 shrink-0 text-muted-foreground" aria-label="Pinned" />
+        ) : null}
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger
             render={
               <Button
                 size="icon-xs"
                 variant="ghost"
+                /*
+                 * `relative z-10`: the title translates right on hover, and a transformed
+                 * element paints - and hit-tests - as its own stacking context. Without this
+                 * the menu sat UNDER the slid title, so the row highlighted on hover but the
+                 * button never received the click.
+                 */
                 className={cn(
                   MENU_BUTTON_CLASS,
-                  "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100",
+                  "relative z-10 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100",
                   menuOpen && "opacity-100",
                 )}
+                aria-label="Conversation options"
               />
             }
           >
             <MoreHorizontal className="size-3.5" />
-            <span className="sr-only">Conversation options</span>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => setEditing(conversation.title)}>
-              <Pencil className="me-2 size-3.5" />
-              Rename
-            </DropdownMenuItem>
             <DropdownMenuItem onClick={onTogglePin}>
               {conversation.pinned ? (
                 <>
@@ -464,6 +505,10 @@ function ConversationRow({
                   Pin
                 </>
               )}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setEditing(conversation.title)}>
+              <Pencil className="me-2 size-3.5" />
+              Rename
             </DropdownMenuItem>
             {/*
               Filing a chat lives here rather than as a drag target: the sidebar
@@ -510,6 +555,22 @@ function ConversationRow({
                 </DropdownMenuItem>
               </DropdownMenuSubContent>            </DropdownMenuSub>
             <DropdownMenuSeparator />
+            {/*
+              Archive, not delete: the chat leaves the sidebar and stays readable on the
+              Archive page, which is the reversible version of the action beside it.
+            */}
+            <DropdownMenuItem onClick={() => void onShare()}>
+              <Share2 className="me-2 size-3.5" />
+              Share as text
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void onDownload()}>
+              <Download className="me-2 size-3.5" />
+              Download
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onArchive(!conversation.archivedAt)}>
+              <Archive className="me-2 size-3.5" />
+              {conversation.archivedAt ? "Restore" : "Archive"}
+            </DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onClick={() => setConfirmOpen(true)}>
               <Trash2 className="me-2 size-3.5" />
               Delete
@@ -558,12 +619,17 @@ function ConversationRow({
 /** The actions every row needs, gathered so a section cannot pass a subset. */
 interface RowHandlers {
   activeId: string | null
+  show: { time: boolean; count: boolean }
+  /** Archive or restore; the row decides the label from `conversation.archivedAt`. */
+  onArchive: (id: string, archived: boolean) => void
   folders: ConversationFolder[]
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onTogglePin: (id: string, pinned: boolean) => void
   onMove: (id: string, folderId: string | null) => void
   onDelete: (id: string) => void
+  onShare: (id: string, title: string) => Promise<void> | void
+  onDownload: (id: string) => Promise<void> | void
 }
 
 /**
@@ -587,11 +653,15 @@ function ChatRowList({
           key={c.id}
           conversation={c}
           active={c.id === handlers.activeId}
+          show={handlers.show}
           folders={handlers.folders}
           onSelect={() => handlers.onSelect(c.id)}
           onRename={(title) => handlers.onRename(c.id, title)}
           onTogglePin={() => handlers.onTogglePin(c.id, !c.pinned)}
           onMove={(folderId) => handlers.onMove(c.id, folderId)}
+          onArchive={(archived) => handlers.onArchive(c.id, archived)}
+          onShare={() => handlers.onShare(c.id, c.title)}
+          onDownload={() => handlers.onDownload(c.id)}
           onDelete={() => handlers.onDelete(c.id)}
         />
       ))}
@@ -800,6 +870,25 @@ export function ChatHistory({
     "waypoint.quickchat.foldersCollapsed",
     {},
   )
+  /*
+   * Two display preferences, per browser like the collapsed folders.
+   *
+   * `sort`: `updated` is what the API returns; `title` is a client-side A-Z, applied inside
+   * each section with pinned rows still first. There is no "manual order" because there is
+   * no manual-order column - the control offers only what it can actually do.
+   *
+   * `show`: the two halves of a row's subtitle, individually. Both default on, because that
+   * is the information a person uses to tell two chats apart.
+   *
+   * There is deliberately NO "organize" toggle. Folders ARE the projects, and creating one
+   * with "New folder" is the same act as choosing where a chat lives - a mode switch that
+   * hid them would be a second way to say what the folder list already says.
+   */
+  const [sortBy, setSortBy] = useLocalStorage<"updated" | "title">("waypoint.chat.sort", "updated")
+  const [show, setShow] = useLocalStorage<{ time: boolean; count: boolean }>(
+    "waypoint.chat.show",
+    { time: true, count: true },
+  )
   const [newFolderOpen, setNewFolderOpen] = useState(false)
   const [newFolderName, setNewFolderName] = useState("")
 
@@ -837,18 +926,87 @@ export function ChatHistory({
     return { pinned: pinnedChats, byFolder: grouped, unfiled: loose }
   }, [all, folderList])
 
-  // The date buckets, over what is left. `groupConversations` also lifts pinned
-  // chats, but they were removed above so its Pinned group cannot appear.
-  const groups = React.useMemo(() => groupConversations(unfiled), [unfiled])
+  /*
+   * One ordered list instead of Today / Yesterday / Previous 7 days / Older.
+   *
+   * The buckets were a second axis of organisation next to folders, and with folders on
+   * top the sidebar read as four headings before the first chat. Every row already carries
+   * its own time, and the list is ordered by that time, so the headers were restating the
+   * sort. Pinned rows are still lifted - that is a statement about where a chat belongs,
+   * not a date.
+   */
+  const ordered = React.useMemo(() => {
+    const bySort = (a: ConversationSummary, b: ConversationSummary) =>
+      sortBy === "title"
+        ? a.title.localeCompare(b.title)
+        : new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    return {
+      pinned: [...pinned].sort(bySort),
+      unfiled: [...unfiled].sort(bySort),
+      inFolders: (items: ConversationSummary[]) => [...items].sort(bySort),
+    }
+  }, [pinned, unfiled, sortBy])
 
   const handlers: RowHandlers = {
     activeId,
+    show,
     folders: folderList,
     onSelect,
     onRename: (id, title) => update.mutate({ id, title }),
     onTogglePin: (id, pinnedFlag) => update.mutate({ id, pinned: pinnedFlag }),
     onMove: (id, folderId) => update.mutate({ id, folderId }),
+    onArchive: (id, archived) => update.mutate({ id, archived }),
     onDelete: (id) => remove.mutate(id),
+    onShare: (id, title) => shareConversation(id, title),
+    onDownload: (id) => downloadConversation(id),
+  }
+
+  /**
+   * Share, or copy, the whole thread.
+   *
+   * There is no public URL to hand out - the gateway is not a chat service - so sharing is
+   * the CONTENT: the OS share sheet where the browser has one, the clipboard otherwise. Read
+   * from the API rather than from `messages`, because the sidebar does not hold transcripts.
+   */
+  const shareConversation = async (id: string, title: string) => {
+    try {
+      const detail = await api.get(`/conversations/${id}`).then((r) => r.data.data)
+      const text = transcriptToText(detail)
+      const nav = navigator as Navigator & { share?: (data: ShareData) => Promise<void> }
+      if (nav.share) {
+        await nav.share({ title, text })
+        return
+      }
+      await navigator.clipboard.writeText(text)
+      toast.success("Chat copied")
+    } catch (err: any) {
+      // A dismissed share sheet is not a failure worth a toast.
+      if (err?.name === "AbortError") return
+      toast.error(apiErrorMessage(err, "Could not share this chat."))
+    }
+  }
+
+  /**
+   * Download the transcript.
+   *
+   * The API owns the format (Markdown by default, JSON on request) so an export script and
+   * this button cannot disagree about what a conversation is.
+   */
+  const downloadConversation = async (id: string) => {
+    try {
+      const res = await api.get(`/conversations/${id}/export`, { responseType: "blob" })
+      const url = URL.createObjectURL(res.data as Blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `${(res.headers["content-disposition"] ?? "").match(/filename="([^"]+)"/)?.[1] ?? "conversation.md"}`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      // Revoked on the next tick: revoking synchronously can cancel the download in Safari.
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+    } catch (err: any) {
+      toast.error(apiErrorMessage(err, "Could not download this chat."))
+    }
   }
 
   const submitFolder = () => {
@@ -938,6 +1096,7 @@ export function ChatHistory({
               </SidebarMenuButton>
             </SidebarMenuItem>
           )}
+
         </SidebarMenu>
       )}
 
@@ -974,7 +1133,14 @@ export function ChatHistory({
         section would give each its own scrollbar and break the single continuous
         reading order.
       */}
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      {/*
+        `viewportClassName="rounded-none"` is what stops the first header being cut.
+        `ScrollArea`'s viewport carries `rounded-[inherit]`, so at the top of the scroll a
+        sticky `top-0` header was clipped by the corner radius - the "Projects" row lost its
+        upper pixels while every other header below it looked fine.
+      */}
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="rounded-none">
+        <div className="pb-2">
         {isLoading ? (
           <div className="space-y-0.5 px-1">
             {Array.from({ length: 8 }).map((_, i) => (
@@ -987,74 +1153,166 @@ export function ChatHistory({
           <HistoryNotice>No conversations yet. Your chats will appear here.</HistoryNotice>
         ) : (
           <>
-            {pinned.length > 0 && (
+            {ordered.pinned.length > 0 && (
               <div className="mb-1">
-                <SectionHeader label="Pinned" count={pinned.length} />
-                <ChatRowList items={pinned} handlers={handlers} />
+                <SectionHeader label="Pinned" count={ordered.pinned.length} />
+                <ChatRowList items={ordered.pinned} handlers={handlers} />
               </div>
             )}
 
-            {folderList.map((folder) => (
-              <FolderSection
-                key={folder.id}
-                folder={folder}
-                items={byFolder.get(folder.id) ?? []}
-                collapsed={!!collapsed[folder.id]}
+            {/*
+              Projects above Recents.
+              
+              Folders ARE the projects - there is no second concept - so this is one
+              heading over the folder sections rather than a subsection per folder at the
+              top level. The `+` opens the same name input as "New folder" in the toolbar:
+              one way to create a project, in the place a reader looks for it.
+            */}
+            <div className="mb-1">
+              <SectionHeader
+                label="Projects"
+                count={folderList.length}
+                collapsible
+                // The same heading treatment as "Recents": these are the two sections a
+                // reader scans, so they must not look like one heading and one row.
+                prominent
+                collapsed={!!collapsed[PROJECTS_KEY]}
                 onToggleCollapsed={() =>
-                  setCollapsed((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))
+                  setCollapsed((prev) => ({ ...prev, [PROJECTS_KEY]: !prev[PROJECTS_KEY] }))
                 }
-                onRenameFolder={(name) =>
-                  updateFolder.mutate(
-                    { id: folder.id, name },
-                    { onError: (err) => toast.error(apiErrorMessage(err, "Could not rename the folder.")) },
-                  )
+                menu={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => setNewFolderOpen(true)}
+                    title="New project"
+                  >
+                    <Plus className="size-3.5" />
+                    <span className="sr-only">New project</span>
+                  </Button>
                 }
-                onDeleteFolder={() =>
-                  removeFolder.mutate(folder.id, {
-                    onError: (err) => toast.error(apiErrorMessage(err, "Could not delete the folder.")),
-                  })
-                }
-                handlers={handlers}
               />
-            ))}
+              {!collapsed[PROJECTS_KEY] &&
+                (folderList.length === 0 ? (
+                  <HistoryNotice className="py-1.5">No projects yet.</HistoryNotice>
+                ) : null)}
+            </div>
 
-            {groups.length > 0 && (
+            {!collapsed[PROJECTS_KEY] && folderList.map((folder) => (
+                <FolderSection
+                  key={folder.id}
+                  folder={folder}
+                  items={ordered.inFolders(byFolder.get(folder.id) ?? [])}
+                  collapsed={!!collapsed[folder.id]}
+                  onToggleCollapsed={() =>
+                    setCollapsed((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))
+                  }
+                  onRenameFolder={(name) =>
+                    updateFolder.mutate(
+                      { id: folder.id, name },
+                      { onError: (err) => toast.error(apiErrorMessage(err, "Could not rename the folder.")) },
+                    )
+                  }
+                  onDeleteFolder={() =>
+                    removeFolder.mutate(folder.id, {
+                      onError: (err) => toast.error(apiErrorMessage(err, "Could not delete the folder.")),
+                    })
+                  }
+                  handlers={handlers}
+                />
+              ))}
+
+            {ordered.unfiled.length > 0 && (
               <div className="mb-1">
                 {/*
-                  "Recents" is a real, sticky section header, not a caption above
-                  the first date bucket. As a non-sticky label it slid under the
-                  sticky date header the moment the list scrolled, so the section
-                  read as if it had no name at all.
+                  "Recents" is the section that holds the conversations, so it reads as the
+                  heading: larger, with its chevron AFTER the label, and with the list
+                  options (sort and which subtitle halves to show) beside it. The date buckets it used to head are gone - every row
+                  carries its own time and the list is ordered by it.
                 */}
                 <SectionHeader
                   label="Recents"
-                  count={unfiled.length}
+                  count={ordered.unfiled.length}
                   collapsible
+                  prominent
                   collapsed={!!collapsed[UNFILED_KEY]}
                   onToggleCollapsed={() =>
                     setCollapsed((prev) => ({ ...prev, [UNFILED_KEY]: !prev[UNFILED_KEY] }))
                   }
+                  menu={
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={<Button size="icon-xs" variant="ghost" />}
+                      >
+                        <SlidersHorizontal className="size-3.5" />
+                        <span className="sr-only">List options</span>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-52">
+                        {/*
+                          Three submenus, and every option in them does something: a
+                          "manual order" or an "archive" here would be a control with no
+                          reader, which is the bug class this repo keeps finding.
+                        */}
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>
+                            <ArrowUpDown className="me-2 size-3.5" />
+                            Sort by
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent>
+                            <DropdownMenuItem onClick={() => setSortBy("updated")}>
+                              {sortBy === "updated" ? (
+                                <Check className="me-2 size-3.5" />
+                              ) : (
+                                <CalendarClock className="me-2 size-3.5" />
+                              )}
+                              Last updated
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setSortBy("title")}>
+                              {sortBy === "title" ? (
+                                <Check className="me-2 size-3.5" />
+                              ) : (
+                                <ArrowUpDown className="me-2 size-3.5" />
+                              )}
+                              Title (A-Z)
+                            </DropdownMenuItem>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>
+                            <Eye className="me-2 size-3.5" />
+                            Show
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent>
+                            <DropdownMenuCheckboxItem
+                              checked={show.time}
+                              onCheckedChange={(checked: boolean) => setShow({ ...show, time: checked })}
+                            >
+                              Timestamps
+                            </DropdownMenuCheckboxItem>
+                            <DropdownMenuCheckboxItem
+                              checked={show.count}
+                              onCheckedChange={(checked: boolean) => setShow({ ...show, count: checked })}
+                            >
+                              Message counts
+                            </DropdownMenuCheckboxItem>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  }
                 />
 
-                {!collapsed[UNFILED_KEY] &&
-                  groups.map((group) => (
-                    <div key={group.label}>
-                      {/*
-                        The same header as everything above it, one header-height
-                        lower: it belongs to "Recents", and two sticky headers at
-                        `top-0` would paint over each other as a bucket ends.
-                        Sticking rather than scrolling is what keeps the day you
-                        are looking at on screen through a long bucket.
-                      */}
-                      <SectionHeader label={group.label} count={group.items.length} nested />
-                      <ChatRowList items={group.items} handlers={handlers} />
-                    </div>
-                  ))}
+                {!collapsed[UNFILED_KEY] && (
+                  <ChatRowList items={ordered.unfiled} handlers={handlers} />
+                )}
               </div>
             )}
+
           </>
         )}
-      </div>
+        </div>
+      </ScrollArea>
     </div>
   )
 }

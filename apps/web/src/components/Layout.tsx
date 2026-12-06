@@ -16,16 +16,34 @@ import {
 import { Outlet, useLocation, useNavigate } from "react-router-dom"
 
 const routeNames: Record<string, string> = {
-  "/chat": "Chat",
+  "/": "Chat",
+  "/archive": "Archived",
+  "/tasks": "Scheduled tasks",
+  "/skills": "Skills",
 }
 
 /*
  * Only Chat lives under this layout, so the name is a lookup plus a fallback for
- * `/chat/<something>` that does not exist yet.
+ * `/<something>` that does not exist yet.
  */
 function getPageName(pathname: string): string {
-  if (pathname.startsWith("/chat/settings")) return "Settings"
-  return routeNames[pathname] ?? (pathname.startsWith("/chat") ? "Chat" : "Waypoint")
+  /*
+   * One name per SETTING, not "Settings" for all five.
+   *
+   * The header is the only place that says which page you are on, and "Settings" told you
+   * nothing you did not already know from the column on the left - every section read as
+   * the same page.
+   */
+  const settingNames: Record<string, string> = {
+    "/settings/instructions": "Instructions",
+    "/settings/memory": "Memory",
+    "/settings/quick-answers": "Quick answers",
+    "/settings/knowledge": "Knowledge",
+    "/settings": "Settings",
+  }
+  if (settingNames[pathname]) return settingNames[pathname]
+  if (pathname.startsWith("/settings")) return "Settings"
+  return routeNames[pathname] ?? (pathname.startsWith("/") ? "Chat" : "Waypoint")
 }
 
 /*
@@ -55,7 +73,15 @@ export default function Layout() {
   // Right-hand header slot for page-owned controls; see page-header-actions.tsx.
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null)
   const isMobile = useIsMobile()
-  const isSettings = pathname.startsWith("/chat/settings")
+  /*
+   * `/archive` counts as settings for the SHELL, not for the route.
+   *
+   * Archived chats belong to the settings column (that is where the entry lives), and the
+   * column is what tells you where you are: rendering the conversation sidebar beside the
+   * archive page made the click look like it had gone back to chat. The route stays its own
+   * page - only which sidebar wraps it changes.
+   */
+  const isSettings = pathname.startsWith("/settings") || pathname.startsWith("/archive")
   const navigate = useNavigate()
   const [sidebarDefaultOpen] = useState(() => readSidebarCookie())
 
@@ -111,7 +137,7 @@ export default function Layout() {
                 size="icon-sm"
                 className="-ml-1 shrink-0"
                 aria-label="Back to chat"
-                onClick={() => navigate("/chat")}
+                onClick={() => navigate("/")}
               >
                 <ArrowLeftIcon className="size-4" />
               </Button>

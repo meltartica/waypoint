@@ -14,7 +14,7 @@ import {
   lastUserText,
   personalPrompt,
 } from "../services/prompt-personalization.js";
-import { recordQuickAnswerUse } from "./quick-answers.js";
+import { recordQuickAnswerUse } from "../services/quick-answer-match.js";
 import { TokenCounter } from "@waypoint/adapters";
 import { WEB_SEARCH_TOOL } from "../services/web-search.js";
 import { PYTHON_TOOL } from "../services/python-sandbox.js";

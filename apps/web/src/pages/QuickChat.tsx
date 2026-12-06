@@ -1,6 +1,13 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, memo } from "react"
-import { useAccounts, useMe } from "@/hooks/useApi"
-import { buildCitationIndex, primaryCitation, type CitationIndex } from "@/lib/citations"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { notifyAnswerReady, userIsLookingElsewhere } from "@/lib/desktop-alerts"
+import { readCachedConversation } from "@/lib/conversation-cache"
+import { PageHeaderActions } from "@/components/page-header-actions"
+import { streamIncognito } from "@/lib/incognito"
+import { mergeAttribution } from "@/lib/transcript-merge"
+import { toggleIncognito, useIncognitoMode } from "@/lib/incognito-mode"
+import { useMe } from "@/hooks/useApi"
+import { buildCitationIndex, primaryCitation, type CitationIndex, type CitationSource } from "@/lib/citations"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -24,10 +31,20 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ConversationSettings } from "@/components/conversation-settings"
+import { CardActions, PreviewThumbnail, SiteIcon, usePagePreview } from "@/components/link-preview"
+import { MessageExport } from "@/components/message-export"
+import { downloadDocument } from "@/lib/export-file"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { Brain, ChevronDown } from "lucide-react"
+import { Brain, ChevronDown, Sparkles } from "lucide-react"
 import {
   MessageScrollerProvider,
   MessageScroller,
@@ -50,6 +67,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import {
@@ -63,6 +81,7 @@ import {
 } from "@/components/ui/combobox"
 import {
   ArrowUp,
+  Bookmark,
   Server,
   Boxes,
   Image,
@@ -74,6 +93,10 @@ import {
   Zap,
   Wrench,
   Globe,
+  EyeOff,
+  TriangleAlert,
+  Download,
+  Loader2,
   SquareTerminal,
   Paperclip,
   Plus,
@@ -187,10 +210,95 @@ type Segment =
       /** Undefined until the gateway reports a result. */
       ok?: boolean
       content?: string
+      /** A file this call produced (`create_document`): rendered as a download card. */
+      document?: { title: string; format: string; markdown: string }
     }
   | { kind: "text"; key: string; text: string }
 
+/**
+ * The server's persisted segments, as the transcript renders them.
+ *
+ * Two differences, both structural rather than cosmetic: the renderer keys every row
+ * (React needs a stable key, and a thought's duration is stored against its key), and the
+ * server's tool rows carry `arguments` where the client uses `args`. Nothing here invents
+ * a `live` flag: a persisted row is finished by definition, which is what stops the
+ * spinner coming back after a reload.
+ */
+function normaliseRunSegments(raw: unknown): Segment[] {
+  if (!Array.isArray(raw)) return []
+  const out: Segment[] = []
+  raw.forEach((value, index) => {
+    const segment = value as Record<string, unknown>
+    const kind = segment?.kind
+    if (kind === "text") {
+      out.push({ kind: "text", key: `run-text-${index}`, text: String(segment.text ?? "") })
+      return
+    }
+    if (kind === "thought") {
+      out.push({ kind: "thought", key: `run-thought-${index}`, text: String(segment.text ?? "") })
+      return
+    }
+    if (kind === "tool") {
+      out.push({
+        kind: "tool",
+        key: `run-tool-${index}`,
+        name: String(segment.name ?? "tool"),
+        args: String(segment.arguments ?? ""),
+        ...(typeof segment.id === "string" && segment.id ? { callId: segment.id } : {}),
+        ...(typeof segment.ok === "boolean" ? { ok: segment.ok } : {}),
+        ...(typeof segment.content === "string" ? { content: segment.content } : {}),
+        ...(segment.document && typeof segment.document === "object"
+          ? { document: segment.document as { title: string; format: string; markdown: string } }
+          : {}),
+      })
+    }
+  })
+  return out
+}
+
+/**
+ * A stored conversation, as the transcript renders it.
+ *
+ * One function for both sources - the network and this device's cache - so a cached paint
+ * cannot differ from the fresh one in a field nobody remembered to map. `segments` arrives
+ * as `unknown` from the API (it is the client's own render shape, round-tripped verbatim),
+ * which is why the cast lives here rather than at each call site.
+ */
+function toTranscriptMessages(detail: { messages: any[] }): Message[] {
+  return detail.messages.map((m: any) => ({
+    id: m.id,
+    role: m.role,
+    content: m.content,
+    createdAt: new Date(m.createdAt).getTime(),
+    segments: (m.segments as Segment[] | null) ?? undefined,
+    provider: m.provider ?? undefined,
+    model: m.model ?? undefined,
+    tokens: m.tokens ?? undefined,
+    latency: m.latency ?? undefined,
+    outputTokens: m.outputTokens ?? undefined,
+    ttftMs: m.ttftMs ?? undefined,
+    // Recomputed rather than stored: TPS is a pure function of two values the row
+    // already carries, so persisting it would be a third thing to keep in step for no gain.
+    tps: tokensPerSecond(m.outputTokens ?? undefined, m.latency ?? 0),
+  }))
+}
+
 /** One provider's model list, cached so a switch back is instant. */
+/**
+ * What `GET /chat/models` answers with.
+ *
+ * One request for every provider, because the picker already prefetched every provider - as N
+ * requests, each of which needed a management permission the person reading chat does not
+ * have. The models come from the same catalog the console's Models page writes, so a model
+ * switched off there is absent here.
+ */
+interface PickerPayload {
+  providers: { id: string; label: string }[]
+  models: Record<string, ModelsPayload>
+  /** The person's predefined groups: aliases the gateway resolves before routing. */
+  aliases: { name: string; target: string; label: string; description: string | null }[]
+}
+
 interface ModelsPayload {
   models: string[]
   names: Record<string, string>
@@ -462,6 +570,47 @@ function ThoughtRow({ seg }: { seg: Extract<Segment, { kind: "thought" }> }) {
  * the call is in flight, a green dot once it answered, a red line if it failed —
  * a failed call is the single most useful thing to see without clicking.
  */
+/**
+ * A file the turn produced, ready to download.
+ *
+ * Rendered from the artifact the tool returned (title, format, Markdown), so it survives a reload with
+ * no storage of its own and no second model call: the download posts to `/export`, the same route the
+ * footer's menu uses.
+ */
+function DocumentCard({ document }: { document: { title: string; format: string; markdown: string } }) {
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+
+  const save = async () => {
+    setBusy(true)
+    try {
+      await downloadDocument(document)
+      setDone(true)
+      setTimeout(() => setDone(false), 1500)
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error?.message ?? err?.message ?? "The file could not be made.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted/40 p-2.5">
+      <FileText className="size-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs font-medium">
+          {document.title}.{document.format}
+        </p>
+        <p className="text-[11px] text-muted-foreground">Ready to download</p>
+      </div>
+      <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void save()}>
+        {busy ? <Loader2 className="animate-spin" /> : done ? <Check /> : <Download />}
+        {done ? "Saved" : "Download"}
+      </Button>
+    </div>
+  )
+}
+
 function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
   const pending = seg.ok === undefined
 
@@ -489,6 +638,11 @@ function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <div className="space-y-2">
+          {/*
+            The document the model produced, as a card rather than as its JSON result. Nothing is
+            stored: the bytes are rendered on demand by `/export`, from the Markdown carried here.
+          */}
+          {seg.document ? <DocumentCard document={seg.document} /> : null}
           {seg.args && seg.args !== "{}" && (
             <CodeBlock size="sm">
               <CodeBlockContent wrap className="font-sans text-xs leading-relaxed">
@@ -554,13 +708,16 @@ function prettyJson(raw: string): string {
 const TextBubble = memo(function TextBubble({
   text,
   citations,
+  messageId,
 }: {
   text: string
   citations?: CitationIndex
+  /** The turn, so a citation chip can scroll to its own source row. */
+  messageId?: string
 }) {
   return (
     <div className="min-w-0 max-w-full text-sm leading-relaxed">
-      <Markdown content={text} citations={citations} />
+      <Markdown content={text} citations={citations} messageId={messageId} />
     </div>
   )
 })
@@ -655,7 +812,79 @@ function MessageActions({
       >
         <RotateCcw className="size-3.5" />
       </Button>
+      {/*
+        The download sits with the other assistant actions: an answer that reads like a letter is
+        meant to leave the chat as a file, and asking the model for the same text again to get one
+        would be the wrong shape for the feature.
+      */}
+      <MessageExport markdown={text} />
       <Button variant="ghost" size="icon-sm" aria-label="Share" title={shared ? "Copied" : "Share"} onClick={share}>
+        {shared ? <Check className="size-3.5" /> : <Share2 className="size-3.5" />}
+      </Button>
+    </div>
+  )
+}
+
+/**
+ * The two controls that make sense on text YOU wrote: copy it again, and share it.
+ *
+ * No like/dislike (that is feedback on an answer) and no regenerate (there is nothing to
+ * regenerate). Edit is deliberately absent until the transcript can be rewritten: the
+ * server appends messages and the client generates its own ids for a user turn, so an edit
+ * would look saved and then reappear as the old text on the next load - the exact
+ * "control that writes nowhere" this repo keeps finding.
+ */
+function UserMessageActions({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  const [shared, setShared] = useState(false)
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      /* Clipboard refused; leave the button unflipped. */
+    }
+  }
+
+  const share = async () => {
+    const nav = navigator as Navigator & { share?: (data: ShareData) => Promise<void> }
+    if (nav.share) {
+      try {
+        await nav.share({ title: "Waypoint prompt", text })
+        return
+      } catch {
+        return
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      setShared(true)
+      setTimeout(() => setShared(false), 1500)
+    } catch {
+      /* Clipboard refused; leave the button unflipped. */
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-0.5">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Copy prompt"
+        title={copied ? "Copied" : "Copy prompt"}
+        onClick={copy}
+      >
+        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Share prompt"
+        title={shared ? "Copied" : "Share prompt"}
+        onClick={share}
+      >
         {shared ? <Check className="size-3.5" /> : <Share2 className="size-3.5" />}
       </Button>
     </div>
@@ -671,7 +900,7 @@ function MessageActions({
  * scannable place under the answer. Each row is an anchor wrapping a TraceLine,
  * which Trace styles for exactly that shape.
  */
-function SourcesRow({ citations }: { citations: CitationIndex }) {
+function SourcesRow({ citations, messageId }: { citations: CitationIndex; messageId?: string }) {
   const entries = [...citations.entries()]
     .sort((a, b) => a[0] - b[0])
     .flatMap(([index, sources]) => {
@@ -688,19 +917,87 @@ function SourcesRow({ citations }: { citations: CitationIndex }) {
       </div>
       <Trace>
         {entries.map(({ index, src }) => (
-          <a key={index} href={src.url} target="_blank" rel="noreferrer" className="w-fit max-w-full">
-            <TraceLine>
-              <TraceIcon>
-                <Globe className="size-3.5" />
-              </TraceIcon>
-              <TraceTitle>
-                [{index}] {src.title}
-              </TraceTitle>
-            </TraceLine>
-          </a>
+          <SourceRow key={index} index={index} src={src} messageId={messageId} />
         ))}
       </Trace>
     </div>
+  )
+}
+
+/**
+ * One source, as a row with a preview.
+ *
+ * The row is an anchor (the URL is the thing a reader came for), and the card is the same preview the
+ * in-text citations use: title, host, the URL, and how many searches contributed that number. On a
+ * phone there is no hover, so the row **opens the card on tap** - which is why the anchor's own
+ * navigation moves into the card's "Open" link rather than happening on the first tap. A link that
+ * navigates away before showing what it is has no use on a touch screen.
+ */
+function SourceRow({
+  index,
+  src,
+  messageId,
+}: {
+  index: number
+  src: CitationSource
+  messageId?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const isMobile = useIsMobile()
+  // Fetched only once the card is open: a transcript of citations must not fire a request per row.
+  const preview = usePagePreview(src.url, open)
+
+  const trigger = (
+    <a
+      id={messageId ? `source-${messageId}-${index}` : undefined}
+      href={src.url}
+      target="_blank"
+      rel="noreferrer"
+      // On a phone the first tap opens the card; the card carries the link that navigates.
+      onClick={(event) => {
+        if (isMobile) {
+          event.preventDefault()
+          setOpen(true)
+        }
+      }}
+      className="w-fit max-w-full scroll-mt-24 rounded-md transition-colors target:bg-accent"
+    >
+      <TraceLine>
+        <TraceIcon>
+          <Globe className="size-3.5" />
+        </TraceIcon>
+        <TraceTitle>
+          [{index}] {src.title}
+        </TraceTitle>
+      </TraceLine>
+    </a>
+  )
+
+  return (
+    <HoverCard open={open} onOpenChange={setOpen}>
+      <HoverCardTrigger render={trigger} />
+      {/*
+        The source card keeps its own shape - title, host, url, Open - because it is read as a list row
+        rather than as a link: what a reader wants here is where [4] actually goes. The thumbnail sits
+        above it and the site's icon beside the title, which is all the page's own preview contributes.
+      */}
+      <HoverCardContent align="start" className="w-72">
+        <PreviewThumbnail src={preview?.image} className="mb-2" />
+        {/*
+          One column, indented past the icon, so the title, the host, the URL and the buttons start on
+          the same edge - the icon is what the title hangs off, not what the rest should dodge.
+        */}
+        <div className="flex items-start gap-1.5">
+          <SiteIcon href={src.url} icon={preview?.icon} className="mt-0.5" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">{src.title}</p>
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{new URL(src.url).host}</p>
+            <p className="mt-1 break-all text-[11px] text-muted-foreground/80">{src.url}</p>
+            <CardActions href={src.url} className="mt-2.5" />
+          </div>
+        </div>
+      </HoverCardContent>
+    </HoverCard>
   )
 }
 
@@ -753,9 +1050,9 @@ const AssistantTurn = memo(function AssistantTurn({
       {segments
         .filter((seg): seg is Extract<Segment, { kind: "text" }> => seg.kind === "text")
         .map((seg) => (
-          <TextBubble key={seg.key} text={seg.text} citations={citations} />
+          <TextBubble key={seg.key} text={seg.text} citations={citations} messageId={msg.id} />
         ))}
-      <SourcesRow citations={citations} />
+      <SourcesRow citations={citations} messageId={msg.id} />
       {/*
         Before the first segment exists there is nothing to show, so an explicit
         wait row stands in. Without it a slow first token looks like the
@@ -854,6 +1151,7 @@ function ToolsMenu({
   setUseSearch,
   usePython,
   setUsePython,
+  incognito,
 }: {
   useMcp: boolean
   setUseMcp: (value: boolean) => void
@@ -861,6 +1159,8 @@ function ToolsMenu({
   setUseSearch: (value: boolean) => void
   usePython: boolean
   setUsePython: (value: boolean) => void
+  /** Incognito is plain chat: the server refuses tools, so the control must not offer them. */
+  incognito: boolean
 }) {
   const isMobile = useIsMobile()
 
@@ -900,10 +1200,11 @@ function ToolsMenu({
     <InputGroupButton
       type="button"
       size={mobile ? "icon-sm" : "sm"}
-      variant="outline"
+      variant={incognito ? "ghost" : "outline"}
       className={mobile ? "rounded-full" : "gap-1 rounded-full"}
       aria-label="Tools"
-      title="MCP tools, web search and Python sandbox"
+      disabled={incognito}
+      title={incognito ? "Incognito is plain chat: tools and search are off" : "MCP tools, web search and Python sandbox"}
     />
   )
 
@@ -915,7 +1216,7 @@ function ToolsMenu({
         </DrawerTrigger>
         <DrawerContent>
           <DrawerHeader>
-            <DrawerTitle>Tools</DrawerTitle>
+            <DrawerTitle>{incognito ? "Off in incognito" : "Tools"}</DrawerTitle>
           </DrawerHeader>
           {/*
             One card per capability, spaced vertically: a drawer row inside a
@@ -944,6 +1245,7 @@ function ToolsMenu({
                 <Switch
                   checked={row.checked}
                   onCheckedChange={row.onChange}
+                  disabled={incognito}
                   aria-label={row.label}
                 />
               </label>
@@ -962,13 +1264,16 @@ function ToolsMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-52">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="text-xs text-muted-foreground">Tools</DropdownMenuLabel>
+          <DropdownMenuLabel className="text-xs text-muted-foreground">
+            {incognito ? "Off in incognito" : "Tools"}
+          </DropdownMenuLabel>
           {rows.map((row) => (
             <DropdownMenuCheckboxItem
               key={row.key}
               className="gap-2 text-xs"
               checked={row.checked}
               onCheckedChange={row.onChange}
+              disabled={incognito}
             >
               <row.Icon className="size-3.5" />
               {row.label}
@@ -995,6 +1300,7 @@ function ModelMenu({
   model,
   setModel,
   models,
+  aliases,
   modelNames,
   modelLimits,
   modelThinking,
@@ -1010,6 +1316,8 @@ function ModelMenu({
   model: string
   setModel: (value: string) => void
   models: string[]
+  /** The person's own predefined groups - aliases, which the gateway resolves before routing. */
+  aliases: { name: string; target: string; label: string; description: string | null }[]
   modelNames: Record<string, string>
   modelLimits: Record<string, number>
   modelThinking: Record<string, { reasoning: boolean; efforts: string[] }>
@@ -1109,6 +1417,39 @@ function ModelMenu({
         })}
       </div>
 
+      {/*
+        The person's predefined groups, when they have any.
+
+        An alias is already a name for a model (optionally pinned to a provider), so a set of
+        aliases IS a set of task groups - `fast` for a cheap model, `deep` for a reasoning one -
+        and picking one is identical to picking the model it names, because the gateway resolves
+        the alias before routing, capability narrowing and pricing. This is the whole mechanism:
+        no second mapping, no scoring heuristic deciding what "complex" means, and the group
+        stays editable in one place (Settings -> Aliases).
+      */}
+      {aliases.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="px-0.5 text-[11px] font-medium text-muted-foreground">Your groups</span>
+          <div className="flex flex-wrap gap-1.5">
+            {aliases.map((entry) => (
+              <Button
+                key={entry.name}
+                type="button"
+                size="xs"
+                variant={model === entry.name ? "secondary" : "outline"}
+                aria-pressed={model === entry.name}
+                title={entry.description ?? `Routes to ${entry.target}`}
+                onClick={() => setModel(entry.name)}
+                className="gap-1 text-xs"
+              >
+                <Sparkles className="size-3" />
+                {entry.name}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {/* Model cards, two per row. A first visit shows skeletons; a switch
           between already-loaded providers fades the new grid in. */}
       {loading ? (
@@ -1123,9 +1464,25 @@ function ModelMenu({
       ) : models.length === 0 ? (
         <p className="px-1 py-4 text-center text-xs text-muted-foreground">No models for this provider.</p>
       ) : (
+        /*
+          The grid is the scroller, not the panel.
+          
+          On a desktop the popover was as tall as the provider's model list, so a provider
+          with 30 models ran off the bottom of the window with no way to reach the last
+          rows - the cards were simply cut off. Capping the GRID keeps the provider row and
+          the thinking control in place while the models themselves scroll, which is also
+          what makes a provider switch feel like a list changing rather than a panel
+          resizing. `ScrollArea`, not a bare `overflow-y-auto`, for the same reason as every
+          other list in the app.
+
+          The cap is DESKTOP-only: on a phone the drawer already scrolls the whole body, and
+          a second scroller inside it traps the pan - a finger that starts on the model grid
+          moves the grid and cannot reach the thinking control below.
+        */
+        <ScrollArea viewportStyle={isMobile ? undefined : { maxHeight: "min(55vh, 30rem)" }}>
         <div
           key={provider}
-          className="grid grid-cols-2 gap-2 duration-200 animate-in fade-in-0 slide-in-from-bottom-1"
+          className="grid grid-cols-2 gap-2 pe-1 duration-200 animate-in fade-in-0 slide-in-from-bottom-1"
         >
           {models.map((id) => {
             const selected = model === id
@@ -1169,6 +1526,7 @@ function ModelMenu({
             )
           })}
         </div>
+        </ScrollArea>
       )}
 
       {/* Thinking levels, only for models that publish effort values. */}
@@ -1310,36 +1668,78 @@ function PlusMenu({
         ))}
       </div>
 
-      <div className="rounded-xl border border-border/60 bg-muted p-3">
-        <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      {/*
+        A section, not a second card.
+        
+        The prompts used to sit in their own bordered, tinted box inside the popover - a
+        card within a card, with an all-caps label, for what is three more rows of the same
+        thing the tiles above are. A rule and a heading separate it just as clearly without
+        asking the eye to parse a nested frame, and the rows are the app's ordinary
+        list-row: icon, title, hover.
+      */}
+      <div className="border-t border-border/60 pt-3">
+        <div className="mb-1 flex items-center gap-1.5 px-1.5 text-xs font-medium text-muted-foreground">
+          <Bookmark className="size-3.5" />
           Saved prompts
         </div>
+
         {prompts.length === 0 ? (
-          <p className="text-xs text-muted-foreground">None saved yet.</p>
+          /*
+            The app's ordinary empty state, at this popover's scale.
+            
+            It was one grey sentence ("Nothing saved yet."), which is the shape every other
+            list in this app stopped using: a dashed frame, an icon, a title and one line that
+            says what the thing is FOR. `py-6` and no `EmptyContent` because the action - save
+            the current text - is the row directly below, and a button inside the dashed box
+            would duplicate it two lines later.
+          */
+          <Empty className="w-full border py-6">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Bookmark className="size-4" />
+              </EmptyMedia>
+              <EmptyTitle>No saved prompts</EmptyTitle>
+              <EmptyDescription>
+                Save text you retype often, then insert it with one click.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
-          <div className="flex flex-col gap-0.5">
-            {prompts.map((prompt) => (
-              <button
-                key={prompt.id}
-                type="button"
-                onClick={() => onInsertPrompt(prompt.body)}
-                title={prompt.body.slice(0, 120)}
-                className="truncate rounded-md px-1.5 py-1 text-start text-xs transition-colors hover:bg-background/70"
-              >
-                {prompt.title}
-              </button>
-            ))}
-          </div>
+          <ScrollArea viewportStyle={{ maxHeight: "10rem" }}>
+            <div className="flex flex-col">
+              {prompts.map((prompt) => (
+                <button
+                  key={prompt.id}
+                  type="button"
+                  onClick={() => onInsertPrompt(prompt.body)}
+                  title={prompt.body.slice(0, 120)}
+                  className="flex items-center gap-2 rounded-md px-1.5 py-1.5 text-start text-xs transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <Bookmark className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{prompt.title}</span>
+                </button>
+              ))}
+            </div>
+          </ScrollArea>
         )}
+
+        {/*
+          A button, not a sentence.
+          
+          "Save current text as a prompt" was a full-width row of running prose, so the eye read
+          it as help text rather than as something to press, and it wrapped in the popover at
+          the default width. "Save as prompt" beside the same plus glyph in the header says the
+          same thing in two words and matches the section's own row height.
+        */}
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="mt-2 h-7 w-full justify-start gap-1.5 px-1.5 text-xs"
           onClick={onSavePrompt}
+          className="mt-1 w-full justify-start gap-2 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
         >
-          <Plus className="size-3.5" />
-          Save current text as a prompt
+          <Plus className="size-3 shrink-0" />
+          Save as prompt
         </Button>
       </div>
     </div>
@@ -1582,7 +1982,11 @@ function ContextMenu({
 }
 
 export default function QuickChat() {
-  const { data: accounts, isLoading } = useAccounts()
+  const { data: picker, isLoading } = useQuery({
+    queryKey: ["chat-models"],
+    queryFn: () => api.get("/chat/models").then((r) => r.data.data as PickerPayload),
+    staleTime: 60_000,
+  })
   /* The signed-in account, for the user row's avatar and name. */
   const { data: me } = useMe()
   const [messages, setMessages] = useState<Message[]>([])
@@ -1616,6 +2020,7 @@ export default function QuickChat() {
    */
   const { activeId: selectedId, revision: selectionRevision } = useConversationSelection()
   const { toggleSidebar } = useSidebar()
+  const qc = useQueryClient()
   const { data: conversation } = useConversation(conversationId)
   const createConversation = useCreateConversation()
   const appendMessages = useAppendMessages()
@@ -1709,6 +2114,18 @@ export default function QuickChat() {
    * disk after they thought it was gone. A refresh clears them, which is the
    * honest behaviour.
    */
+  /*
+   * Incognito: this turn is answered, and the prose is not saved.
+   *
+   * The usage row still lands (model, tokens, cost, status) so the turn is budgeted and countable;
+   * no conversation and no message rows are written, so what was said cannot be read back. That
+   * distinction is the button's whole text, and the toast says which half is being promised.
+   *
+   * The state lives in `lib/incognito-mode.ts` rather than here because the SIDEBAR and the theme both
+   * read it: the conversation list is replaced by the private panel and the shell turns purple. Still
+   * ephemeral - a reload ends the mode, which is what a person expects from "private".
+   */
+  const incognito = useIncognitoMode()
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([])
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   /*
@@ -1727,7 +2144,18 @@ export default function QuickChat() {
   }
   const providerAnchor = useComboboxAnchor()
 
-  const activeAccounts = (accounts ?? []).filter((a: any) => a.active)
+  /*
+   * The provider list, from the picker's own read.
+   *
+   * It was `GET /accounts` filtered to `active` - the account table, gated on `accounts.view`
+   * - which answered 403 for anyone without console permissions and left chat with no
+   * providers at all. The picker payload carries the same fact: which providers have a live
+   * account. `{ provider }` keeps the child components' prop shape.
+   */
+  const activeAccounts = useMemo(
+    () => (picker?.providers ?? []).map((p) => ({ provider: p.id })),
+    [picker],
+  )
 
   /*
    * Context usage for the composer's ring.
@@ -1767,7 +2195,25 @@ export default function QuickChat() {
   const modelsCache = useRef(new Map<string, ModelsPayload>())
 
   const applyModels = (payload: ModelsPayload) => {
-    setModelNames(payload.names)
+    /*
+     * Names MERGE; everything else replaces.
+     *
+     * A transcript spans providers - one conversation can hold a Groq turn and a Codex
+     * turn - while the picker only ever shows the selected provider's list, so replacing
+     * is right for the models array and for the limits/thinking/modalities maps (they
+     * describe the model being chosen right now).
+     *
+     * Replacing the NAME map was a bug with a confusing symptom: after a switch, every
+     * message from the OTHER provider fell back to its raw id, so a Groq answer read
+     * "openai/gpt-oss-120b" and, one switch later, the Codex answer read "gpt-5.6-luna".
+     * Which row showed an id depended on what was selected, which is exactly what was
+     * reported. Merging means a name learned once stays learned.
+     *
+     * An id shared by two providers keeps the last name seen. That is a stale label at
+     * worst, and the header names the provider beside it; a raw id on every foreign turn
+     * is the bigger wrong.
+     */
+    setModelNames((prev) => ({ ...prev, ...payload.names }))
     setModelLimits(payload.limits)
     setModelThinking(payload.thinking)
     setModelModalities(payload.modalities)
@@ -1781,44 +2227,31 @@ export default function QuickChat() {
     setModel((prev) => (prev && !payload.models.includes(prev) ? "" : prev))
   }
 
+  /*
+   * A PERSISTED provider can outlive its tab.
+   *
+   * The API drops a provider with no selectable models, so a saved `waypoint.quickchat.provider` may
+   * name one that is no longer offered - and the picker would then highlight nothing while the composer
+   * kept a model from it. Fall back to the first provider that exists, once the payload has arrived.
+   */
+  useEffect(() => {
+    const ids = (picker?.providers ?? []).map((entry) => entry.id)
+    if (ids.length === 0) return
+    if (!ids.includes(provider)) setProvider(ids[0]!)
+  }, [picker, provider, setProvider])
+
+  /*
+   * Reading a provider's models is now a lookup, not a request.
+   *
+   * `GET /providers/:provider/models` needed `models.view`, so a Chat-only role got a 403 and
+   * an empty picker; `/chat/models` answers every provider at once behind authentication
+   * alone. The cache, the merge rules and the call sites stay as they were - only the source
+   * changed - because they encode the behaviour that was already right (a name learned once
+   * stays learned, a persisted model that lost its routability is cleared).
+   */
   const fetchModels = async (target: string): Promise<ModelsPayload | null> => {
-    try {
-      const res = await api.get(`/providers/${target}/models`)
-      if (!res.data.success) return null
-      const names: Record<string, string> = {}
-      const limits: Record<string, number> = {}
-      const thinking: Record<string, { reasoning: boolean; efforts: string[] }> = {}
-      const modalities: Record<string, string[]> = {}
-      for (const detail of res.data.details ?? []) {
-        if (detail?.id && detail.name) names[detail.id] = detail.name
-        const window = detail?.limit?.context ?? detail?.context_length
-        if (detail?.id && typeof window === "number" && window > 0) limits[detail.id] = window
-        if (detail?.id) {
-          const efforts = Array.isArray(detail.reasoning_options)
-            ? (detail.reasoning_options as { type?: string; values?: unknown }[])
-                .flatMap((option) =>
-                  option?.type === "effort" && Array.isArray(option.values)
-                    ? option.values.filter((v): v is string => typeof v === "string")
-                    : [],
-                )
-            : []
-          thinking[detail.id] = { reasoning: detail.reasoning === true, efforts }
-          const input = (detail.modalities as { input?: unknown } | undefined)?.input
-          modalities[detail.id] = Array.isArray(input)
-            ? input.filter((v): v is string => typeof v === "string")
-            : []
-        }
-      }
-      return {
-        names,
-        limits,
-        thinking,
-        modalities,
-        models: (res.data.data ?? []).filter((id: string) => names[id]),
-      }
-    } catch {
-      return null
-    }
+    const payload = picker?.models?.[target]
+    return payload && payload.models.length > 0 ? payload : null
   }
 
   /** Warm the cache for every connected provider, once, when the menu opens. */
@@ -1827,15 +2260,37 @@ export default function QuickChat() {
       const target = account.provider
       if (modelsCache.current.has(target)) continue
       void fetchModels(target).then((payload) => {
-        if (payload) modelsCache.current.set(target, payload)
+        if (!payload) return
+        modelsCache.current.set(target, payload)
+        /*
+         * Also learn the NAMES, even though the picker is showing another provider's list.
+         *
+         * This is the half that makes the transcript correct: a conversation can hold
+         * turns from providers the user has not selected, and their display names arrive
+         * with this prefetch. Caching the payload without merging its names left the
+         * badge showing a raw id until that provider was actually selected.
+         */
+        setModelNames((prev) => ({ ...prev, ...payload.names }))
       })
     }
   }
 
+  /*
+   * Learn every connected provider's model names as soon as the accounts are known.
+   *
+   * The transcript needs them, not the picker: an old conversation can hold turns from
+   * providers that are not currently selected, and without this their badges read as raw
+   * ids until the user happens to open the model menu (which prefetches the same payloads).
+   * `prefetchModels` skips anything already cached, so this is a one-shot per session.
+   */
+  useEffect(() => {
+    if (activeAccounts.length > 0) prefetchModels()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- prefetchModels is idempotent
+  }, [activeAccounts.length])
+
   useEffect(() => {
     if (!provider) {
       setModels([])
-      setModelNames({})
       setModelLimits({})
       setModelThinking({})
       setModelModalities({})
@@ -1859,7 +2314,6 @@ export default function QuickChat() {
         applyModels(payload)
       } else {
         setModels([])
-        setModelNames({})
         setModelLimits({})
         setModelThinking({})
         setModelModalities({})
@@ -1869,7 +2323,13 @@ export default function QuickChat() {
     return () => {
       cancelled = true
     }
-  }, [provider])
+    /*
+     * `picker` is a dependency because the list now arrives with the payload rather than from
+     * a per-provider request: without it, a page that restores a persisted model on load would
+     * run this effect once against an empty cache and never again, leaving the picker blank
+     * until the reader re-picked a provider.
+     */
+  }, [provider, picker])
 
   const modelLabel = (id: string) => modelNames[id] ?? id
 
@@ -1897,6 +2357,25 @@ export default function QuickChat() {
   }, [selectionRevision, selectedId, setConversationId])
 
   /*
+   * Entering (or leaving) incognito is a NEW CHAT, which is what the browser's private mode means:
+   * the transcript on screen belongs to the saved thread it was read from, and carrying it into an
+   * unlogged turn would silently send history the mode promised not to keep. Leaving works the same
+   * way - what was said in private is not something to keep on screen afterwards.
+   *
+   * The id is cleared too, so the next stored-conversation load cannot bring the thread back.
+   */
+  const lastIncognitoRef = useRef(incognito)
+  useEffect(() => {
+    if (lastIncognitoRef.current === incognito) return
+    lastIncognitoRef.current = incognito
+    setMessages([])
+    setInput("")
+    setPendingFiles([])
+    setConversationId(null)
+    setActiveConversation(null)
+  }, [incognito, setConversationId])
+
+  /*
    * Hydrate the transcript from the stored conversation.
    *
    * Runs whenever the loaded conversation changes — switching threads, or a
@@ -1907,26 +2386,87 @@ export default function QuickChat() {
    */
   useEffect(() => {
     if (!conversation) return
-    setMessages(
-      conversation.messages.map((m) => ({
-        id: m.id,
-        role: m.role,
-        content: m.content,
-        createdAt: new Date(m.createdAt).getTime(),
-        segments: (m.segments as Segment[] | null) ?? undefined,
-        provider: m.provider ?? undefined,
-        model: m.model ?? undefined,
-        tokens: m.tokens ?? undefined,
-        latency: m.latency ?? undefined,
-        outputTokens: m.outputTokens ?? undefined,
-        ttftMs: m.ttftMs ?? undefined,
-        // Recomputed rather than stored: TPS is a pure function of two values the
-        // row already carries, so persisting it would be a third thing to keep
-        // in step for no gain.
-        tps: tokensPerSecond(m.outputTokens ?? undefined, m.latency ?? 0),
-      })),
-    )
+    /*
+     * Merge, do not replace: the server only learns which provider served a turn when the turn
+     * FINISHES (it is the router's decision and it arrives on the terminal event), so a hydration
+     * that lands mid-run carries `provider: null` for the message being written. Replacing the
+     * transcript wholesale dropped the attribution the client already had, and the bubble that
+     * said "Groq" while thinking flipped to the fallback "AI" the moment the new conversation
+     * loaded - which is exactly the first second after sending.
+     *
+     * Only the attribution is merged (provider and model): content, segments and measurements stay
+     * the server's, because those are what a poll or another device wrote.
+     */
+    setMessages((previous) => mergeAttribution(toTranscriptMessages(conversation), previous))
   }, [conversation])
+
+  /*
+   * Paint from THIS device first.
+   *
+   * A transcript the device has already seen should not wait on a round trip to be
+   * re-rendered, and the server copy replaces it the moment it arrives (the effect above
+   * runs on `conversation`, which is exactly that moment). Guarded on `!conversation` so a
+   * slow read cannot overwrite fresher data with older.
+   */
+  useEffect(() => {
+    if (!conversationId || conversation) return
+    let cancelled = false
+    void readCachedConversation(conversationId).then((cached) => {
+      if (cancelled || !cached?.detail) return
+      setMessages(toTranscriptMessages(cached.detail as never))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, conversation])
+
+  /*
+   * A run can be in flight when this page loads - the tab was reloaded, or this is another
+   * device. The transcript already shows whatever the server has written; asking for the
+   * active run is what makes it keep filling in instead of freezing mid-sentence.
+   *
+   * Guarded on `isStreaming` so the tab that STARTED the run (which is already polling)
+   * does not start a second watcher on the same message.
+   */
+  /*
+   * The last answer was cut off: the newest run ended without finishing, and there is text to
+   * continue from. Only `interrupted` and a failed run with partial text qualify - a run that never
+   * produced a word leaves nothing to continue, and its retry button is the right control.
+   */
+  const lastRun = conversation?.lastRun ?? null
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")
+  const cutOff =
+    !isStreaming && lastRun && lastRun.status !== "done" && lastRun.status !== "running" && lastAssistant?.content.trim()
+      ? lastRun
+      : null
+
+  const resumedRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!conversationId || isStreaming) return
+    if (resumedRef.current === conversationId) return
+    resumedRef.current = conversationId
+    let cancelled = false
+    void api
+      .get(`/conversations/${conversationId}/runs/active`)
+      .then((r) => r.data.data as { id: string; messageId: string } | null)
+      .then(async (run) => {
+        if (cancelled || !run?.id) return
+        setIsStreaming(true)
+        try {
+          await watchRun(conversationId, run.id, run.messageId)
+        } finally {
+          setIsStreaming(false)
+        }
+      })
+      .catch(() => {
+        // A conversation with no runs, or an older gateway: nothing to resume.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, isStreaming])
+
+
 
   /*
    * Start a fresh conversation. Nothing is created until the first message.
@@ -2002,16 +2542,149 @@ export default function QuickChat() {
    * toast. The transcript staying in memory for this session is an acceptable
    * degradation, and saying so is better than pretending it saved.
    */
-  const persistTurn = async (args: {
+  /**
+   * Watch a run to completion, writing the server's copy into the transcript.
+   *
+   * Separate from `runTurn` because a RELOAD needs it too: the answer is still being
+   * written by the API whether or not this tab started it, so any client that finds an
+   * active run resumes here rather than showing a frozen half-answer.
+   *
+   * Polling, not a socket: a poll survives a reload, a sleeping phone and a proxy that
+   * buffers, which is the whole reason the work moved to the server. The ceiling is a stop
+   * for an orphaned loop, not a timeout on the answer.
+   */
+  const watchRun = async (id: string, runId: string, messageId: string) => {
+    const started = Date.now()
+    const deadline = started + 10 * 60_000
+    let status = "running"
+    let latest: { message: { content: string } | null } | null = null
+
+    while (status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const run = (await api.get(`/conversations/${id}/runs/${runId}`)).data.data as {
+        status: string
+        error: string | null
+        model: string | null
+        provider: string | null
+        message: {
+          content: string
+          segments: unknown
+          tokens: number | null
+          outputTokens: number | null
+          latencyMs: number | null
+          ttftMs: number | null
+        } | null
+      }
+      status = run.status
+      latest = run
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id !== messageId
+            ? m
+            : {
+                ...m,
+                content: run.message?.content ?? "",
+                segments: normaliseRunSegments(run.message?.segments),
+                ...(run.model ? { model: run.model } : {}),
+                ...(run.provider ? { provider: run.provider } : {}),
+                ...(run.message?.tokens ? { tokens: run.message.tokens } : {}),
+                ...(run.message?.outputTokens ? { outputTokens: run.message.outputTokens } : {}),
+                ...(run.message?.latencyMs ? { latency: run.message.latencyMs } : {}),
+                ...(run.message?.ttftMs ? { ttftMs: run.message.ttftMs } : {}),
+              },
+        ),
+      )
+      if (status !== "running" && run.error) toast.error(run.error)
+    }
+
+    /*
+     * The answer arrived while the user was elsewhere. A run finishes on the server whether
+     * or not this tab was watching, so the one thing the tab can still do is say so.
+     */
+    if (userIsLookingElsewhere()) {
+      notifyAnswerReady({
+        title: conversation?.title ?? "Waypoint",
+        body: (latest?.message?.content ?? "").slice(0, 160) || "The answer is ready.",
+        onClick: () => window.focus(),
+      })
+    }
+
+    qc.invalidateQueries({ queryKey: ["conversations"] })
+    qc.invalidateQueries({ queryKey: ["conversation", id] })
+  }
+
+  /**
+   * Run one turn: the server generates, this tab watches.
+   *
+   * The answer used to be streamed from `/v1/chat/completions` into this component's state
+   * and written to the transcript afterwards, which meant a refresh lost it and a second
+   * device could never see it. A run is owned by the API (see
+   * `apps/api/src/services/conversation-run.ts`): this posts the turn, then polls the run
+   * and renders whatever the server has written so far.
+   *
+   * What the client no longer does: parse SSE, accumulate segments, or decide when the
+   * turn is finished. What it still does: show the user's own prompt immediately, and poll
+   * fast enough that the answer reads as a stream (500ms) without a socket per tab.
+   */
+  const runTurn = async (args: {
     text: string
+    files: PendingFile[]
     fileSummaries: { name: string; size: number }[]
-    segments: Segment[]
-    usage: any
-    elapsed: number
-    firstTokenAt: number | null
-    /** Regenerate: the prompt is already saved, so only the answer is appended. */
+    history: Message[]
+    /**
+     * Regenerate: the prompt is already in the saved conversation, so the server must NOT
+     * append it again - that would file the same question twice.
+     */
     assistantOnly?: boolean
   }) => {
+    const { files, fileSummaries, history, assistantOnly } = args
+    setIsStreaming(true)
+    const started = Date.now()
+    const pendingId = `pending-${started}`
+    const providerName = provider ?? ""
+    const modelId = model ?? ""
+    const incognitoTurn = incognito && !!modelId
+
+    /*
+     * The optimistic pair, same as the persisted path: the answer's card exists before the model
+     * has produced anything, and the deltas land in it.
+     */
+    const pendingMessage: Message = {
+      id: pendingId,
+      role: "assistant",
+      content: "",
+      createdAt: Date.now(),
+      ...(providerName ? { provider: providerName } : {}),
+      ...(modelId ? { model: modelId } : {}),
+      segments: [],
+    }
+
+    /*
+     * Incognito never touches the conversation routes: no row is created, nothing is appended, and
+     * the transcript lives in this component's state until the page is left. `streamIncognito` posts
+     * to `/chat/incognito`, which refuses tools, attachments and gateway keys by contract.
+     */
+    if (incognitoTurn) {
+      setMessages([...history, pendingMessage])
+      const abort = new AbortController()
+      try {
+        await streamIncognito({
+          model: modelId,
+          messages: history.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content })),
+          signal: abort.signal,
+          onText: (delta) =>
+            setMessages((prev) =>
+              prev.map((m) => (m.id === pendingId ? { ...m, content: m.content + delta } : m)),
+            ),
+        })
+      } catch (err: any) {
+        if (err?.name !== "AbortError") toast.error(err?.message ?? "The answer could not be generated")
+      } finally {
+        setIsStreaming(false)
+      }
+      return
+    }
+
     try {
       let id = conversationId
       if (!id) {
@@ -2020,362 +2693,70 @@ export default function QuickChat() {
         setConversationId(id)
       }
 
-      const answer: OutgoingMessage = {
-        role: "assistant",
-        // The segments ARE the reply; `content` is kept as the plain-text
-        // fallback so an export or a future non-segment renderer still works.
-        content: args.segments
-          .filter((s): s is Extract<Segment, { kind: "text" }> => s.kind === "text")
-          .map((s) => s.text)
-          .join("\n"),
-        segments: args.segments,
-        ...(provider ? { provider } : {}),
-        ...(model ? { model } : {}),
-        ...(args.usage?.total_tokens ? { tokens: args.usage.total_tokens } : {}),
-        latency: args.elapsed,
-        ...(args.usage?.completion_tokens ? { outputTokens: args.usage.completion_tokens } : {}),
-        ...(args.firstTokenAt ? { ttftMs: args.firstTokenAt - (Date.now() - args.elapsed) } : {}),
-      }
+      /*
+       * The optimistic pair: the prompt (already rendered by the caller) plus an empty
+       * assistant turn, so the card and its spinner exist before the model has produced
+       * anything. Both ids are replaced by the server's as soon as the run answers.
+       */
+      const userMessageId = history[history.length - 1]?.id
+      setMessages([...history, pendingMessage])
 
-      const outgoing: OutgoingMessage[] = args.assistantOnly
-        ? [answer]
-        : [
-            {
-              role: "user",
-              content: args.text,
-              ...(args.fileSummaries.length ? { attachments: args.fileSummaries } : {}),
-            },
-            answer,
-          ]
-
-      await appendMessages.mutateAsync({ id, messages: outgoing })
-    } catch (err: any) {
-      toast.error(`Answer not saved to history: ${err?.message ?? "unknown error"}`)
-    }
-  }
-
-  /**
-   * Run one turn: stream the answer for `text` over `history`.
-   *
-   * Extracted from the submit handler so Regenerate re-runs a turn instead of
-   * pretending to type it. The two paths differ only in where `history` and
-   * `text` come from; everything below this comment is the one streaming
-   * implementation both use.
-   */
-  const runTurn = async (args: {
-    text: string
-    files: PendingFile[]
-    fileSummaries: { name: string; size: number }[]
-    history: Message[]
-    /**
-     * Regenerate: the prompt is already in the saved conversation, so only the
-     * new answer is appended. Re-posting the user message would file the same
-     * question twice.
-     */
-    assistantOnly?: boolean
-  }) => {
-    const { text, files, fileSummaries, history, assistantOnly } = args
-    setIsStreaming(true)
-
-    /*
-     * The turn is built as an ordered segment list, appended to as the stream
-     * arrives — so the transcript shows thought → tool → answer in the order
-     * they actually happened rather than three things crammed into one bubble.
-     *
-     * Held in a local variable and committed with `setSegments`, so the async
-     * loop never reads a stale `messages` closure.
-     */
-    const assistantId = newId()
-    let segments: Segment[] = []
-    /** Timestamps of the currently-open thought, for its frozen duration. */
-    const thoughtStart = new Map<string, number>()
-    /** Model-requested tool calls by index, so name/args can accumulate. */
-    const pendingCalls = new Map<number, string>()
-    /** Timestamp of the first VISIBLE content token — the wait a user perceives. */
-    let firstTokenAt: number | null = null
-    const started = Date.now()
-
-    const commit = (patch: Partial<Message> = {}) => {
-      setMessages((prev) => {
-        const existing = prev.find((m) => m.id === assistantId)
-        const next: Message = {
-          id: assistantId,
-          role: "assistant",
-          content: "",
-          createdAt: Date.now(),
-          /*
-           * `provider` and `model` belong on EVERY commit, not just the last one.
-           *
-           * They are known from the moment the request starts, and the row's
-           * avatar, name and model badge all read from them. Setting them only at
-           * the end meant the whole streaming phase rendered a generic "AI"
-           * avatar and an "AI" label with no model badge, then swapped to the
-           * real provider mid-conversation — which reads as the wrong author.
-           */
-          provider,
+      const res = await api.post(`/conversations/${id}/runs`, {
+        request: {
           model,
-          segments: [...segments],
-          ...patch,
-        }
-        return existing
-          ? prev.map((m) => (m.id === assistantId ? { ...m, ...next } : m))
-          : [...prev, next]
-      })
-    }
-    const upsertAssistant = commit
-
-    try {
-      const token = localStorage.getItem("persist:waypoint-auth")
-      const parsed = token ? JSON.parse(token) : null
-      const jwt = parsed?.accessToken ? JSON.parse(parsed.accessToken) : null
-
-      // Stream via the API's SSE endpoint rather than buffering the whole answer.
-      const base = import.meta.env.VITE_API_URL ?? ""
-      const res = await fetch(`${base}/v1/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
-        },
-        body: JSON.stringify({
-          model,
-          stream: true,
-          ...(useMcp ? { mcp: true } : {}),
-          // Gateway extension: let the model search. Independent of `mcp`.
-          ...(useSearch ? { web_search: true } : {}),
-          // Gateway extension: let the model run Python in the sandbox.
-          // Independent of both `mcp` and `web_search`.
-          ...(usePython ? { python: true } : {}),
-          // Gateway extension: reasoning effort, when a level is chosen.
-          ...(thinking ? { reasoning_effort: thinking } : {}),
-          /*
-           * Attachments ride on the request rather than a separate upload.
-           * Extraction happens in memory and belongs to this one turn, so an
-           * upload endpoint would need storage and a cleanup story purely to hold
-           * a file across two requests.
-           */
-          ...(files.length
-            ? { attachments: files.map((f) => ({ name: f.name, data: f.data })) }
-            : {}),
           messages: history.map((m) => ({ role: m.role, content: m.content })),
-        }),
+          ...(useMcp ? { mcp: true } : {}),
+          ...(useSearch ? { webSearch: true } : {}),
+          ...(usePython ? { python: true } : {}),
+          ...(thinking ? { thinking } : {}),
+        },
+        ...(files.length ? { attachments: fileSummaries } : {}),
+        ...(assistantOnly ? { appendUser: false } : {}),
       })
-
-      if (!res.ok || !res.body) {
-        throw new Error(`Request failed (${res.status})`)
+      const { runId, messageId, userMessageId: savedPromptId } = res.data.data as {
+        runId: string
+        messageId: string
+        userMessageId: string | null
       }
 
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-      // Tool-call arguments arrive as fragments keyed by index.
-      const toolFragments = new Map<number, { name: string; args: string; id: string }>()
-      let usage: any = null
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-
-        let idx: number
-        while ((idx = buffer.indexOf("\n\n")) >= 0) {
-          const frame = buffer.slice(0, idx)
-          buffer = buffer.slice(idx + 2)
-          const line = frame.split("\n").find((l) => l.startsWith("data: "))
-          if (!line) continue
-          const payload = line.slice(6)
-          if (payload === "[DONE]") continue
-
-          let parsedFrame: any
-          try {
-            parsedFrame = JSON.parse(payload)
-          } catch {
-            continue
-          }
-
-          if (parsedFrame.error) throw new Error(parsedFrame.error.message ?? "Stream error")
-          if (parsedFrame.usage) usage = parsedFrame.usage
-
-          /*
-           * Gateway-executed MCP tool. Read BEFORE the `delta` check: this frame
-           * carries no choices at all, so treating it as a normal chunk would
-           * drop it and the transcript would show a question followed by an
-           * answer with no sign a local process ran in between.
-           */
-          const toolResult = parsedFrame.waypoint_tool_result
-          if (toolResult) {
-            const resultId = String(toolResult.tool_call_id ?? "")
-            // Complete the pending segment the tool_call delta opened, so the
-            // running spinner becomes a green/red dot on the SAME row rather
-            // than a second marker appearing beside it.
-            const idx = segments.findIndex(
-              (s) => s.kind === "tool" && s.callId && s.callId === resultId,
-            )
-            if (idx >= 0) {
-              segments = segments.map((s, i) =>
-                i === idx && s.kind === "tool"
-                  ? {
-                      ...s,
-                      ok: toolResult.ok !== false,
-                      content: String(toolResult.content ?? ""),
-                      name: String(toolResult.name ?? s.name),
-                    }
-                  : s,
-              )
-            } else {
-              // No matching request frame (a gateway-executed tool whose call
-              // frame we did not see). Still show it, so the transcript is honest.
-              segments = [
-                ...segments,
-                {
-                  kind: "tool",
-                  key: `x${++nextId}`,
-                  name: String(toolResult.name ?? "tool"),
-                  args: "",
-                  ok: toolResult.ok !== false,
-                  content: String(toolResult.content ?? ""),
-                },
-              ]
-            }
-            commit()
-            continue
-          }
-
-          const delta = parsedFrame.choices?.[0]?.delta
-          if (!delta) continue
-
-          /*
-           * Reasoning arrives under `reasoning_content` (the DeepSeek spelling the
-           * gateway emits). Kept off the text channel — it is the model's
-           * scratchpad, not its answer.
-           *
-           * A NEW thought segment opens whenever the previous segment is not a
-           * live thought, so reasoning that resumes after an answer or a tool
-           * call becomes its own marker instead of growing the first one.
-           */
-          if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-            const last = segments[segments.length - 1]
-            if (last?.kind === "thought" && last.live) {
-              segments = [
-                ...segments.slice(0, -1),
-                { ...last, text: last.text + delta.reasoning_content },
-              ]
-            } else {
-              const key = `r${++nextId}`
-              thoughtStart.set(key, Date.now())
-              segments = [...segments, { kind: "thought", key, text: delta.reasoning_content, live: true }]
-            }
-            commit()
-          }
-
-          if (typeof delta.content === "string" && delta.content) {
-            // First visible token closes the open thought, freezing its duration.
-            const key = segments.find(
-              (s) => s.kind === "thought" && s.live,
-            )?.key
-            if (key) {
-              segments = segments.map((s) =>
-                s.kind === "thought" && s.key === key
-                  ? { ...s, live: false, durationMs: Date.now() - (thoughtStart.get(key) ?? Date.now()) }
-                  : s,
-              )
-            }
-            // Stamped on the first VISIBLE token, not on reasoning: the point of
-            // TTFT is the wait before the user sees anything.
-            if (firstTokenAt === null) firstTokenAt = Date.now()
-            // Starts a NEW text segment unless the last one is already text, so
-            // an answer after a tool call is separate from an answer before it.
-            segments = appendText(segments, delta.content)
-            commit()
-          }
-
-          for (const call of delta.tool_calls ?? []) {
-            const index = call.index ?? 0
-            const cur = toolFragments.get(index) ?? { name: "", args: "", id: "" }
-            if (call.id) cur.id = call.id
-            if (call.function?.name) cur.name = call.function.name
-            if (call.function?.arguments) cur.args += call.function.arguments
-            toolFragments.set(index, cur)
-
-            /*
-             * Show the call as it is REQUESTED, before any result exists, so the
-             * reader sees which tool is running rather than an unexplained pause.
-             * Keyed by call index so the later result completes this same row.
-             */
-            const existing = segments.findIndex(
-              (s) => s.kind === "tool" && s.callIndex === index,
-            )
-            const row: Segment = {
-              kind: "tool",
-              key: `c${index}-${cur.id || index}`,
-              name: cur.name || "tool",
-              args: cur.args,
-              callId: cur.id || undefined,
-              callIndex: index,
-            }
-            segments =
-              existing >= 0
-                ? segments.map((s, i) =>
-                    // Keep the original key so React reuses the row the user may
-                    // already have expanded, instead of remounting it closed.
-                    i === existing ? { ...row, key: s.key, ok: undefined } : s,
-                  )
-                : [...segments, row]
-            commit()
-          }
-        }
-      }
-
-      // Close any thought still open when the stream ended without visible text
-      // (a tool-only turn), so its header stops shimmering.
-      segments = segments.map((s) =>
-        s.kind === "thought" && s.live
-          ? { ...s, live: false, durationMs: Date.now() - (thoughtStart.get(s.key) ?? Date.now()) }
-          : s,
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id === pendingId) return { ...m, id: messageId }
+          if (savedPromptId && m.id === userMessageId) return { ...m, id: savedPromptId }
+          return m
+        }),
       )
 
-      const elapsed = Date.now() - started
-      commit({
-        model,
-        provider,
-        tokens: usage?.total_tokens,
-        latency: elapsed,
-        // Output-only tokens/sec: `total_tokens` includes the prompt, which would
-        // flatter the number on a long input. Same definition the dashboard's
-        // Request Log uses (outputTokens / latencyMs), so the two agree.
-        outputTokens: usage?.completion_tokens,
-        cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
-        tps: tokensPerSecond(usage?.completion_tokens, elapsed),
-        ttftMs: firstTokenAt ? firstTokenAt - started : undefined,
-      })
+      await watchRun(id, runId, messageId)
 
-      // A turn that produced no text at all but DID run tools is legitimate (the
-      // model may have answered entirely through a tool), so only say "empty"
-      // when there is genuinely nothing on screen.
-      if (segments.length === 0) {
-        segments = appendText([], "(empty response)")
-        commit()
-      }
-
-      /*
-       * Persist the turn, once it has settled.
-       *
-       * NOT inside the streaming loop: an assistant turn's segments only reach
-       * their final form when the stream ends, so writing mid-flight would store
-       * a partial transcript that a reload renders wrongly.
-       *
-       * Awaited so the sidebar's title and ordering update with the answer rather
-       * than a turn behind it. Failure is surfaced but not fatal — see below.
-       */
-      await persistTurn({ text, fileSummaries, segments, usage, elapsed, firstTokenAt, assistantOnly })
+      qc.invalidateQueries({ queryKey: ["conversations"] })
+      qc.invalidateQueries({ queryKey: ["conversation", id] })
     } catch (err: any) {
-      const errMsg = err?.message ?? "Request failed"
-      segments = appendText(segments, `Error: ${errMsg}`)
-      commit()
-      toast.error(errMsg)
+      // The optimistic assistant row is removed: an empty card with a spinner that will
+      // never fill is worse than the error it is standing in for.
+      setMessages((prev) => prev.filter((m) => m.id !== pendingId))
+      toast.error(err?.response?.data?.error?.message ?? err?.message ?? "The answer could not be generated")
     } finally {
       setIsStreaming(false)
     }
+  }
+
+
+  /**
+   * Ask for the rest of an answer that stopped.
+   *
+   * A model cannot be resumed where it stopped - the upstream stream is gone - so "continue" is a
+   * NEW turn whose history ends with the partial answer and whose prompt says not to repeat it. That
+   * is the only mechanism that actually works across a restart, and it is invisible to the reader:
+   * one click, and the words they already have stay in place.
+   */
+  const continueAnswer = async () => {
+    if (!lastAssistant) return
+    const prompt = "Continue from where you stopped. Do not repeat what you already wrote."
+    const userMessage: Message = { id: newId(), role: "user", content: prompt, createdAt: Date.now() }
+    const history = [...messages, userMessage]
+    setMessages(history)
+    await runTurn({ text: prompt, files: [], fileSummaries: [], history })
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -2388,6 +2769,16 @@ export default function QuickChat() {
      */
     if (runCommand(input)) {
       setInput("")
+      return
+    }
+
+    /*
+     * Architects' note: incognito takes plain text only. Refusing here rather than dropping the
+     * attachment silently keeps the promise visible - a file that vanished without a word would look
+     * like a bug in the upload, not like a rule of the mode.
+     */
+    if (incognito && pendingFiles.length > 0) {
+      toast.error("Incognito is plain chat. Remove the attachment or turn incognito off.")
       return
     }
 
@@ -2427,6 +2818,7 @@ export default function QuickChat() {
    * retained (see `persistTurn`), and re-uploading bytes the user already sent
    * would be a surprise.
    */
+
   const handleRegenerate = async (assistantMsg: Message) => {
     if (isStreaming) return
     const idx = messages.findIndex((m) => m.id === assistantMsg.id)
@@ -2493,13 +2885,44 @@ export default function QuickChat() {
      * be two answers to one question.
      */
     <div className="flex h-full min-h-0 flex-col">
+      {/*
+        In the app header, beside the notification bell: the mode belongs to the whole page, and the
+        composer's own row is already crowded. The label is the words, not an icon alone - "off" and
+        "on" are the difference between a logged turn and an unlogged one, and a bare eye glyph does
+        not say which one you are in.
+      */}
+      <PageHeaderActions>
+        <Button
+          type="button"
+          size="sm"
+          variant={incognito ? "default" : "ghost"}
+          aria-pressed={incognito}
+          onClick={(event) => {
+            // The circle expands from this button: the mode change started there.
+            toggleIncognito(event.currentTarget)
+            if (!incognito) toast.info("Incognito: nothing is saved to your history.")
+          }}
+          className="gap-1.5"
+        >
+          <EyeOff className="size-4" />
+          Incognito
+        </Button>
+      </PageHeaderActions>
       {messages.length === 0 ? (
         // flex-1 is load-bearing: without it this cannot absorb the free space
         // and the composer below ends up mid-page instead of at the bottom.
         <div className="flex flex-1 flex-col items-center justify-center text-muted-foreground">
-          <Zap className="h-16 w-16 mb-4 opacity-20" />
-          <p className="text-lg font-medium">Quick Chat</p>
-          <p className="text-sm">Select a provider and model, then start chatting.</p>
+          {incognito ? (
+            <EyeOff className="h-16 w-16 mb-4 opacity-20" />
+          ) : (
+            <Zap className="h-16 w-16 mb-4 opacity-20" />
+          )}
+          <p className="text-lg font-medium">{incognito ? "Incognito" : "Quick Chat"}</p>
+          <p className="text-sm">
+            {incognito
+              ? "Nothing here is saved to your history. Pick a model to start."
+              : "Select a provider and model, then start chatting."}
+          </p>
         </div>
       ) : (
         <MessageScrollerProvider autoScroll scrollPreviousItemPeek={48}>
@@ -2577,9 +3000,28 @@ export default function QuickChat() {
                                 {modelNames[msg.model ?? ""] ?? msg.model}
                               </Badge>
                             )}
+                            {/*
+                              No spinner here. It lived at the far right of this header, where it
+                              read as a stray glyph beside the answer rather than as state - and it
+                              is the wrong place for the fact anyway: a run outlives the tab that
+                              started it, so "generating" belongs on the conversation's sidebar row.
+                              The live turn already says it in place with the "Thinking…" trace row.
+                            */}
                           </MessageHeader>
                           {isUser ? (
-                            <UserBubble msg={msg} />
+                            <>
+                              <UserBubble msg={msg} />
+                              {/*
+                                The user's own turn gets the two controls that make sense on
+                                text you wrote: copy it again, and share it. Edit is NOT here
+                                yet - the transcript is append-only on the server and the
+                                client's user-message ids are generated locally, so an edit
+                                could not be saved; see the round notes in FEATURES.md.
+                              */}
+                              <div className="flex items-center justify-end gap-0.5">
+                                <UserMessageActions text={msg.content} />
+                              </div>
+                            </>
                           ) : (
                             <AssistantTurn
                               msg={msg}
@@ -2658,6 +3100,30 @@ export default function QuickChat() {
                     </MessageScrollerItem>
                   )
                 })}
+                {/*
+                  A run whose process went away leaves its words behind and no ending. This row
+                  says what happened and offers the one action that helps: continue, with the
+                  partial answer already part of the history the next turn is sent with.
+                */}
+                {cutOff ? (
+                  <div className="flex flex-wrap items-center gap-2 px-1 py-3 text-xs text-muted-foreground">
+                    <TriangleAlert className="size-3.5 shrink-0 text-amber-500" />
+                    <span>
+                      {cutOff.status === "interrupted"
+                        ? "This answer was cut off when the gateway restarted."
+                        : "This answer stopped before it finished."}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={isStreaming}
+                      onClick={() => void continueAnswer()}
+                    >
+                      Continue
+                    </Button>
+                  </div>
+                ) : null}
                   </MessageScrollerContent>
                 </MessageScrollerViewport>
                 {/*
@@ -2849,6 +3315,7 @@ export default function QuickChat() {
                   setUseSearch={setUseSearch}
                   usePython={usePython}
                   setUsePython={setUsePython}
+                  incognito={incognito}
                 />
 
                 {/*
@@ -2861,6 +3328,7 @@ export default function QuickChat() {
                   model={model}
                   setModel={setModel}
                   models={models}
+                  aliases={picker?.aliases ?? []}
                   modelNames={modelNames}
                   modelLimits={modelLimits}
                   modelThinking={modelThinking}

@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "../lib/api";
+import { writeCachedConversation } from "../lib/conversation-cache";
 
 /**
  * Conversations and saved prompts.
@@ -19,7 +20,17 @@ export interface ConversationSummary {
   folderId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** ISO timestamp when archived, or null. Drives Archive vs Restore in the row menu. */
+  archivedAt?: string | null;
   messageCount: number;
+  /**
+   * A run is active for this chat right now.
+   *
+   * Server-owned: the turn keeps generating after the reader navigates away, so the sidebar is the
+   * only surface that can say so - and it used to be drawn on the assistant MESSAGE instead
+   * (`ms-auto` in its header), where it read as a stray glyph at the far right of the reply.
+   */
+  running?: boolean;
   /**
    * Present only on a search result: whether the term was found in the title or in a
    * message, and for a message match a window of text around it.
@@ -73,6 +84,8 @@ export interface ConversationDetail extends ConversationSummary {
   temperature: number | null;
   maxTokens: number | null;
   messages: StoredMessage[];
+  /** Present when the API reports the newest run: the transcript needs its fate to offer "Continue". */
+  lastRun?: LastRun | null;
 }
 
 export interface SavedPrompt {
@@ -106,13 +119,43 @@ export interface OutgoingMessage {
  * per term. Filtering the already-loaded list in the browser would look identical for the
  * 200 most recent chats and then silently fail for the old thread that searching is for.
  */
-export function useConversations(search?: string) {
-  const term = (search ?? "").trim();
+export interface ConversationListParams {
+  /** Free text; the server matches the title or any message. */
+  search?: string;
+  /** `true` = the Archive page, `false`/absent = the sidebar. */
+  archived?: boolean;
+  sort?: "updated" | "created" | "title";
+  /** A folder id, `"none"` for unfiled, or absent for every folder. */
+  folder?: string;
+}
+
+export function useConversations(params: string | ConversationListParams = {}) {
+  /*
+   * A bare string still means "search", because that is how every caller before the
+   * Archive page passed it and a second hook for one flag would be the drift this file
+   * exists to avoid.
+   */
+  const query: ConversationListParams = typeof params === "string" ? { search: params } : params;
+  const term = (query.search ?? "").trim();
+
   return useQuery({
-    queryKey: ["conversations", term],
+    queryKey: [
+      "conversations",
+      term,
+      query.archived ? "archived" : "active",
+      query.sort ?? "updated",
+      query.folder ?? "all",
+    ],
     queryFn: () =>
       api
-        .get("/conversations", { params: term ? { search: term } : {} })
+        .get("/conversations", {
+          params: {
+            ...(term ? { search: term } : {}),
+            ...(query.archived ? { archived: "1" } : {}),
+            ...(query.sort ? { sort: query.sort } : {}),
+            ...(query.folder ? { folder: query.folder } : {}),
+          },
+        })
         .then((r) => r.data.data as ConversationSummary[]),
     // Refetch on focus: a conversation opened in another tab should appear here
     // rather than the list going quietly stale.
@@ -120,11 +163,31 @@ export function useConversations(search?: string) {
   });
 }
 
+/** The newest run's fate, when the API reports one: what tells the transcript it was cut off. */
+export interface LastRun {
+  id: string
+  status: string
+  error: string | null
+}
+
 export function useConversation(id: string | null) {
   return useQuery({
     queryKey: ["conversation", id],
-    queryFn: () =>
-      api.get(`/conversations/${id}`).then((r) => r.data.data as ConversationDetail),
+    queryFn: async () => {
+      const detail = await api.get(`/conversations/${id}`).then((r) => r.data.data as ConversationDetail);
+      /*
+       * Write through to the device. Not awaited and never able to fail the fetch: the
+       * cache exists to make the NEXT open instant, and a browser that refuses to store
+       * cannot be allowed to break the one that is happening now.
+       */
+      void writeCachedConversation({
+        id: detail.id,
+        updatedAt: detail.updatedAt,
+        savedAt: Date.now(),
+        detail,
+      });
+      return detail;
+    },
     // Nothing to fetch without an id; the chat starts a new one on first send.
     enabled: !!id,
   });
@@ -154,6 +217,8 @@ export function useUpdateConversation() {
       maxTokens?: number | null;
       /** `null` unfiles the chat; omit to leave it where it is. */
       folderId?: string | null;
+      /** Archive or restore. Metadata, like the rest: it does not move `updatedAt`. */
+      archived?: boolean;
     }) => api.patch(`/conversations/${id}`, patch).then((r) => r.data.data),
     onSuccess: (_d, vars) => {
       qc.invalidateQueries({ queryKey: ["conversations"] });

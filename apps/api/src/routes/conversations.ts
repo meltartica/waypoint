@@ -11,6 +11,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
+import { conversationQuery, type ConversationSort } from "../services/conversation-query.js";
+import { BARE_QUESTION, headline, titleFrom } from "../services/conversation-text.js";
 import { decryptSafe } from "../services/personal-crypto.js";
 import { logger } from "@waypoint/utils";
 
@@ -18,70 +20,6 @@ export const conversationRoutes = new Hono();
 
 conversationRoutes.use("*", authMiddleware);
 
-/**
- * Questions that cannot title anything on their own.
- *
- * "hi" and "why?" are the whole message, so a title made from them says nothing
- * about the thread. They are the cases where the model's own first line is the
- * only text in the conversation that identifies it.
- */
-const BARE_QUESTION = /^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|cool|help|test|why|what|how|who|when|where|\?+)[!.?\s]*$/i;
-
-/**
- * Reduce a reply to the one line that can serve as a title.
- *
- * Markdown is stripped rather than escaped: a title reading "**Here** is the
- * `answer`" is worse than the same words without the dressing, and the sidebar
- * has no renderer for it. The gateway's own `[1]` citation chips go too, because
- * a link number in a title is noise.
- */
-function headline(text: string): string {
-  const flat = String(text ?? "")
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[\d+\]/g, " ")
-    .replace(/^[#>\-*+\d.\s]+/gm, " ")
-    .replace(/[*_~]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!flat) return "";
-
-  /* The first sentence, when it ends early enough to be a title. Otherwise the
-   * whole first block, which the length cut below trims properly. */
-  const stop = flat.search(/[.!?](\s|$)/);
-  if (stop > 0 && stop <= 60) return flat.slice(0, stop);
-  return flat;
-}
-
-/**
- * Derive a title from the first turn: what the person asked, and what came back.
- *
- * The question is preferred, because it is the words the person will recognise in
- * the sidebar. The reply is used only when the question cannot stand as a title —
- * under three words, under a dozen characters, or a bare greeting — in which case
- * the opening of the answer is the only text that names the topic.
- *
- * Trimmed at a word boundary rather than mid-word: a title ending "explain how
- * the gatewa" reads like a bug. Newlines collapse first, because a pasted
- * multi-line message would otherwise put a line break in the sidebar.
- */
-function titleFrom(userText: string, answerText?: string): string {
-  const asked = String(userText ?? "").replace(/\s+/g, " ").trim();
-  const words = asked.split(" ").filter(Boolean);
-  const thin = words.length < 3 || asked.length < 12 || BARE_QUESTION.test(asked);
-
-  const flat = (thin ? headline(answerText ?? "") || asked : asked).trim();
-  if (!flat) return "New chat";
-  if (flat.length <= 60) return flat;
-
-  const cut = flat.slice(0, 60);
-  const lastSpace = cut.lastIndexOf(" ");
-  return `${(lastSpace > 30 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
-}
-
-/** Shape a conversation row for the list, without loading its messages. */
 function listItem(row: {
   id: string;
   title: string;
@@ -89,6 +27,7 @@ function listItem(row: {
   folderId: string | null;
   createdAt: Date;
   updatedAt: Date;
+  archivedAt?: Date | null;
   _count?: { messages: number };
 }) {
   return {
@@ -98,6 +37,7 @@ function listItem(row: {
     folderId: row.folderId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    archivedAt: row.archivedAt ?? null,
     messageCount: row._count?.messages ?? 0,
   };
 }
@@ -515,19 +455,14 @@ conversationRoutes.get("/", async (c) => {
     return c.json({ success: false, error: { code: "INVALID_SEARCH", message: "That search is too long." } }, 400);
   }
 
+  // `?archived=1` is the Archive page; `?sort=`/`?folder=` are its filters, and the rules
+  // live in `services/conversation-query.ts` so the two views cannot disagree.
+  const sort = (c.req.query("sort") ?? "updated") as ConversationSort;
+  const { where, orderBy } = conversationQuery({ userId, search: query, archived: c.req.query("archived") === "1", sort, folder: c.req.query("folder") ?? undefined });
+
   const rows = await prisma.conversation.findMany({
-    where: query
-      ? {
-          userId,
-          OR: [
-            { title: { contains: query, mode: "insensitive" } },
-            { messages: { some: { content: { contains: query, mode: "insensitive" } } } },
-          ],
-        }
-      : { userId },
-    // Pinned first, then most-recently-used. `updatedAt` moves when a message is
-    // appended, so this is "recently active", which is what a history list means.
-    orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }],
+    where,
+    orderBy,
     include: {
       _count: { select: { messages: true } },
       // One matching message is enough to build the snippet. `take: 1` keeps the
@@ -539,10 +474,21 @@ conversationRoutes.get("/", async (c) => {
     take: 200,
   });
 
+  // Which chats are generating right now: one query for the page, and the fact belongs to the
+  // conversation (the sidebar is where a background run must be visible), not to a message header.
+  const running = new Set(
+    (
+      await prisma.conversationRun.findMany({
+        where: { userId, status: "running" },
+        select: { conversationId: true },
+      })
+    ).map((row) => row.conversationId),
+  );
+
   return c.json({
     success: true,
     data: rows.map((row) => {
-      const item = listItem(row);
+      const item = { ...listItem(row), running: running.has(row.id) };
       if (!query) return item;
       const hit = (row as { messages?: { content: string; role: string }[] }).messages?.[0];
       const titleHit = row.title.toLowerCase().includes(query.toLowerCase());
@@ -596,11 +542,23 @@ conversationRoutes.get("/:id", async (c) => {
     return c.json({ success: false, error: { code: "NOT_FOUND", message: "Conversation not found." } }, 404);
   }
 
+  /*
+   * The newest run, so the transcript knows whether the answer above it was cut off. Only the fate
+   * is read - status and error - because the client already has the text, and a run's provider and
+   * model ride the message row it wrote.
+   */
+  const lastRun = await prisma.conversationRun.findFirst({
+    where: { conversationId: id },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, status: true, error: true },
+  });
+
   return c.json({
     success: true,
     data: {
       ...listItem({ ...conversation, _count: { messages: conversation.messages.length } }),
       systemPrompt: conversation.systemPrompt,
+      lastRun,
       temperature: conversation.temperature,
       maxTokens: conversation.maxTokens,
       messages: conversation.messages.map((m) => ({
@@ -646,6 +604,8 @@ conversationRoutes.patch("/:id", async (c) => {
        * taken back OUT of a folder.
        */
       folderId: z.string().nullable().optional(),
+      // Metadata like the rest: `true` stamps `archivedAt`, `false` clears it.
+      archived: z.boolean().optional(),
     })
     .safeParse(body);
 
@@ -694,6 +654,7 @@ conversationRoutes.patch("/:id", async (c) => {
       ...(parsed.data.temperature !== undefined ? { temperature: parsed.data.temperature } : {}),
       ...(parsed.data.maxTokens !== undefined ? { maxTokens: parsed.data.maxTokens } : {}),
       ...(parsed.data.folderId !== undefined ? { folderId: parsed.data.folderId } : {}),
+      ...(parsed.data.archived !== undefined ? { archivedAt: parsed.data.archived ? new Date() : null } : {}),
       /*
        * Everything above is METADATA, not activity, so `updatedAt` is pinned to
        * the value just read instead of being bumped by `@updatedAt`.

@@ -1,17 +1,21 @@
 "use client"
 
 import * as React from "react"
-import { useNavigate } from "react-router-dom"
-import { ArrowLeftIcon, SearchIcon, ZapIcon } from "lucide-react"
+import { Link, useNavigate } from "react-router-dom"
+import { ArchiveIcon, ArrowLeftIcon, SearchIcon, ZapIcon } from "lucide-react"
 
 import { ChatHistory } from "@/components/chat-history"
 import { ChatSearchDialog } from "@/components/chat-search"
 import { NavSecondary, type NavSecondaryItem } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
 import { useConversationSelection } from "@/lib/conversation-selection"
+import { setIncognitoMode, useIncognitoMode } from "@/lib/incognito-mode"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { documentUrl } from "@/lib/origins"
 import { useMe } from "@/hooks/useApi"
+import { canUseConsole } from "@waypoint/types"
 import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
 import {
   Sidebar,
   SidebarContent,
@@ -57,23 +61,60 @@ import {
  * idiom and with the same placement — `mt-auto` inside `SidebarContent`, right
  * above the user row — so "leave chat" sits in the same spot on both shells.
  */
-const backToConsole: NavSecondaryItem[] = [
-  {
-    title: "Back to Console",
-    // The other DOCUMENT, on its own origin (`/origins.js`): an absolute URL
-    // when the console is served from :3000, a relative path otherwise. It is a
-    // navigation, not a route change - see `NavSecondary`.
-    url: documentUrl("console", "/console"),
-    icon: <ArrowLeftIcon />,
-  },
-]
+function backToConsole(enabled: boolean): NavSecondaryItem[] {
+  if (!enabled) return [];
+  return [
+    {
+      title: "Back to Console",
+      // The other DOCUMENT, on its own origin (`/origins.js`): an absolute URL
+      // when the console is served from :3000, a relative path otherwise. It is a
+      // navigation, not a route change - see `NavSecondary`.
+      url: documentUrl("console", "/"),
+      icon: <ArrowLeftIcon />,
+    },
+  ];
+}
+
+/**
+ * What the conversation column says while incognito is on.
+ *
+ * It is not an empty list with a note - the list is GONE, because a row that looks clickable in a
+ * private mode is a promise it cannot keep. What replaces it is the contract: nothing written, nothing
+ * in history, nothing captured, and the way back out.
+ */
+function ChatHistoryIncognito({ onExit }: { onExit: () => void }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 p-2">
+      <Empty className="border">
+        <EmptyHeader>
+          <EmptyTitle>Incognito</EmptyTitle>
+          <EmptyDescription>
+            Chats here are not saved. Nothing appears in your history, and no memory is captured.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+      <Button type="button" variant="outline" size="sm" onClick={onExit} className="w-full">
+        Back to my chats
+      </Button>
+    </div>
+  )
+}
 
 export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { data: me, isLoading: meLoading } = useMe()
   const { activeId, open } = useConversationSelection()
   const { isMobile, setOpenMobile } = useSidebar()
+  const incognito = useIncognitoMode()
   const navigate = useNavigate()
   const [searchOpen, setSearchOpen] = React.useState(false)
+
+  /*
+   * Leaving incognito from the sidebar returns to the saved chats rather than to a blank page: the
+   * panel's button is the way out, and "which chat was I in before" is the only sensible answer.
+   */
+  const enterChat = () => {
+    setIncognitoMode(false)
+  }
   const user = {
     name: me?.name ?? "Waypoint User",
     email: me?.email ?? "user@example.com",
@@ -94,13 +135,13 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
    * Pick a conversation AND make sure chat is the page on screen.
    *
    * The selection lives in a shared store, which the chat page reads - but
-   * `/chat/tasks` and `/chat/skills` render their own pages, so selecting a
+   * `/tasks` and `/skills` render their own pages, so selecting a
    * thread from there changed the store and nothing else: the sidebar row
    * highlighted and the page stayed put, which reads as being stuck.
    */
   const openConversation = (id: string | null) => {
     open(id)
-    navigate("/chat")
+    navigate("/")
   }
 
   return (
@@ -116,28 +157,43 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
             below, so it costs the conversation list no height at all.
           */}
           <SidebarMenuItem className="flex items-center gap-1">
+            {/*
+              The brand goes HOME, not to the console.
+              
+              It was an `<a>` to the console origin, so clicking the logo of the chat shell
+              threw you out of chat - a brand click is "start over here", on every app this
+              one is modelled on. Crossing shells has its own labelled row at the foot.
+            */}
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
-              render={<a href={documentUrl("console", "/console")} />}
-              aria-label="Waypoint console"
+              render={<Link to="/" />}
+              aria-label="Waypoint chat, back to your chats"
             >
               <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                 <ZapIcon className="size-4" />
               </div>
               <span className="text-base font-semibold">Waypoint</span>
+              {/* Which shell this is. Both look alike, and the origin is the only difference. */}
+              {/* The row's own `gap-2` spaces these; an extra margin made the gap visibly wider. */}
+              <Badge variant="secondary" className="-ms-1 text-[10px] font-normal">
+                Chat
+              </Badge>
             </SidebarMenuButton>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="shrink-0"
-              aria-label="Search"
-              title="Search chats, messages and documents"
-              onClick={openSearch}
-            >
-              <SearchIcon className="size-4" />
-            </Button>
+            {/* Search reads saved chats and messages, so it has nothing to search in incognito. */}
+            {incognito ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0"
+                aria-label="Search"
+                title="Search chats, messages and documents"
+                onClick={openSearch}
+              >
+                <SearchIcon className="size-4" />
+              </Button>
+            )}
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -150,14 +206,31 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
         section headers out from under the surface they stick to.
       */}
       <SidebarContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <ChatHistory
-          activeId={activeId}
-          onSelect={openConversation}
-          onNew={() => openConversation(null)}
-          onOpenTasks={() => navigate("/chat/tasks")}
-          onOpenSkills={() => navigate("/chat/skills")}
+        {/*
+          In incognito the history is not SHOWN, not merely not written: a list of saved chats beside
+          a private conversation invites a click that would leave the mode without saying so. The
+          panel says what the mode does, which is the only thing the column can usefully say when it
+          has nothing to list.
+        */}
+        {incognito ? (
+          <ChatHistoryIncognito onExit={enterChat} />
+        ) : (
+          <ChatHistory
+            activeId={activeId}
+            onSelect={openConversation}
+            onNew={() => openConversation(null)}
+            onOpenTasks={() => navigate("/tasks")}
+            onOpenSkills={() => navigate("/skills")}
+          />
+        )}
+        {/*
+          Hidden for a chat-only account: every console page is gated by its own
+          permission, so the link would lead to a dashboard that 403s.
+        */}
+        <NavSecondary
+          items={backToConsole(canUseConsole(me?.permissions ?? []))}
+          className="mt-auto"
         />
-        <NavSecondary items={backToConsole} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>
         {/*
@@ -167,7 +240,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
         <NavUser
           user={user}
           loading={meLoading}
-          onOpenSettings={() => navigate("/chat/settings/instructions")}
+          onOpenSettings={() => navigate("/settings/instructions")}
         />
       </SidebarFooter>
     </Sidebar>
@@ -181,7 +254,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
       open={searchOpen}
       onOpenChange={setSearchOpen}
       onOpenConversation={(id) => openConversation(id)}
-      onOpenDocument={() => navigate("/chat/settings/knowledge")}
+      onOpenDocument={() => navigate("/settings/knowledge")}
     />
   </>
   )

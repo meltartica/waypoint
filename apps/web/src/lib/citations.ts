@@ -104,8 +104,14 @@ export function buildCitationIndex(contents: string[]): CitationIndex {
   return index
 }
 
-/** `[3]` with nothing after the bracket. */
-const BARE_BRACKET = /\[(\d{1,3})\](?!\()/g
+/**
+ * `[3]` with nothing after the bracket, and the FULLWIDTH spelling `【3】`.
+ *
+ * The second one is not decoration: a model writing Chinese (or one that simply picked up the style)
+ * emits U+3010/U+3011, and a citation the parser does not recognise is dead text in the middle of a
+ * reply - the reported "there is a [4] but it is not linked to the sources".
+ */
+const BARE_BRACKET = /(?:\[|\u3010)(\d{1,3})(?:\]|\u3011)(?!\()/g
 
 /**
  * Turn the model's bare `[1]`, `[2]` tokens into real markdown links.
@@ -137,6 +143,7 @@ export function citeMarkdown(markdown: string, index: CitationIndex): string {
         if (before === "!" || before === "\\") return match
         const source = primaryCitation(index.get(Number(digits)) ?? [])
         if (!source) return match
+        // Always re-emitted with ASCII brackets: the chips are the app's, not the model's.
         return `[${digits}](${source.url})`
       })
     })

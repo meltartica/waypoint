@@ -1,26 +1,21 @@
 "use client"
 
 import * as React from "react"
-import {
-  FileText,
-  MessagesSquare,
-  MessageSquare,
-  Search as SearchIcon,
-  X,
-} from "lucide-react"
+import { FileText, Filter, MessagesSquare, MessageSquare, X } from "lucide-react"
 
 import api from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Skeleton } from "@/components/ui/skeleton"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { Badge } from "@/components/ui/badge"
 import {
-  ResponsiveDialog,
-  ResponsiveDialogContent,
-  ResponsiveDialogHeader,
-  ResponsiveDialogTitle,
-} from "@/components/ui/responsive-dialog"
+  Command,
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from "@/components/ui/command"
 
 /*
  * Chat search.
@@ -39,11 +34,17 @@ import {
  *  - Requests are debounced (200ms) and stale ones are aborted by sequence
  *    number, so a fast typist never sees an older answer overwrite a newer one.
  *
- * The shell is the repo's `ResponsiveDialog`: a centred dialog on a desktop, a
- * bottom drawer on a phone, with snap points so the sheet can sit at half height
- * while typing and be pulled up to read results.
+ * The shell is a `CommandDialog` - a command palette, not a drawer.
+ *
+ * Two reasons. The drawer existed to host a scope picker above a text field, and that picker was the
+ * wrong control: a person searching for "hydrogen" does not know whether it was in a title, a message
+ * or a document, and choosing first means guessing before seeing. A palette searches EVERY scope at
+ * once and groups the answer by kind, which is both fewer taps and the idiom the component is for.
+ * And `Command` brings arrow-key navigation, Enter to open, and `⌘K`-style focus management that the
+ * hand-rolled rows never had.
  */
 
+/** The API still takes a scope; the palette always asks for `all` and groups the answer. */
 export type SearchScope = "all" | "chats" | "messages" | "documents"
 
 export interface SearchItem {
@@ -65,8 +66,8 @@ type CacheEntry = { at: number; items: SearchItem[] }
 const memoryCache = new Map<string, CacheEntry>()
 let cacheHydrated = false
 
-function cacheKey(scope: SearchScope, query: string): string {
-  return `${scope}:${query.trim().toLowerCase()}`
+function cacheKey(query: string): string {
+  return query.trim().toLowerCase()
 }
 
 function hydrateCache(): void {
@@ -111,11 +112,11 @@ function formatResultDate(value: string): string {
     : date.toLocaleDateString("en-US", { month: "short", day: "numeric" })
 }
 
-const SCOPES: { id: SearchScope; label: string; hint: string }[] = [
-  { id: "all", label: "All", hint: "Search chats, messages and documents" },
-  { id: "chats", label: "Chats", hint: "Search conversation titles" },
-  { id: "messages", label: "Messages", hint: "Search what was said in every conversation" },
-  { id: "documents", label: "Documents", hint: "Search your knowledge entries" },
+/** One group per kind, in the order a search should read: the thread, then what was said, then notes. */
+const GROUPS: { kind: SearchItem["kind"]; heading: string }[] = [
+  { kind: "chat", heading: "Chats" },
+  { kind: "message", heading: "Messages" },
+  { kind: "document", heading: "Documents" },
 ]
 
 /**
@@ -154,56 +155,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{parts}</>
 }
 
-function ResultRow({
-  item,
-  query,
-  onOpen,
-}: {
-  item: SearchItem
-  query: string
-  onOpen: (item: SearchItem) => void
-}) {
-  const Icon = item.kind === "document" ? FileText : item.kind === "message" ? MessageSquare : MessagesSquare
-  return (
-    <button
-      type="button"
-      onClick={() => onOpen(item)}
-      className="flex w-full items-start gap-3 rounded-md px-2 py-2 text-start transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none"
-    >
-      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-        <Icon className="size-4" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium">
-          <Highlight text={item.title} query={query} />
-        </span>
-        {item.snippet ? (
-          <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
-            <Highlight text={item.snippet} query={query} />
-          </span>
-        ) : null}
-      </span>
-      <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">{formatResultDate(item.date)}</span>
-    </button>
-  )
-}
 
-function SkeletonRows() {
-  return (
-    <div className="space-y-1 px-1">
-      {Array.from({ length: 5 }).map((_, i) => (
-        <div key={i} className="flex items-start gap-3 px-1 py-2">
-          <Skeleton className="size-8 shrink-0 rounded-md" />
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <Skeleton className="h-3.5 w-2/5 rounded-sm" />
-            <Skeleton className="h-3 w-4/5 rounded-sm" />
-          </div>
-          <Skeleton className="h-3 w-10 shrink-0 rounded-sm" />
-        </div>
-      ))}
-    </div>
-  )
-}
 
 export function ChatSearchDialog({
   open,
@@ -216,8 +168,16 @@ export function ChatSearchDialog({
   onOpenConversation: (id: string) => void
   onOpenDocument: (id: string) => void
 }) {
-  const [scope, setScope] = React.useState<SearchScope>("all")
   const [query, setQuery] = React.useState("")
+  /**
+   * Which kind is being shown, or null for all of them.
+   *
+   * A filter of the palette rather than of the server: `scope=all` already returned every kind in one
+   * round trip (that is what made this a palette), so narrowing to Chats is a local decision that costs
+   * nothing and can be undone without another request. The badge on the input says which filter is in
+   * force, because a list that is quietly missing rows is the worst kind of filter.
+   */
+  const [filter, setFilter] = React.useState<SearchItem["kind"] | null>(null)
   const [items, setItems] = React.useState<SearchItem[] | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
@@ -228,8 +188,8 @@ export function ChatSearchDialog({
   }, [])
 
   /*
-   * One effect owns the fetch: it reads the cache first (synchronously, so a hit
-   * paints in the same frame) and only then schedules the debounced request.
+   * One effect owns the fetch: it reads the cache first (synchronously, so a hit paints in the same
+   * frame) and only then schedules the debounced request.
    */
   React.useEffect(() => {
     if (!open) return
@@ -241,7 +201,7 @@ export function ChatSearchDialog({
       return
     }
 
-    const key = cacheKey(scope, trimmed)
+    const key = cacheKey(trimmed)
     const hit = memoryCache.get(key)
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
       setItems(hit.items)
@@ -256,9 +216,8 @@ export function ChatSearchDialog({
 
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.get("/conversations/search", {
-          params: { q: trimmed, scope },
-        })
+        // `scope: "all"` always: the palette groups by kind instead of asking which corpus first.
+        const res = await api.get("/conversations/search", { params: { q: trimmed, scope: "all" } })
         if (seq !== requestSeq.current) return
         const next = (res.data?.data?.items ?? []) as SearchItem[]
         memoryCache.set(key, { at: Date.now(), items: next })
@@ -274,7 +233,7 @@ export function ChatSearchDialog({
     }, 200)
 
     return () => window.clearTimeout(timer)
-  }, [open, scope, query])
+  }, [open, query])
 
   const handleOpen = (item: SearchItem) => {
     onOpenChange(false)
@@ -282,98 +241,139 @@ export function ChatSearchDialog({
     else onOpenDocument(item.id)
   }
 
-  const activeScope = SCOPES.find((s) => s.id === scope) ?? SCOPES[0]
+  const matching = (items ?? []).filter((item) => !filter || item.kind === filter)
+  const grouped = GROUPS.map((group) => ({
+    ...group,
+    rows: matching.filter((item) => item.kind === group.kind),
+  })).filter((group) => group.rows.length > 0)
+
+  const filterLabel = filter ? (GROUPS.find((group) => group.kind === filter)?.heading ?? filter) : null
 
   return (
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange} snapPoints={[0.5, 0.92]}>
-      <ResponsiveDialogContent className="sm:max-w-xl">
-        <ResponsiveDialogHeader>
-          <ResponsiveDialogTitle>Search</ResponsiveDialogTitle>
-        </ResponsiveDialogHeader>
+    <CommandDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Search"
+      description="Search chats, messages and documents"
+      className="sm:max-w-xl [&_[data-slot=dialog-content]]:p-0"
+    >
+      {/*
+        `shouldFilter={false}`: the results are the SERVER's. cmdk's own filter is a substring match
+        over rendered text, which would hide a row the server matched on a word the snippet trimmed.
 
-        <div className="flex min-h-0 flex-col gap-3 px-4 pb-4">
-          {/*
-            The scope filters come BEFORE the field: which corpus you are
-            searching decides what a result even means, so it is picked first.
-
-            A `ToggleGroup`, not a `ButtonGroup`: these buttons toggle a STATE
-            (which scope is active) rather than performing an action, and the
-            component docs draw exactly that line. `spacing={0}` joins the
-            segments into one control, and the group is single-select so a scope
-            is always chosen - clicking the active segment must not clear it.
-          */}
-          <ToggleGroup
-            aria-label="Search scope"
-            value={[scope]}
-            onValueChange={(value) => {
-              if (value.length > 0) setScope(value[0] as SearchScope)
-            }}
-            variant="outline"
-            spacing={0}
-            className="w-full"
+        `Command` is the context every part below needs - `CommandDialog` only supplies the dialog.
+      */}
+      <Command shouldFilter={false}>
+      <div className="relative">
+        <CommandInput
+          value={query}
+          onValueChange={setQuery}
+          // Room for the badge, so typed text never runs under it.
+          className={filter ? "pe-24" : undefined}
+          placeholder="Search chats, messages and documents…"
+        />
+        {/* The applied filter, where the query is - with its own way out. */}
+        {filterLabel ? (
+          <Badge
+            variant="secondary"
+            className="absolute end-2 top-1/2 -translate-y-1/2 gap-1 text-[10px] font-normal"
           >
-            {SCOPES.map((entry) => (
-              <ToggleGroupItem
-                key={entry.id}
-                value={entry.id}
-                title={entry.hint}
-                className="flex-1"
+            {filterLabel}
+            <button
+              type="button"
+              onClick={() => setFilter(null)}
+              aria-label={`Clear the ${filterLabel} filter`}
+              className="rounded-sm opacity-70 transition-opacity hover:opacity-100"
+            >
+              <X className="size-3" />
+            </button>
+          </Badge>
+        ) : null}
+      </div>
+      {/*
+        `shouldFilter={false}`: the results are the SERVER's. Command's own filter is a substring match
+        over the rendered text, which would hide a row the server matched on a word in a message body
+        that the snippet happens to have trimmed.
+      */}
+      <CommandList className="max-h-[50dvh]">
+        {/*
+          The filters are items, not chips above the field: the palette is keyboard-driven, and an item
+          is reachable with the arrow keys like every row below it. Only the kinds actually present are
+          offered, so a filter that would empty the list is never proposed.
+        */}
+        {!loading && (items?.length ?? 0) > 0 ? (
+          <CommandGroup heading="Filter">
+            {GROUPS.filter(
+              (group) => group.kind !== filter && (items ?? []).some((item) => item.kind === group.kind),
+            ).map((group) => (
+              <CommandItem
+                key={`filter:${group.kind}`}
+                value={`filter:${group.kind}`}
+                onSelect={() => setFilter(group.kind)}
+                className="gap-2"
               >
-                {entry.label}
-              </ToggleGroupItem>
+                <Filter className="size-3.5 text-muted-foreground" />
+                Only {group.heading.toLowerCase()}
+                <span className="ms-auto text-[11px] tabular-nums text-muted-foreground">
+                  {(items ?? []).filter((item) => item.kind === group.kind).length}
+                </span>
+              </CommandItem>
             ))}
-          </ToggleGroup>
+          </CommandGroup>
+        ) : null}
 
-          <div className="relative flex items-center">
-            <SearchIcon className="pointer-events-none absolute start-2.5 size-4 text-muted-foreground" />
-            <Input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={activeScope.hint}
-              aria-label={activeScope.hint}
-              className="ps-8 pe-9"
-            />
-            {query.length > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="absolute end-1"
-                onClick={() => setQuery("")}
-                aria-label="Clear"
-                title="Clear"
-              >
-                <X className="size-4" />
-              </Button>
-            )}
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            {loading ? (
-              <SkeletonRows />
-            ) : failed ? (
-              <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-                Search failed. Try again.
-              </p>
-            ) : items === null ? (
-              <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-                Type to search {activeScope.label.toLowerCase()}.
-              </p>
-            ) : items.length === 0 ? (
-              <p className={cn("px-2 py-6 text-center text-xs text-muted-foreground")}>
-                Nothing matches &ldquo;{query.trim()}&rdquo; in {activeScope.label.toLowerCase()}.
-              </p>
-            ) : (
-              <div className="space-y-0.5">
-                {items.map((item) => (
-                  <ResultRow key={`${item.kind}:${item.id}`} item={item} query={query} onOpen={handleOpen} />
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </ResponsiveDialogContent>
-    </ResponsiveDialog>
+        {loading ? (
+          <div className="py-6 text-center text-xs text-muted-foreground">Searching…</div>
+        ) : failed ? (
+          <CommandEmpty>Search failed. Try again.</CommandEmpty>
+        ) : items === null ? (
+          <CommandEmpty>Type to search chats, messages and documents.</CommandEmpty>
+        ) : items.length === 0 ? (
+          <CommandEmpty>Nothing matches “{query.trim()}”.</CommandEmpty>
+        ) : matching.length === 0 ? (
+          <CommandEmpty>
+            Nothing in {filterLabel?.toLowerCase() ?? "this filter"} matches “{query.trim()}”.
+          </CommandEmpty>
+        ) : (
+          grouped.map((group, index) => (
+            <React.Fragment key={group.kind}>
+              {index > 0 ? <CommandSeparator /> : null}
+              <CommandGroup heading={group.heading}>
+                {group.rows.map((item) => {
+                  const Icon =
+                    item.kind === "document" ? FileText : item.kind === "message" ? MessageSquare : MessagesSquare
+                  return (
+                    <CommandItem
+                      key={`${item.kind}:${item.id}`}
+                      value={`${item.kind}:${item.id}`}
+                      onSelect={() => handleOpen(item)}
+                      className="items-start gap-3 py-2"
+                    >
+                      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                        <Icon className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">
+                          <Highlight text={item.title} query={query} />
+                        </span>
+                        {item.snippet ? (
+                          <span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+                            <Highlight text={item.snippet} query={query} />
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">
+                        {formatResultDate(item.date)}
+                      </span>
+                    </CommandItem>
+                  )
+                })}
+              </CommandGroup>
+            </React.Fragment>
+          ))
+        )}
+      </CommandList>
+      </Command>
+    </CommandDialog>
   )
 }
