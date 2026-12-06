@@ -6,7 +6,7 @@ import { guardedController } from "../services/stream-response.js";
 import { isGatewayPolicyError } from "../services/policy-error.js";
 import { buildModelCatalog } from "../services/model-catalog.js";
 import { lastUserText, personalPrompt } from "../services/prompt-personalization.js";
-import { recordQuickAnswerUse } from "./quick-answers.js";
+import { recordQuickAnswerUse } from "../services/quick-answer-match.js";
 import type { Message } from "@waypoint/types";
 
 export const geminiRoutes = new Hono();

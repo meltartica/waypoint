@@ -95,7 +95,7 @@ export function inFlightSnapshot(): {
  * cheap traffic to protect an expensive resource that is not in use.
  */
 function generationProtocol(path: string): Protocol | null {
-  if (path === "/v1/chat/completions" || path === "/v1/responses") return "openai";
+  if (path === "/v1/chat/completions" || path === "/v1/responses" || path === "/chat/incognito") return "openai";
   if (path === "/v1/messages") return "anthropic";
   // `/v1beta/models/<model>:generateContent` and `:streamGenerateContent`. The
   // listing and countTokens are separate paths and cost nothing.

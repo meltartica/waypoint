@@ -8,23 +8,13 @@ import {
 import type { RouteObserver } from "@waypoint/adapters";
 import type { ChatRequest, ChatResponse, StreamEvent, ToolCall, ToolDefinition, TokenUsage, FallbackChain } from "@waypoint/types";
 import { prisma } from "./prisma.js";
-import { classifyAccountFailure, partitionQuarantined, quarantineAccount } from "./account-health.js";
+import { routableAccounts, routingObserver, type RoutingStats } from "./routing-pool.js";
 import { GatewayPolicyError, isGatewayPolicyError } from "./policy-error.js";
-import { nativeProvidersForModel } from "./model-catalog.js";
+import { nativeProvidersForModel } from "./native-providers.js";
+import { modelTakesTools } from "./model-capabilities.js";
 import { providerOverridesFor, type ProviderOverride } from "./provider-config.js";
 import { planRouting, type RoutingPlan } from "./routing.js";
 import { aliasIndex, resolveAliasFrom, type ModelAlias } from "./model-aliases.js";
-import { replayableBody } from "./request-replay.js";
-import {
-  bumpCounters,
-  cacheKeyFor,
-  lookupCache,
-  recordMiss,
-  recordStore,
-  storeCache,
-  type CachedAnswer,
-  type CacheMatch,
-} from "./prompt-cache.js";
 import { logRequest, touchAccountUse, type RequestLogEntry } from "./request-log.js";
 import { TokenCounter } from "@waypoint/adapters";
 import { logger } from "@waypoint/utils";
@@ -37,7 +27,13 @@ import {
   runToolCalls,
 } from "./mcp-agent.js";
 import { WEB_SEARCH_TOOL } from "./web-search.js";
+import { FETCH_URL_TOOL } from "./web-fetch.js";
+import { REMEMBER_TOOL } from "./memory-tool.js";
+import { KNOWLEDGE_SEARCH_TOOL, hasKnowledge } from "./knowledge-tool.js";
+import { personalizationEnabled } from "../routes/personalization.js";
 import { PYTHON_TOOL } from "./python-sandbox.js";
+import { CREATE_DOCUMENT_TOOL } from "./document-tool.js";
+import { unavailableModels } from "./account-model-check.js";
 
 const tokenCounter = new TokenCounter();
 
@@ -154,104 +150,6 @@ interface StreamPass {
   fallback: boolean;
 }
 
-/**
- * Narrow the routing pool to accounts that actually list the requested model.
- *
- * The router walks accounts **in order** and only moves on when one FAILS, so a
- * model that most accounts do not serve paid the full cost of every wrong
- * attempt first. Measured on a real request: codex 400, opencode_zen 403,
- * mistral 400, groq 404 — and with `maxRetries: 2` plus 500ms→1000ms backoff
- * each, that was **~10 seconds before the working provider was even contacted**.
- * The stream itself was fine; the entire wait happened before it started, which
- * is why reasoning appeared to arrive only once the reply had finished. Cutting
- * it took first-token latency from 11.2s to 2.3s.
- *
- * **Filtered, and deliberately so.** Hoisting the capable account to the front
- * does NOT work here: `orderAccounts` under `round_robin` rotates the array by a
- * cursor (`[...active.slice(idx), ...active.slice(0, idx)]`), so a hoisted
- * account lands at the BACK on most calls and the penalty returns. A filtered
- * pool is rotation-invariant — rotating a one-element array is a no-op.
- *
- * The accounts dropped here provably cannot serve the model: they answered
- * 400/403/404, not a transient error, so retrying them buys only the wait. The
- * cost of the trade is that a STALE synced list could hide an account that would
- * have worked; that surfaces as a clear provider error rather than a wrong
- * answer, and the sync keeps those lists current.
- *
- * When nothing claims the model the full pool is used, so an unsynced or
- * freshly-added model routes exactly as it did before.
- */
-function capableAccounts<T extends { models: unknown }>(accounts: T[], model: string): T[] {
-  const capable = accounts.filter((a) =>
-    Array.isArray(a.models) ? (a.models as string[]).includes(model) : false,
-  );
-  if (capable.length === 0 || capable.length === accounts.length) return accounts;
-
-  logger.debug(
-    `Routing ${model}: ${capable.length}/${accounts.length} account(s) list it; skipping the rest.`,
-  );
-  return capable;
-}
-
-/** Prisma account row, as returned by `prisma.account.find*`. */
-type AccountRow = Awaited<ReturnType<typeof prisma.account.findFirstOrThrow>>;
-
-/**
- * Per-request routing bookkeeping, recorded on the `requests` row.
- *
- * `attempts > 1` means the gateway paid an upstream round trip it did not want,
- * and `quarantinedSkips > 0` means it avoided one. Both are in the request log
- * rather than only in container logs, because a dead account used to be visible
- * nowhere else: the row said `200 success` while a quarter-second of latency and
- * a wasted call sat behind it.
- */
-interface RoutingStats {
-  attempts: number;
-  quarantinedSkips: number;
-  /** The provider of the last account that failed, for an accurate failure row. */
-  lastFailureProvider?: string;
-}
-
-/**
- * The pool this request may actually try: capable of serving the model, and not
- * currently benched.
- *
- * Order matters between the two narrowings. `capableAccounts` can return the FULL
- * pool (when no account claims the model), and the quarantine filter then applies
- * to all of it; doing it the other way round would let a benched account back in
- * through that fallback.
- */
-function routableAccounts<T extends { id: string; models: unknown }>(
-  accounts: T[],
-  model: string,
-  stats: RoutingStats,
-): T[] {
-  const { usable, skipped } = partitionQuarantined(capableAccounts(accounts, model));
-  stats.quarantinedSkips += skipped.length;
-  return usable;
-}
-
-/**
- * Records attempts, and benches accounts whose failure is deterministic.
- *
- * The discount is measured, not theoretical: `opencode_zen` was answering
- * "Insufficient account funds" on roughly every other request, and each one cost
- * an upstream round trip before a funded account was reached.
- */
-function routingObserver(stats: RoutingStats): RouteObserver {
-  return {
-    onAttempt: () => {
-      stats.attempts++;
-    },
-    onFailure: (account, err) => {
-      stats.lastFailureProvider = account.provider;
-      const reason = classifyAccountFailure(err);
-      // Transient failures (429, 5xx, timeouts) deliberately do NOT bench the
-      // account; see account-health.ts.
-      if (reason) quarantineAccount(account.id, account.provider, reason);
-    },
-  };
-}
 
 /**
  * Prisma row -> the `Account` shape adapters expect.
@@ -265,6 +163,9 @@ function routingObserver(stats: RoutingStats): RouteObserver {
  * caller (per user) - see `provider-config.ts` for why the two must not be
  * conflated. An override of `null` leaves the stored account untouched.
  */
+/** Prisma account row, as returned by `prisma.account.find*`. */
+type AccountRow = Awaited<ReturnType<typeof prisma.account.findFirstOrThrow>>;
+
 function toAdapterAccount(a: AccountRow, overrides?: ProviderOverride | null) {
   return {
     ...a,
@@ -381,65 +282,6 @@ async function resolveAlias<T extends ChatRequest>(request: T): Promise<{ reques
 
 export class ProviderService {
   /**
-   * Turn a cached answer into the stream a client asked for.
-   *
-   * The cached answer was produced by a buffered call, so replaying it means emitting
-   * one text delta rather than the many the original stream would have had. That is what
-   * a cache is: the same answer, delivered in one piece, and the routes render whatever
-   * events they are given.
-   */
-  private async *replayCached(
-    caller: Caller,
-    cached: { answer: CachedAnswer; match: CacheMatch },
-    started: number,
-  ): AsyncGenerator<StreamEvent> {
-    const { answer } = cached;
-    const id = `${answer.id}-cached`;
-
-    // Reasoning first: it is the scratchpad, and every surface maps it to its own
-    // "thinking" channel. A cached answer that skipped it would look like a model that
-    // stopped reasoning.
-    if (answer.reasoning) yield { type: "reasoning", delta: answer.reasoning };
-    if (answer.content) yield { type: "text", delta: answer.content };
-    for (const [index, call] of (answer.toolCalls ?? []).entries()) {
-      yield {
-        type: "tool_call",
-        index,
-        id: call.id,
-        name: call.name,
-        argumentsDelta: call.arguments,
-      };
-    }
-    yield {
-      type: "done",
-      finishReason: answer.finishReason,
-      model: answer.model,
-      id,
-      usage: answer.usage,
-    };
-
-    /*
-     * Zero tokens and zero cost, exactly as the buffered hit: nothing was sent upstream.
-     * `ttftMs` is 0 rather than null, because a cached stream's "first token" is
-     * immediate - and a null would make the dashboard read it as the buffered fallback.
-     */
-    recordRequest(caller, {
-      userId: caller.userId,
-      provider: answer.provider,
-      model: answer.model,
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      latencyMs: Date.now() - started,
-      accountId: null,
-      streamRequested: true,
-      outcome: "cache_hit",
-      upstreamAttempts: 0,
-      quarantinedSkips: 0,
-      ttftMs: 0,
-      ...attribution(caller),
-    });
-  }
-
-  /**
    * Route a chat request through the fallback chain.
    *
    * The caller's identity is used only to attribute the resulting `requests` row —
@@ -456,57 +298,7 @@ export class ProviderService {
     // Aliases resolve here, so the pool narrowing, the pricing lookup and the log
     // row all see the real model id rather than a name the catalog has never heard of.
     const { request, pinnedProvider } = await resolveAlias(incoming);
-    /*
-     * Stamped before the cache lookup so a hit's latency is the whole round trip the
-     * caller experienced - sub-millisecond, which is the number the feature is for.
-     */
     const started = Date.now();
-
-    /*
-     * The prompt cache (T2-6), consulted before ANY provider work: the point of a cache
-     * is not to make the call cheaper but to not make it. `cacheKeyFor` returns null for
-     * anything non-deterministic, so this block costs one hash for a request that should
-     * never be cached.
-     */
-    const cacheKey = cacheKeyFor(request);
-    if (cacheKey) {
-      const hit = await lookupCache(cacheKey);
-      if (hit) {
-        bumpCounters();
-        const latencyMs = Date.now() - started;
-        /*
-         * Logged with zero tokens and zero cost, which is the truthful accounting: this
-         * request consumed nothing upstream. Recording the cached response's tokens
-         * would make the saved money invisible and the spend figures wrong in the
-         * direction nobody notices.
-         */
-        recordRequest(caller, {
-          userId,
-          provider: hit.answer.provider,
-          model: hit.answer.model,
-          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          latencyMs,
-          accountId: null,
-          streamRequested: false,
-          outcome: "cache_hit",
-          upstreamAttempts: 0,
-          quarantinedSkips: 0,
-          ...attribution(caller),
-        });
-        logger.debug(`Cache ${hit.match} hit for ${request.model} (${cacheKey.slice(0, 8)})`);
-        return {
-          id: `${hit.answer.id}-cached`,
-          provider: hit.answer.provider,
-          model: hit.answer.model,
-          content: hit.answer.content,
-          finishReason: hit.answer.finishReason,
-          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          latencyMs,
-          ...(hit.answer.toolCalls?.length ? { toolCalls: hit.answer.toolCalls } : {}),
-        } as ChatResponse;
-      }
-      recordMiss();
-    }
 
     // Every active account this caller may reach — narrowed to those that list this
     // model, so a wrong-provider attempt is not paid for first.
@@ -570,7 +362,6 @@ export class ProviderService {
         // Stored so this call can be replayed later (T3-1). Built from `scoped` - the
         // request as the adapter saw it - so a replay is the same question with a
         // possibly different target, not a reconstruction of the wire body.
-        replayBody: replayableBody(scoped),
         ...attribution(caller),
       });
 
@@ -583,15 +374,6 @@ export class ProviderService {
        * is a miss and pays full price. That is the right trade for a cache - the
        * alternative is putting a database write in front of every answer.
        */
-      if (cacheKey) {
-        recordStore();
-        void storeCache(cacheKey, request, response).catch((err) => {
-          // Logged rather than swallowed: a cache that never fills looks like a cache
-          // that is working until someone reads the hit rate.
-          logger.warn(`Prompt cache: could not store an entry - ${(err as Error)?.message ?? err}`);
-        });
-      }
-
       return response;
     } catch (err) {
       /*
@@ -662,7 +444,6 @@ export class ProviderService {
          * point of a retry. Recording the body only on success left exactly the rows
          * someone wants to re-run as the ones with nothing stored.
          */
-        replayBody: replayableBody(request),
         ...attribution(caller),
       });
       throw err;
@@ -684,25 +465,9 @@ export class ProviderService {
     const { userId } = caller;
     const started = Date.now();
 
-    /*
-     * The prompt cache, before the MCP context is even loaded.
-     *
-     * A cached answer must skip `loadMcpContext` too: listing a tool server's tools is
-     * real work (a process, or an HTTP round trip), and doing it to answer from a cache
-     * would leave the expensive part in place. The alias is resolved here only so the
-     * key matches the buffered path's - `streamOnce` resolves it again independently.
-     */
+    // Resolved before the tool surface is loaded, so everything below - capability
+    // narrowing, pricing and the log row - sees the real model id.
     const { request } = await resolveAlias(incoming);
-    const cacheKey = cacheKeyFor(request);
-    if (cacheKey) {
-      const hit = await lookupCache(cacheKey);
-      if (hit) {
-        bumpCounters();
-        yield* this.replayCached(caller, hit, started);
-        return;
-      }
-      recordMiss();
-    }
 
     /*
      * Load the model-visible MCP tool surface, but ONLY when this request asked
@@ -729,6 +494,31 @@ export class ProviderService {
      * make the toggle silently depend on an unrelated security gate.
      */
     const wantsSearch = request.webSearch === true;
+    /*
+     * `fetch_url` rides with search rather than having its own flag.
+     *
+     * It exists to finish what a search starts: the results carry snippets, and reading
+     * one is the next step. A separate `fetch: true` would mean a field on five protocol
+     * surfaces, a composer toggle and a permission story for the one thing that is already
+     * implied by "you may reach the public web".
+     */
+    const wantsFetch = wantsSearch;
+    /*
+     * `remember` is advertised only when its reading half is on.
+     *
+     * The person block is skipped for a user with personalization switched off, so a memory
+     * written then would be stored where nothing reads it - the "control with no reader"
+     * this repo keeps finding. The check is the same one the prompt uses, and a failed read
+     * means off, which only costs the model a tool.
+     */
+    const wantsRemember = Boolean(userId) && (await personalizationEnabled(userId).catch(() => false));
+    /*
+     * `knowledge_search` rides the same switch as `remember`, for the same reason: with
+     * personalization off the prompt block is skipped, so a search would return notes the model
+     * is not allowed to use. The extra read is a single indexed `findFirst`, and only when the
+     * switch is on - an account with no notes is never offered a tool that can only fail.
+     */
+    const wantsKnowledge = wantsRemember && (await hasKnowledge(userId!).catch(() => false));
 
     /*
      * Python is the second gateway built-in, independent of MCP exactly like
@@ -738,6 +528,8 @@ export class ProviderService {
      * so and the turn still completes.
      */
     const wantsPython = request.python === true;
+    // Offered wherever the chat shell runs a turn: the reader asked for a letter, not for a tool.
+    const wantsDocument = request.documents === true;
 
     /*
      * The gateway's own tool surface: MCP tools (when enabled) plus web search
@@ -760,11 +552,43 @@ export class ProviderService {
       wantsSearch && !takenNames.has(WEB_SEARCH_TOOL.name)
         ? [...merged, WEB_SEARCH_TOOL as ToolDefinition]
         : merged;
+    if (wantsFetch && !takenNames.has(FETCH_URL_TOOL.name)) {
+      withBuiltins = [...withBuiltins, FETCH_URL_TOOL as ToolDefinition];
+    }
+    if (wantsRemember && !takenNames.has(REMEMBER_TOOL.name)) {
+      withBuiltins = [...withBuiltins, REMEMBER_TOOL as ToolDefinition];
+    }
+    if (wantsKnowledge && !takenNames.has(KNOWLEDGE_SEARCH_TOOL.name)) {
+      withBuiltins = [...withBuiltins, KNOWLEDGE_SEARCH_TOOL as ToolDefinition];
+    }
     if (wantsPython && !takenNames.has(PYTHON_TOOL.name)) {
       withBuiltins = [...withBuiltins, PYTHON_TOOL as ToolDefinition];
     }
-    const hasGatewayTools = (mcpCtx?.tools.length ?? 0) > 0 || wantsSearch || wantsPython;
-    const effectiveTools = withBuiltins.length > 0 ? withBuiltins : undefined;
+    if (wantsDocument && !takenNames.has(CREATE_DOCUMENT_TOOL.name)) {
+      withBuiltins = [...withBuiltins, CREATE_DOCUMENT_TOOL as ToolDefinition];
+    }
+    const hasGatewayTools =
+      (mcpCtx?.tools.length ?? 0) > 0 ||
+      wantsSearch ||
+      wantsFetch ||
+      wantsPython ||
+      wantsDocument ||
+      wantsRemember ||
+      wantsKnowledge;
+    /*
+     * A MODEL capability gate, at the only point that knows the model about to be asked.
+     *
+     * Tool support is a property of the model (models.dev's `tool_call`), not of the provider: Groq
+     * is the case that exposed it - one wire format, and its older models reject a `tools` array
+     * while gpt-oss-120b takes one. The surface used to be decided per provider, so a request that
+     * asked for `web_search` on a capable model still got no tools: the adapter dropped the field
+     * silently and the model answered "I cannot search", which reads as the feature being broken.
+     *
+     * Unknown is not "no": a model the catalogue has never priced keeps whatever the caller sent,
+     * because refusing tools over missing metadata would break clients on a stale snapshot.
+     */
+    const toolsAllowed = await modelTakesTools(request.model);
+    const effectiveTools = toolsAllowed && withBuiltins.length > 0 ? withBuiltins : undefined;
 
     let messages = request.messages;
     let round = 0;
@@ -779,6 +603,8 @@ export class ProviderService {
     let usedFallback = false;
     /** Whether the caller disconnected partway through. */
     let aborted = false;
+    /** Whether any round produced VISIBLE text; a tool-only turn has none of its own. */
+    let sawText = false;
 
     // Bounded agent loop. `round` counts assistant turns, so MAX_MCP_ROUNDS = 5
     // permits 5 tool-using turns before the loop is cut off.
@@ -799,7 +625,12 @@ export class ProviderService {
         pass = yield* this.streamOnce(caller, {
           ...request,
           messages,
-          ...(effectiveTools?.length ? { tools: effectiveTools } : {}),
+          /*
+           * Assigned, not merged. Conditional spreading left the caller's own tools in place
+           * whenever the gateway added none - so a model the catalogue says takes no tools was
+           * still sent the caller's array, which is exactly the 400 this gate exists to prevent.
+           */
+          tools: effectiveTools,
         });
       } catch (err) {
         /*
@@ -821,6 +652,7 @@ export class ProviderService {
       stats.attempts += pass.attempts;
       stats.quarantinedSkips += pass.quarantinedSkips;
       if (pass.fallback) usedFallback = true;
+      if (pass.text.trim().length > 0) sawText = true;
       if (pass.ttftMs !== null && ttftMs === null) ttftMs = pass.ttftMs;
       if (pass.usage) {
         // Sum across rounds: every tool round is a real billed call, so reporting
@@ -860,10 +692,74 @@ export class ProviderService {
        * message — exactly how it worked before MCP existed.
        */
       if (gatewayCalls.length === 0 || !hasGatewayTools || round >= MAX_MCP_ROUNDS) {
-        if (gatewayCalls.length > 0 && round >= MAX_MCP_ROUNDS) {
+        const capped = gatewayCalls.length > 0 && round >= MAX_MCP_ROUNDS;
+        if (capped) {
           // Say so rather than silently truncating — an answer that stopped
           // because a limit was hit must not look like a completed one.
           logger.warn(`MCP: round limit (${MAX_MCP_ROUNDS}) reached; ending the tool loop.`);
+        }
+
+        /*
+         * A loop that spent every round on tools owes the caller prose.
+         *
+         * This is the shape the reported bug had: `web_search` → `fetch_url` → `fetch_url` … until
+         * the cap, at which point the stream ended with `finish_reason: stop`, no text and a
+         * spinner turning into nothing. The tools did their job; nobody ever asked the model to
+         * summarise them. One final turn with the tools REMOVED makes that summary the only thing
+         * it can produce, and it is cheap next to the rounds already spent.
+         */
+        if (capped && !sawText) {
+          try {
+            /*
+             * The instruction is explicit because "answer now" is not what the model was doing: it
+             * was in a fetch loop, and a bare turn with no tools asked it to continue a task it
+             * could no longer run. Saying what is wanted - prose, no more fetching - is what
+             * reliably produces the summary, including for a reasoning model that would otherwise
+             * spend the turn thinking without emitting any text.
+             */
+            const closing = await this.chat(caller, {
+              ...request,
+              messages: [
+                ...messages,
+                {
+                  role: "user",
+                  content:
+                    "Stop searching. Summarise what you already found in your own words, in one short paragraph. If the results were not useful, say that plainly.",
+                },
+              ],
+              tools: undefined,
+              stream: false,
+            });
+            if (closing.content.trim().length > 0) {
+              yield { type: "text", delta: closing.content };
+              sawText = true;
+              if (closing.usage) {
+                totalUsage = totalUsage
+                  ? {
+                      inputTokens: totalUsage.inputTokens + closing.usage.inputTokens,
+                      outputTokens: totalUsage.outputTokens + closing.usage.outputTokens,
+                      totalTokens: totalUsage.totalTokens + closing.usage.totalTokens,
+                      cacheReadTokens: (totalUsage.cacheReadTokens ?? 0) + (closing.usage.cacheReadTokens ?? 0),
+                      cacheWriteTokens: (totalUsage.cacheWriteTokens ?? 0) + (closing.usage.cacheWriteTokens ?? 0),
+                    }
+                  : closing.usage;
+              }
+            }
+          } catch (err: any) {
+            logger.warn(`MCP: the closing summary failed: ${err?.message ?? err}`);
+          }
+          /*
+           * If even a tool-free turn says nothing, the turn is still not allowed to be blank: an
+           * empty bubble is indistinguishable from a broken gateway, and the next thing the reader
+           * does is retry a request that will fail the same way.
+           */
+          if (!sawText) {
+            yield {
+              type: "text",
+              delta: `I used ${round} rounds of tools but could not put together a summary. Try a narrower question, or ask again.`,
+            };
+            sawText = true;
+          }
         }
         /*
          * Client-owned calls are NOT re-emitted here.
@@ -877,6 +773,7 @@ export class ProviderService {
           type: "done",
           finishReason: pass.finishReason,
           model: lastModel,
+          provider: lastProvider,
           id: lastId,
           usage: totalUsage,
         };
@@ -885,7 +782,10 @@ export class ProviderService {
 
       round++;
 
-      const results = await runToolCalls(mcpCtx, gatewayCalls);
+      const results = await runToolCalls(mcpCtx, gatewayCalls, {
+        userId,
+        conversationId: (request as { conversationId?: string | null }).conversationId ?? null,
+      });
 
       /*
        * Report each RESULT, and only the result.
@@ -900,7 +800,14 @@ export class ProviderService {
        * carries the call id so it lands on the existing row.
        */
       for (const r of results) {
-        yield { type: "tool_result", id: r.call.id, name: r.call.name, ok: r.ok, content: r.content };
+        yield {
+          type: "tool_result",
+          id: r.call.id,
+          name: r.call.name,
+          ok: r.ok,
+          content: r.content,
+          ...(r.document ? { document: r.document } : {}),
+        };
       }
 
       messages = appendToolExchange(messages, gatewayCalls, results);
@@ -945,12 +852,6 @@ export class ProviderService {
       outcome,
       upstreamAttempts: stats.attempts,
       quarantinedSkips: stats.quarantinedSkips,
-      /*
-       * Replayable, but only when nothing was consumed from the stream yet: a request
-       * the caller aborted mid-way has a body that was never fully sent upstream, and
-       * replaying it would present a partial attempt as the request that was made.
-       */
-      replayBody: aborted ? null : replayableBody(request),
       ...attribution(caller),
     });
   }

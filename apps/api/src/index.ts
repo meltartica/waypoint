@@ -3,12 +3,20 @@ import { cors } from "hono/cors";
 import { logger as honoLogger } from "hono/logger";
 import { errorHandler } from "@waypoint/utils";
 import { authRoutes } from "./routes/auth.js";
+import { authLogoutRoutes } from "./routes/auth-logout.js";
 import { providerRoutes } from "./routes/providers.js";
 import { accountRoutes } from "./routes/accounts.js";
+import { accountModelCheckRoutes } from "./routes/account-model-check.js";
 import { accountSelfRoutes } from "./routes/account.js";
 import { quotaRoutes } from "./routes/quota.js";
 import { modelAdminRoutes } from "./routes/models-admin.js";
+import { chatPickerRoutes } from "./routes/chat-picker.js";
+import { chatIncognitoRoutes } from "./routes/chat-incognito.js";
+import { linkPreviewRoutes } from "./routes/link-preview.js";
+import { exportRoutes } from "./routes/export.js";
+import { providerLogoRoutes } from "./routes/provider-logos.js";
 import { oauthRoutes } from "./routes/oauth.js";
+import { accountOAuthRoutes } from "./routes/account-oauth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { tokenRoutes } from "./routes/tokens.js";
 import { settingsRoutes } from "./routes/settings.js";
@@ -24,19 +32,20 @@ import { pricesRoutes } from "./routes/prices.js";
 import { modelsRoutes } from "./routes/models.js";
 import { anthropicRoutes } from "./routes/anthropic.js";
 import { responsesRoutes } from "./routes/responses.js";
-import { cacheRoutes } from "./routes/cache.js";
-import { replayRoutes } from "./routes/replay.js";
 import { billingRoutes } from "./routes/billing.js";
 import { oidcRoutes } from "./routes/oidc.js";
 import { tenantRoutes } from "./routes/tenants.js";
 import { instanceSettingsRoutes } from "./routes/instance-settings.js";
 import { legalAdminRoutes, legalRoutes } from "./routes/legal.js";
-import { startCacheSweep, cacheCounters } from "./services/prompt-cache.js";
 import { loadInstanceSettings, startSettingsRefresh } from "./services/instance-settings.js";
 import { geminiRoutes } from "./routes/gemini.js";
 import { ollamaRoutes } from "./routes/ollama.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { userRoutes } from "./routes/users-admin.js";
+import { userCreateRoutes } from "./routes/user-create.js";
+import { recoverInterruptedRuns } from "./services/conversation-run.js";
+import { conversationRunRoutes } from "./routes/conversation-runs.js";
+import { conversationExportRoutes } from "./routes/conversation-export.js";
 import { providerConfigRoutes } from "./routes/provider-config.js";
 import { budgetRoutes, systemRoutes } from "./routes/budgets.js";
 import { webhookRoutes } from "./routes/webhooks.js";
@@ -139,7 +148,7 @@ app.get("/healthz", (c) => {
      * put means the alerting path itself is broken, which is otherwise invisible
      * from outside because deliveries are async and never fail a request.
      */
-    cacheEntries: cacheCounters().stored, cacheHits: cacheCounters().exact, webhooksPending: webhookStats().pending,
+    webhooksPending: webhookStats().pending,
     webhooksDelivered: webhookStats().delivered,
     webhooksFailed: webhookStats().failed,
     webhooksThrottled: webhookStats().throttled,
@@ -173,8 +182,10 @@ app.get("/healthz", (c) => {
  */
 app.route("/", healthRoutes(startTime));
 app.route("/auth", authRoutes);
+app.route("/auth", authLogoutRoutes);
 app.route("/providers", providerRoutes);
 app.route("/accounts", accountRoutes);
+app.route("/accounts", accountModelCheckRoutes);
 /*
  * The caller's OWN account (profile, password, 2FA, sessions). Distinct from
  * `/accounts`, which is the provider-credential pool - the near-identical name is
@@ -188,15 +199,28 @@ app.route("/accounts", accountRoutes);
 app.route("/account", accountSelfRoutes);
 app.route("/quota", quotaRoutes);
 app.route("/models", modelAdminRoutes);
+/*
+ * The chat picker: authentication only.
+ *
+ * `GET /chat/models` is deliberately NOT behind `models.view`. The seeded "Chat only" role
+ * grants no permissions at all, and the picker it was reading (`/accounts`, `/providers/
+ * :provider/models`) is gated for management reasons - so that role had no models to pick
+ * from. Nothing credential-shaped is served here; see routes/chat-picker.ts.
+ */
+app.route("/chat", chatPickerRoutes);
+app.route("/chat", chatIncognitoRoutes);
+// Public, like /v1/models: an <img> cannot send a bearer token. See routes/provider-logos.ts.
+app.route("/logos", providerLogoRoutes);
+// Hover-card thumbnails: authenticated, and both fetches go through the fetch_url address guard.
+app.route("/link-preview", linkPreviewRoutes);
+// Download an answer as a file. Rendered from text the caller already has, so nothing is stored.
+app.route("/export", exportRoutes);
+app.route("/oauth", accountOAuthRoutes);
 app.route("/oauth", oauthRoutes);
 app.route("/v1", chatRoutes);
 app.route("/v1", modelsRoutes);
 app.route("/v1", anthropicRoutes);
 app.route("/v1", responsesRoutes);
-// The prompt cache (T2-6): what the gateway answered itself, and what that saved.
-app.route("/cache", cacheRoutes);
-// Request replay (T3-1): re-run a logged request, optionally against another model.
-app.route("/requests", replayRoutes);
 // Usage export and the monthly statement (T3-2).
 app.route("/tokens", billingRoutes);
 // SSO via OpenID Connect (T3-4). Under /auth so the nginx /api/ prefix reaches it.
@@ -215,6 +239,9 @@ app.route("/api", ollamaRoutes);
 app.route("/mcp", mcpRoutes);
 app.route("/tokens", tokenRoutes);
 app.route("/settings", settingsRoutes);
+// Before the conversation router: `/…/runs/active` must not be read as an id.
+app.route("/conversations", conversationRunRoutes);
+app.route("/conversations", conversationExportRoutes);
 app.route("/conversations", conversationRoutes);
 app.route("/personalization", personalizationRoutes);
 app.route("/memories", memoryRoutes);
@@ -245,6 +272,8 @@ app.route("/audit", auditRoutes);
 // Model aliases (T2-2), on the same mount as the other instance settings.
 app.route("/system", aliasRoutes);
 // User administration (roles) — admin only, enforced inside the router.
+// Before the admin router: `POST /users` must not fall through its id-shaped routes.
+app.route("/users", userCreateRoutes);
 app.route("/users", userRoutes);
 
 // ─── Error Handler ─────────────────────────────────────────────────
@@ -269,9 +298,7 @@ void ensureSystemRoles()
  *   - the catalog cache is per-process, so a write served by replica A has to be
  *     announced to B or B keeps serving a stale listing until its TTL expires;
  *   - the account-quarantine set is per-process for the same reason, and telling
- *     the others is what stops every replica paying to rediscover a dead account;
- *   - the prompt cache lives in this process's memory, so only this process can
- *     sweep it.
+ *     the others is what stops every replica paying to rediscover a dead account.
  *
  * The loops that act on the world instead of on this process's caches - due tasks,
  * the price snapshot, session cleanup, credential warnings, the SSO sweep - are in
@@ -279,11 +306,12 @@ void ensureSystemRoles()
  * below, so that they are not multiplied by the replica count.
  */
 startModelCatalogSync();
+// A run whose owner stopped stays "running" forever unless something sweeps it. The heartbeat
+// decides which ones those are, so a restart on one replica cannot kill another's live turn.
+void recoverInterruptedRuns();
 // Share account benches between replicas, so one replica proving an account dead
 // stops the others paying for it too.
 startQuarantineSync();
-// Expired cache entries are dead weight; swept on a timer rather than on every read.
-startCacheSweep();
 /*
  * Load the settings snapshot BEFORE the workers start, so a schedule or a sweep cannot
  * read a default where an operator has set something else. It also refreshes on a timer,
