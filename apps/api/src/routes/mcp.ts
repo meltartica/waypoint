@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
@@ -11,30 +10,16 @@ import {
   PROTOCOL_VERSION,
   STATUS_TTL_MS,
   type JsonRpcMessage,
-  type McpServerRecord,
 } from "../services/mcp.js";
+import { serverSchema, slugSchema, toRecord, publicServer, authProblem } from "./mcp-schema.js";
+import { mcpDetailRoutes } from "./mcp-detail.js";
+import { Prisma } from "@prisma/client";
 
 export const mcpRoutes = new Hono();
 
-const toRecord = (row: any): McpServerRecord => ({
-  id: row.id,
-  name: row.name,
-  slug: row.slug,
-  transport: row.transport,
-  command: row.command,
-  args: row.args,
-  env: row.env,
-  url: row.url,
-  enabled: row.enabled,
-  invocable: row.invocable,
-});
-
-/** Lowercase, url-safe, no leading/trailing dashes. */
-const slugSchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/, "Use lowercase letters, numbers and dashes only");
+/* Mounted FIRST: `GET /oauth/callback` declared after the public `/:slug` wildcard
+ * would be read as a slug named "oauth" and answered by the gateway proxy. */
+mcpRoutes.route("/", mcpDetailRoutes);
 
 /**
  * Public streamable-HTTP MCP endpoint.
@@ -177,26 +162,6 @@ mcpRoutes.get("/:slug", async (c) => {
 
 // ─── Dashboard CRUD (JWT) ────────────────────────────────────────────
 
-const serverSchema = z.object({
-  name: z.string().min(1).max(100),
-  slug: slugSchema,
-  transport: z.enum(["stdio", "http"]),
-  command: z.string().min(1).optional(),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  url: z.string().url().optional(),
-  enabled: z.boolean().default(true),
-  /*
-   * Whether a MODEL may call this server during a chat request.
-   *
-   * Defaults to false on create. Registration and model-invocation are separate
-   * decisions: a server added for an external MCP client must not silently
-   * become callable by a model, which for a stdio server means a model's choice
-   * spawns a local process with this API's privileges.
-   */
-  invocable: z.boolean().default(false),
-});
-
 mcpRoutes.get("/", authMiddleware, requirePermission("mcp.view"), async (c) => {
   const userId = c.get("userId") as string;
   const servers = await prisma.mcpServer.findMany({
@@ -243,13 +208,10 @@ mcpRoutes.get("/", authMiddleware, requirePermission("mcp.view"), async (c) => {
 
   return c.json({
     success: true,
-    data: servers.map((s) => ({
-      ...s,
-      endpoint: `/mcp/${s.slug}`,
-      // Tell the client whether a fresh result is still coming, so it can poll
-      // once instead of guessing how long to wait.
-      stale: !s.lastCheckedAt || now - s.lastCheckedAt.getTime() > STATUS_TTL_MS,
-    })),
+    // `publicServer` (never the raw row): `auth` is a token or password.
+    data: servers.map((s) =>
+      publicServer(s, !s.lastCheckedAt || now - s.lastCheckedAt.getTime() > STATUS_TTL_MS),
+    ),
   });
 });
 
@@ -263,16 +225,19 @@ mcpRoutes.post("/", authMiddleware, requirePermission("mcp.manage"), async (c) =
 
   const { transport, command, url } = parsed.data;
   if (transport === "stdio" && !command) {
-    return c.json(
-      { success: false, error: { code: "VALIDATION_ERROR", message: "stdio transport requires a command" } },
-      400,
-    );
+    return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: "stdio transport requires a command" } }, 400);
   }
   if (transport === "http" && !url) {
-    return c.json(
-      { success: false, error: { code: "VALIDATION_ERROR", message: "http transport requires a url" } },
-      400,
-    );
+    return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: "http transport requires a url" } }, 400);
+  }
+  /*
+   * Credentials belong to a request to another machine. A stdio server is a local
+   * process that receives its secrets through `env`, so accepting `auth` here would
+   * store a token nobody sends.
+   */
+  const authIssue = authProblem(parsed.data.auth, transport);
+  if (authIssue) {
+    return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: authIssue } }, 400);
   }
 
   // Slug collisions are reported rather than silently suffixed.
@@ -284,8 +249,17 @@ mcpRoutes.post("/", authMiddleware, requirePermission("mcp.manage"), async (c) =
     );
   }
 
-  const created = await prisma.mcpServer.create({ data: { userId, ...parsed.data } });
-  return c.json({ success: true, data: { ...created, endpoint: `/mcp/${created.slug}` } });
+  const created = await prisma.mcpServer.create({
+    data: {
+      userId,
+      ...parsed.data,
+      // SQL NULL, not JSON `null`: Prisma distinguishes them and only one means
+      // "no credentials".
+      ...(parsed.data.auth ? { auth: parsed.data.auth as Prisma.InputJsonValue } : { auth: Prisma.DbNull }),
+    },
+  });
+
+  return c.json({ success: true, data: publicServer(created) });
 });
 
 mcpRoutes.patch("/:id", authMiddleware, requirePermission("mcp.manage"), async (c) => {
@@ -326,6 +300,16 @@ mcpRoutes.patch("/:id", authMiddleware, requirePermission("mcp.manage"), async (
     return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: check.error.message } }, 400);
   }
 
+  /*
+   * Credentials are validated on their own, because PATCH may change them without
+   * repeating the connection fields. `null` is an instruction ("forget the
+   * token"), not a value, so it is not handed to the schema.
+   */
+  const authIssue = authProblem(body.auth, merged.transport);
+  if (authIssue) {
+    return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: authIssue } }, 400);
+  }
+
   if (typeof body.slug === "string" && body.slug !== existing.slug) {
     const clash = await prisma.mcpServer.findUnique({ where: { slug: body.slug } });
     if (clash) {
@@ -363,13 +347,23 @@ mcpRoutes.patch("/:id", authMiddleware, requirePermission("mcp.manage"), async (
       ...(typeof body.url === "string" ? { url: body.url } : {}),
       ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
       ...(typeof body.invocable === "boolean" ? { invocable: body.invocable } : {}),
-      ...(connectionChanged
+      /*
+       * Three states. Absent keeps the stored credential, `null` forgets it
+       * (`DbNull`, because a plain null is JSON null to Prisma and leaves the
+       * token in force), and an object replaces it.
+       */
+      ...(body.auth === null
+        ? { auth: Prisma.DbNull }
+        : body.auth
+          ? { auth: body.auth as Prisma.InputJsonValue }
+          : {}),
+      ...(connectionChanged || body.auth !== undefined
         ? { status: null, statusMessage: null, toolCount: null, lastCheckedAt: null }
         : {}),
     },
   });
 
-  return c.json({ success: true, data: { ...updated, endpoint: `/mcp/${updated.slug}` } });
+  return c.json({ success: true, data: publicServer(updated) });
 });
 
 mcpRoutes.delete("/:id", authMiddleware, requirePermission("mcp.manage"), async (c) => {
@@ -419,7 +413,7 @@ mcpRoutes.post("/:id/probe", authMiddleware, requirePermission("mcp.manage"), as
         ok: health.ok,
         message: health.message,
         toolCount: health.toolCount,
-        server: { ...updated, endpoint: `/mcp/${updated.slug}` },
+        server: publicServer(updated),
       },
     });
   } catch (err: any) {

@@ -1,7 +1,6 @@
 import type { ChatRequest, Message, ToolCall, ToolDefinition } from "@waypoint/types";
 import { prisma } from "./prisma.js";
-import { WEB_SEARCH_TOOL, resultsToToolText, webSearch } from "./web-search.js";
-import { PYTHON_TOOL, pythonResultToToolText, runPython } from "./python-sandbox.js";
+import { GATEWAY_BUILTIN_NAMES, gatewayBuiltin } from "./agent-builtins.js";
 import { logger } from "@waypoint/utils";
 import {
   collectInvocableTools,
@@ -40,6 +39,7 @@ export const MAX_MCP_ROUNDS = 5;
 export interface McpContext {
   /** Servers the model may call, already filtered to `invocable && enabled`. */
   servers: McpServerRecord[];
+
   tools: McpToolDefinition[];
   /** Per-server listing failures, surfaced so partial degradation is visible. */
   errors: { server: string; message: string }[];
@@ -119,6 +119,8 @@ export interface McpToolExchange {
   /** Result text, or the error message when `ok` is false. */
   content: string;
   durationMs: number;
+  /** A document this call produced, for the transcript's download card. */
+  document?: import("./document-tool.js").DocumentArtifact;
 }
 
 /**
@@ -156,7 +158,10 @@ export function partitionToolCalls(calls: ToolCall[]): {
      * result, and the user got an empty turn. Verified by tracing the stream:
      * one tool_call, zero tool_results, one done.
      */
-    if (parseMcpToolName(call.name) || call.name === WEB_SEARCH_TOOL.name || call.name === PYTHON_TOOL.name)
+    if (
+      parseMcpToolName(call.name) ||
+      GATEWAY_BUILTIN_NAMES.has(call.name)
+    )
       gateway.push(call);
     else client.push(call);
   }
@@ -183,6 +188,8 @@ export async function runToolCalls(
    */
   ctx: McpContext | null,
   calls: ToolCall[],
+  /** Who a `remember` call belongs to. Separate from `ctx`, which is null without MCP. */
+  scope?: { userId: string; conversationId: string | null },
 ): Promise<McpToolExchange[]> {
   const results = await Promise.all(
     calls.map(async (call): Promise<McpToolExchange> => {
@@ -202,49 +209,28 @@ export async function runToolCalls(
         };
       }
 
+      /** The exchange shape, once. Every built-in answers with these fields. */
+      const done = (ok: boolean, content: string, document?: McpToolExchange["document"]): McpToolExchange => ({
+        call,
+        ok,
+        content,
+        durationMs: Date.now() - started,
+        ...(document ? { document } : {}),
+      });
+
       /*
        * A gateway tool that is not an MCP server tool.
        *
-       * Dispatched before `executeMcpTool`, which would otherwise reject it with
-       * "Not an MCP tool name" — the same trap that once swallowed a client's own
-       * tool. Search is gateway-owned, so it is handled here rather than being
-       * given a fake MCP server registration.
+       * Search, the page fetcher, `remember`, `knowledge_search` and python are the gateway's
+       * own, so they are dispatched before `executeMcpTool`, which would otherwise reject the
+       * name as "not an MCP tool". They live in `agent-builtins.ts`: this function owns the
+       * exchange shape and the parallelism, that file owns what each built-in does.
        */
-      if (call.name === WEB_SEARCH_TOOL.name) {
-        const query = String((args as any)?.query ?? "").trim();
-        const response = await webSearch(query);
-        return {
-          call,
-          // An empty result set is a FAILED call for logging, but the model still
-          // needs the text: it must be told there were no results so it can say
-          // so instead of inventing an answer.
-          ok: response.results.length > 0,
-          content: resultsToToolText(response),
-          durationMs: Date.now() - started,
-        };
-      }
-
-      /*
-       * The other gateway built-in: model-authored Python, run in the sandbox
-       * container. Like search, dispatched before `executeMcpTool` (which
-       * would reject the name) and like search it needs no MCP permission —
-       * the containment is the sandbox container itself, not a role check,
-       * and a run that fails there is reported to the model as a result
-       * rather than failing the request.
-       */
-      if (call.name === PYTHON_TOOL.name) {
-        const code = String((args as any)?.code ?? "");
-        const result = await runPython(code, (args as any)?.timeoutMs);
-        return {
-          call,
-          ok: result.ok,
-          content: pythonResultToToolText(result),
-          durationMs: Date.now() - started,
-        };
-      }
+      const builtin = await gatewayBuiltin(call, args, scope);
+      if (builtin) return done(builtin.ok, builtin.content, builtin.document);
 
       const res = await executeMcpTool(ctx?.servers ?? [], call.name, args);
-      return { call, ok: res.ok, content: res.content, durationMs: Date.now() - started };
+      return done(res.ok, res.content);
     }),
   );
 

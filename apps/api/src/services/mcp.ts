@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { outboundHeaders } from "./mcp-oauth.js";
 
 /**
  * MCP registry: speaks JSON-RPC 2.0 to a registered MCP server over either
@@ -19,6 +20,8 @@ export interface McpServerRecord {
   args: unknown;
   env: unknown;
   url: string | null;
+  /** Credentials for a remote server; see `mcp-auth.ts`. Never sent to a client. */
+  auth?: unknown;
   enabled: boolean;
   /**
    * Whether a MODEL may call this server during a chat request. Enforced by the
@@ -152,13 +155,7 @@ async function callHttp(
 
   const res = await fetch(server.url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // The spec requires both media types to be acceptable.
-      Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": PROTOCOL_VERSION,
-      ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
-    },
+    headers: await outboundHeaders({ server: { id: server.id, auth: server.auth }, sessionId, protocolVersion: PROTOCOL_VERSION }),
     body: JSON.stringify(message),
   });
 
