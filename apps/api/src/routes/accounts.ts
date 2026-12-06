@@ -5,6 +5,7 @@ import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 import { providerService } from "../services/provider.js";
 import { auditFrom, diff } from "../services/audit.js";
+import { bulkCreateSchema, knownProfile } from "../services/account-profile.js";
 
 export const accountRoutes = new Hono();
 
@@ -27,9 +28,13 @@ accountRoutes.get("/", requirePermission("accounts.view"), async (c) => {
       nickname: true,
       priority: true,
       apiKey: true,
+      // Read only to derive `hasCredential`; both are stripped before the response leaves.
+      accessToken: true,
+      sessionToken: true,
       // Booleans only — the cookie itself is a credential and never leaves the API.
       sessionCookie: true,
       orgId: true,
+      clientProfile: true,
       active: true,
       lastUsedAt: true,
       createdAt: true,
@@ -43,15 +48,26 @@ accountRoutes.get("/", requirePermission("accounts.view"), async (c) => {
        */
       sessionExpiresAt: true,
       tokenExpiresAt: true,
+      // Which ids this account refused, and when (`account-model-check.ts`). Not a credential.
+      modelChecks: true,
     },
     orderBy: [{ provider: "asc" }, { priority: "asc" }],
   });
 
-  // Mask API keys before sending
+  /*
+   * Mask API keys before sending - and report PRESENCE, which is not a secret.
+   *
+   * `hasCredential` exists because every credential field is blanked in this payload: a client that
+   * tried to work out "can this account serve" from them concluded "no credential" for a provider
+   * that was serving traffic fine, and drew a red dot beside a working account.
+   */
   const masked = accounts.map((a) => ({
     ...a,
     apiKeyMasked: a.apiKey ? maskKey(a.apiKey) : null,
     apiKey: undefined,
+    accessToken: undefined,
+    sessionToken: undefined,
+    hasCredential: Boolean(a.apiKey || a.accessToken || a.sessionToken || a.sessionCookie),
     hasSessionCookie: !!a.sessionCookie,
     sessionCookie: undefined,
   }));
@@ -176,6 +192,7 @@ const createAccountSchema = z.object({
   sessionCookie: z.string().optional(),
   /** OpenCode console organisation id (`wrk_…`) — see the update schema. */
   orgId: z.string().optional(),
+  clientProfile: z.string().optional(),
 });
 
 // Create account
@@ -209,6 +226,7 @@ accountRoutes.post("/", requirePermission("accounts.manage"), async (c) => {
       endpoint: parsed.data.endpoint,
       sessionCookie: parsed.data.sessionCookie,
       orgId: parsed.data.orgId,
+      clientProfile: knownProfile(parsed.data.clientProfile),
     },
   });
 
@@ -225,32 +243,6 @@ accountRoutes.post("/", requirePermission("accounts.manage"), async (c) => {
     data: { id: account.id, provider: account.provider, mirrored },
   });
 });
-
-// Bulk generate accounts — either a list of distinct accounts or a count + template
-const bulkCreateSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("list"),
-    accounts: z.array(
-      z.object({
-        provider: z.string().min(1),
-        nickname: z.string().min(1),
-        priority: z.number().int().min(1).optional(),
-        apiKey: z.string().optional(),
-        email: z.string().email().optional(),
-        endpoint: z.string().optional(),
-      }),
-    ).min(1).max(500),
-  }),
-  z.object({
-    mode: z.literal("template"),
-    provider: z.string().min(1),
-    count: z.number().int().min(1).max(500),
-    nicknamePrefix: z.string().min(1).default("Account"),
-    apiKey: z.string().optional(),
-    priority: z.number().int().min(1).optional(),
-    endpoint: z.string().optional(),
-  }),
-]);
 
 accountRoutes.post("/bulk", requirePermission("accounts.manage"), async (c) => {
   const userId = c.get("userId") as string;
@@ -404,6 +396,7 @@ const updateAccountSchema = z.object({
    * is collected alongside it.
    */
   orgId: z.string().optional(),
+  clientProfile: z.string().optional(),
 });
 
 accountRoutes.patch("/:id", requirePermission("accounts.manage"), async (c) => {
@@ -437,6 +430,8 @@ accountRoutes.patch("/:id", requirePermission("accounts.manage"), async (c) => {
       // `undefined` leaves the stored cookie untouched; an explicit "" clears it.
       sessionCookie: parsed.data.sessionCookie,
       orgId: parsed.data.orgId,
+      // `""` clears it, the same rule sessionCookie uses.
+      clientProfile: knownProfile(parsed.data.clientProfile),
     },
   });
 
@@ -459,6 +454,7 @@ accountRoutes.patch("/:id", requirePermission("accounts.manage"), async (c) => {
         apiKey: account.apiKey,
         sessionCookie: account.sessionCookie,
         orgId: account.orgId,
+        clientProfile: account.clientProfile,
       },
       {
         provider: updated.provider,
@@ -468,6 +464,7 @@ accountRoutes.patch("/:id", requirePermission("accounts.manage"), async (c) => {
         apiKey: updated.apiKey,
         sessionCookie: updated.sessionCookie,
         orgId: updated.orgId,
+        clientProfile: updated.clientProfile,
       },
     ),
   });
