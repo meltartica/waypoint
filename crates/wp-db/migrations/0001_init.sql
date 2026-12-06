@@ -311,24 +311,6 @@ CREATE TABLE saved_prompts (
 
 -- ─── Person-shaped context ────────────────────────────────────────────────────────
 
-CREATE TABLE prompt_cache_entries (
-    id            TEXT           NOT NULL,
-    key           TEXT           NOT NULL,
-    model         TEXT           NOT NULL,
-    provider      TEXT           NOT NULL,
-    content       TEXT           NOT NULL,
-    reasoning     TEXT,
-    tool_calls    JSONB,
-    finish_reason TEXT           NOT NULL,
-    usage         JSONB          NOT NULL,
-    prompt_text   TEXT           NOT NULL,
-    hits          INTEGER        NOT NULL DEFAULT 0,
-    saved_usd     NUMERIC(18,10) NOT NULL DEFAULT 0,
-    created_at    TIMESTAMP(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_hit_at   TIMESTAMP(3),
-    expires_at    TIMESTAMP(3)   NOT NULL,
-    CONSTRAINT prompt_cache_entries_pkey PRIMARY KEY (id)
-);
 
 CREATE TABLE user_personalization (
     id                  TEXT         NOT NULL,
@@ -423,6 +405,7 @@ CREATE TABLE mcp_servers (
     args            JSONB,
     env             JSONB,
     url             TEXT,
+    auth            JSONB,
     enabled         BOOLEAN      NOT NULL DEFAULT true,
     invocable       BOOLEAN      NOT NULL DEFAULT false,
     status          TEXT,
@@ -514,6 +497,27 @@ CREATE TABLE health_checks (
     CONSTRAINT health_checks_pkey PRIMARY KEY (id)
 );
 
+CREATE TABLE mcp_oauth_states (
+    id                   TEXT         NOT NULL,
+    state                TEXT         NOT NULL,
+    server_id            TEXT         NOT NULL,
+    user_id              TEXT         NOT NULL,
+    code_verifier        TEXT         NOT NULL,
+    redirect_uri         TEXT         NOT NULL,
+    resource             TEXT         NOT NULL,
+    token_endpoint       TEXT         NOT NULL,
+    authorization_server TEXT         NOT NULL,
+    client_id            TEXT         NOT NULL,
+    client_secret        TEXT,
+    scope                TEXT,
+    created_at           TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at           TIMESTAMP(3) NOT NULL,
+    CONSTRAINT mcp_oauth_states_pkey PRIMARY KEY (id)
+);
+
+CREATE UNIQUE INDEX mcp_oauth_states_state_key ON mcp_oauth_states (state);
+CREATE INDEX mcp_oauth_states_expires_at_idx ON mcp_oauth_states (expires_at);
+
 CREATE TABLE oidc_states (
     id            TEXT         NOT NULL,
     state         TEXT         NOT NULL,
@@ -558,7 +562,6 @@ CREATE UNIQUE INDEX quick_answers_user_id_command_key ON quick_answers (user_id,
 CREATE UNIQUE INDEX skills_user_id_slug_key ON skills (user_id, slug);
 CREATE UNIQUE INDEX gateway_keys_key_hash_key ON gateway_keys (key_hash);
 CREATE UNIQUE INDEX mcp_servers_slug_key ON mcp_servers (slug);
-CREATE UNIQUE INDEX prompt_cache_entries_key_key ON prompt_cache_entries (key);
 CREATE UNIQUE INDEX request_bodies_request_id_key ON request_bodies (request_id);
 CREATE UNIQUE INDEX oidc_states_state_key ON oidc_states (state);
 CREATE UNIQUE INDEX login_tickets_ticket_key ON login_tickets (ticket);
@@ -593,9 +596,6 @@ CREATE INDEX scheduled_tasks_enabled_next_run_at_idx ON scheduled_tasks (enabled
 CREATE INDEX gateway_keys_user_id_idx ON gateway_keys (user_id);
 CREATE INDEX gateway_keys_key_hash_idx ON gateway_keys (key_hash);
 CREATE INDEX mcp_servers_user_id_idx ON mcp_servers (user_id);
-CREATE INDEX prompt_cache_entries_model_expires_at_idx ON prompt_cache_entries (model, expires_at);
-CREATE INDEX prompt_cache_entries_expires_at_idx ON prompt_cache_entries (expires_at);
-CREATE INDEX prompt_cache_entries_last_hit_at_idx ON prompt_cache_entries (last_hit_at);
 CREATE INDEX request_bodies_created_at_idx ON request_bodies (created_at);
 CREATE INDEX oidc_states_expires_at_idx ON oidc_states (expires_at);
 CREATE INDEX login_tickets_expires_at_idx ON login_tickets (expires_at);

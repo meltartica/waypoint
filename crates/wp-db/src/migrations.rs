@@ -41,7 +41,6 @@ pub const TABLES: [&str; 30] = [
     "conversations",
     "conversation_messages",
     "saved_prompts",
-    "prompt_cache_entries",
     "user_personalization",
     "memories",
     "quick_answers",
@@ -53,6 +52,7 @@ pub const TABLES: [&str; 30] = [
     "audit_logs",
     "system_settings",
     "health_checks",
+    "mcp_oauth_states",
     "oidc_states",
     "login_tickets",
 ];
@@ -82,7 +82,7 @@ mod tests {
 
     /// Every table in the schema is created exactly once, and nothing else is.
     #[test]
-    fn the_ddl_creates_all_thirty_tables_and_no_others() {
+    fn the_ddl_creates_every_table_exactly_once() {
         assert_eq!(TABLES.len(), 30);
         assert_eq!(INIT_SQL.matches("CREATE TABLE ").count(), 30);
         for table in TABLES {
@@ -94,7 +94,7 @@ mod tests {
         }
     }
 
-    /// 33 `@@index` declarations plus 17 unique constraints, each named after the
+    /// 31 `@@index` declarations plus 17 unique constraints, each named after the
     /// columns it covers. A missing index is a slow query and no test failure at all,
     /// which is why the number is written down twice.
     #[test]
@@ -102,8 +102,8 @@ mod tests {
         let unique = INIT_SQL.matches("CREATE UNIQUE INDEX ").count();
         let plain = INIT_SQL.matches("CREATE INDEX ").count();
         assert_eq!(unique, 17, "unique constraints from @unique/@@unique");
-        assert_eq!(plain, 33, "@@index declarations");
-        assert_eq!(unique + plain, 50);
+        assert_eq!(plain, 31, "@@index declarations");
+        assert_eq!(unique + plain, 48);
     }
 
     /// Every index the schema names must exist, on the columns it names. This is the
@@ -125,9 +125,6 @@ mod tests {
             "ON audit_logs (target_type, target_id)",
             "ON audit_logs (actor_id)",
             "ON scheduled_tasks (enabled, next_run_at)",
-            "ON prompt_cache_entries (model, expires_at)",
-            "ON prompt_cache_entries (expires_at)",
-            "ON prompt_cache_entries (last_hit_at)",
             "ON knowledge_entries (scope, active)",
             "ON skills (visibility, active)",
         ] {
@@ -219,7 +216,6 @@ mod tests {
         assert!(ddl.contains("allowed_models JSONB NOT NULL DEFAULT '\"all\"'::jsonb"));
         assert!(ddl.contains("allowed_connections JSONB NOT NULL DEFAULT '\"all\"'::jsonb"));
         assert!(ddl.contains("settings JSONB NOT NULL DEFAULT '{}'::jsonb"));
-        assert!(ddl.contains("saved_usd NUMERIC(18,10) NOT NULL DEFAULT 0"));
         assert!(!ddl.contains("DEFAULT 'null'"));
     }
 

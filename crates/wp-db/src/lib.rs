@@ -83,10 +83,10 @@ pub const TABLE_COUNT: usize = 30;
 
 /// The number of `CREATE INDEX` statements in the init migration.
 ///
-/// Composed of the schema's 33 `@@index` declarations and its 17 unique constraints.
+/// Composed of the schema's 31 `@@index` declarations and its 17 unique constraints.
 /// Indexes are correctness-of-performance: a missing one shows up as a slow query months
 /// later and in no test at all, which is why the count is asserted rather than trusted.
-pub const INDEX_COUNT: usize = 50;
+pub const INDEX_COUNT: usize = 48;
 
 /// Fixtures shared by this crate's unit tests.
 ///
