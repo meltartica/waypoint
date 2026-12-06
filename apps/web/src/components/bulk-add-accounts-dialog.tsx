@@ -4,13 +4,12 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog"
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Layers } from "lucide-react"
 import { toast } from "@/lib/notify"
@@ -83,15 +82,22 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button variant="outline"><Layers size={16} className="mr-2" />Bulk Add</Button>} />
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Bulk Add {label} Accounts</DialogTitle>
-          <DialogDescription>
+    <ResponsiveDialog open={open} onOpenChange={setOpen}>
+      {/*
+        `ResponsiveDialog` is controlled - it has no Trigger of its own, because the same
+        component renders a drawer on a phone and a dialog on a desktop - so the button
+        opens it through state.
+      */}
+      <Button variant="outline" onClick={() => setOpen(true)}>
+        <Layers size={16} className="mr-2" />Bulk Add
+      </Button>
+      <ResponsiveDialogContent>
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>Bulk Add {label} Accounts</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
             Add many accounts at once. Each account is a separate quota bucket; requests rotate across them round-robin.
-          </DialogDescription>
-        </DialogHeader>
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <Tabs value={mode} onValueChange={(v) => setMode(v as "template" | "list")}>
             <TabsList className="grid w-full grid-cols-2">
@@ -158,7 +164,7 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
             {bulkCreate.isPending ? "Creating..." : "Create Accounts"}
           </Button>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   )
 }

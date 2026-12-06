@@ -3,13 +3,13 @@ import { useCreateAccount, useProviders } from "@/hooks/useApi"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog"
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import {
   Select,
   SelectContent,
@@ -17,25 +17,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Check, ChevronsUpDown, Copy, Plus, Upload } from "lucide-react"
+import { Check, Copy, Pencil, Plus, Upload } from "lucide-react"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/lib/notify"
+import { ProviderSignIn } from "@/components/provider-sign-in"
 import { providerLabels, toUrlName } from "@/pages/Providers"
 import {
+  clientProfileChoices,
+  clientProfileItems,
   initialEndpointFor,
   providerEndpointsFor,
 } from "@/lib/provider-catalog"
-import { providerLogos } from "@/lib/logos"
+import { providerLogos, remoteLogo } from "@/lib/logos"
 import { cn } from "@/lib/utils"
 import api from "@/lib/api"
 
@@ -411,18 +405,57 @@ interface AddAccountDialogProps {
    * base-ui's `render` prop requires an element, not arbitrary children.
    */
   trigger?: React.ReactElement
+  /**
+   * An existing account turns the same form into EDIT mode.
+   *
+   * The two dialogs were separate files holding the same seven fields, the same endpoint branches and
+   * the same validation - one POSTing, one PATCHing. Every field added to one was a field somebody had
+   * to remember to add to the other, which is exactly how the client-identity select ended up in one
+   * and not the other. One component, one form, two verbs.
+   */
+  account?: {
+    id: string
+    provider: string
+    nickname?: string | null
+    priority?: number | null
+    endpoint?: string | null
+    clientProfile?: string | null
+    orgId?: string | null
+    sessionCookie?: string | null
+    email?: string | null
+  }
+  /**
+   * Controlled mode, for a caller that opens this from a menu.
+   *
+   * A menu item cannot own the dialog: `DropdownMenuContent` unmounts on select, so a dialog inside
+   * it disappears. The caller keeps the state and renders the dialog as a SIBLING of the menu.
+   */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
-export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccountDialogProps) {
-  const [open, setOpen] = useState(false)
-  const [priorityOpen, setPriorityOpen] = useState(false)
-  const [provider, setProvider] = useState(fixedProvider ?? "")
-  const [nickname, setNickname] = useState("")
-  const [priority, setPriority] = useState("1")
+export function AccountDialog({ provider: fixedProvider, trigger, account, open: controlled, onOpenChange }: AddAccountDialogProps) {
+  const editing = Boolean(account)
+  const [uncontrolled, setUncontrolled] = useState(false)
+  const open = controlled ?? uncontrolled
+  const setOpen = onOpenChange ?? setUncontrolled
+  const [provider, setProvider] = useState(account?.provider ?? fixedProvider ?? "")
+  const [nickname, setNickname] = useState(account?.nickname ?? "")
+  const [priority, setPriority] = useState(String(account?.priority ?? "1"))
   const [apiKey, setApiKey] = useState("")
-  const [email, setEmail] = useState("")
+  const [email, setEmail] = useState(account?.email ?? "")
   const [password, setPassword] = useState("")
-  const [endpoint, setEndpoint] = useState("")
+  const [endpoint, setEndpoint] = useState(account?.endpoint ?? "")
+  const [sessionCookie, setSessionCookie] = useState("")
+  const [orgId, setOrgId] = useState(account?.orgId ?? "")
+  /*
+   * Which client this account's requests claim to be. Only meaningful for the providers the
+   * profiles name, so the control is offered when one applies and hidden otherwise - a select
+   * that changes nothing for eleven of twelve providers reads as decoration.
+   */
+  const [clientProfile, setClientProfile] = useState(account?.clientProfile ?? "")
+  /** Edit-mode submit is its own request; the create path uses the mutation's own pending flag. */
+  const [saving, setSaving] = useState(false)
 
   const { data: providers } = useProviders()
   const createAccount = useCreateAccount()
@@ -443,6 +476,11 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
     const isDeepSeekWeb = provider === "deepseek" && endpoint === "web"
     const providerName = isDeepSeekWeb ? "deepseek_web" : provider
 
+    if (editing) {
+      void saveEdit()
+      return
+    }
+
     createAccount.mutate(
       {
         provider: providerName,
@@ -451,6 +489,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
         apiKey: isDeepSeekWeb ? undefined : (apiKey || undefined),
         email: isDeepSeekWeb ? email : undefined,
         endpoint: endpoint || undefined,
+        clientProfile: clientProfile || undefined,
       },
       {
         onSuccess: (data) => {
@@ -466,6 +505,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
             setEmail("")
             setPassword("")
             setEndpoint("")
+            setClientProfile("")
           }
         },
         onError: (err: any) => {
@@ -475,34 +515,103 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
     )
   }
 
+  /**
+   * Editing a different verb, not a different form.
+   *
+   * An empty API key means "keep the stored one" - the field is write-only, so clearing it must not
+   * wipe a working credential, and `undefined` is what the API reads as "leave it alone".
+   */
+  const saveEdit = async () => {
+    if (!account) return
+    setSaving(true)
+    try {
+      await api.patch(`/accounts/${account.id}`, {
+        nickname,
+        priority: parseInt(priority) || 0,
+        endpoint: endpoint || undefined,
+        apiKey: apiKey || undefined,
+        sessionCookie: sessionCookie || undefined,
+        orgId: orgId || undefined,
+        // `""` clears it back to the default; the server treats it the same way as the cookie.
+        clientProfile,
+      })
+      toast.success("Account updated")
+      setOpen(false)
+      window.location.reload()
+    } catch (err: any) {
+      toast.error(err.response?.data?.error?.message ?? err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      {/* base-ui uses `render`, not asChild. A caller-supplied trigger is passed
-          through directly; otherwise fall back to the default button. */}
-      <DialogTrigger
-        render={
-          trigger ?? (
+    <>
+      {/*
+        A trigger only when nobody else owns the open state: a CONTROLLED dialog is opened by its
+        caller (the account row's menu), and drawing a trigger then puts an "Add Account" button or a
+        stray pencil inside the row.
+      */}
+      {controlled !== undefined ? null : (
+      <span onClick={() => setOpen(true)}>
+        {trigger ??
+          (editing ? (
+            <Button variant="ghost" size="icon-sm" aria-label="Edit account" title="Edit account">
+              <Pencil size={14} />
+            </Button>
+          ) : (
             <Button>
               <Plus size={16} className="mr-2" />
               Add Account
             </Button>
-          )
-        }
-      />
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {isFixed
-              ? `Add ${providerLabels[urlName] ?? provider} Account`
-              : "Add Provider Account"}
-          </DialogTitle>
-          <DialogDescription>
-            {isFixed
-              ? `Configure your ${providerLabels[urlName] ?? provider} credentials.`
-              : "Configure a new LLM provider account for Waypoint."}
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-4">
+          ))}
+      </span>
+      )}
+
+      <ResponsiveDialog open={open} onOpenChange={setOpen}>
+        <ResponsiveDialogContent className="sm:max-w-lg">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle>
+              {editing
+                ? `Edit ${providerLabels[urlName] ?? provider} account`
+                : isFixed
+                  ? `Add ${providerLabels[urlName] ?? provider} Account`
+                  : "Add Provider Account"}
+            </ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
+              {editing
+                ? "Change what this account stores. An empty key keeps the stored one."
+                : isFixed
+                  ? `Configure your ${providerLabels[urlName] ?? provider} credentials.`
+                  : "Configure a new LLM provider account for Waypoint."}
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
+          {/*
+            The body scrolls and the submit is pinned to the footer, so the button never leaves the
+            screen on a phone where the form is taller than the drawer. The form wraps the body and
+            the footer button is tied to it by `form=`, which is the only way to keep a submit
+            outside the scrolling element.
+          */}
+          <form
+            id="add-account-form"
+            onSubmit={handleSubmit}
+            className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4 sm:px-0 sm:pb-0"
+          >
+          {/*
+            Sign in with the provider's own account, before the key field: the two are alternatives,
+            and an account signed in this way stores no key at all. Rendered only for a provider
+            this deployment has a flow for, so it never appears where it cannot work.
+          */}
+          {!editing ? (
+          <ProviderSignIn
+            provider={provider}
+            onSignedIn={() => {
+              setOpen(false)
+              createAccount.reset?.()
+            }}
+          />
+          ) : null}
+
           <div className="space-y-2">
             <label className="text-sm font-medium">Nickname</label>
             <Input
@@ -513,58 +622,63 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
             />
           </div>
 
+          {/*
+            Five values, so a Select. It was a Popover + Command palette with a search box, which is
+            the control for a list you cannot see the end of - for 1..5 it was three interactions and
+            two nested portals to choose a number.
+          */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Priority</label>
-            <Popover open={priorityOpen} onOpenChange={setPriorityOpen}>
-              <PopoverTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={priorityOpen}
-                    className="w-full justify-between font-normal"
-                  />
-                }
-              >
-                {priority || "1 (highest)"}
-                <ChevronsUpDown className="opacity-50" />
-              </PopoverTrigger>
-              <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0">
-                <Command>
-                  <CommandInput placeholder="Search priority..." className="h-9" />
-                  <CommandList>
-                    <CommandEmpty>No priority found.</CommandEmpty>
-                    <CommandGroup>
-                      {["1", "2", "3", "4", "5"].map((p) => (
-                        <CommandItem
-                          key={p}
-                          value={p}
-                          onSelect={(currentValue) => {
-                            setPriority(currentValue)
-                            setPriorityOpen(false)
-                          }}
-                        >
-                          {p}
-                          <Check
-                            className={cn(
-                              "ml-auto",
-                              priority === p ? "opacity-100" : "opacity-0"
-                            )}
-                          />
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  </CommandList>
-                </Command>
-              </PopoverContent>
-            </Popover>
-            <p className="text-xs text-muted-foreground">
-              1 = most important, 5 = least. Same priority accounts are used round-robin.
-            </p>
+            <Select
+              items={PRIORITY_ITEMS}
+              value={priority || "1"}
+              onValueChange={(value) => setPriority(value ?? "1")}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PRIORITY_ITEMS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
-          {/* Provider selector — only when no fixed provider */}
-          {!isFixed && (
+          {/*
+            Which client the request claims to be.
+
+            Offered only for the providers a profile names - Mistral (a Vibe account is
+            refused a bare User-Agent) and the two OpenCode endpoints - because for every other
+            provider it would be a control with no reader. "Waypoint" is the default and is what
+            the gateway did before this existed.
+          */}
+          {clientProfileChoices(provider).length > 0 ? (
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Client identity</label>
+              <Select
+                items={clientProfileItems(provider)}
+                value={clientProfile || "waypoint"}
+                onValueChange={(v) => setClientProfile(v === "waypoint" ? "" : (v ?? ""))}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Waypoint (default)" />
+                </SelectTrigger>
+                <SelectContent>
+                  {clientProfileItems(provider).map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+
+          {/* Provider selector — only when creating: an account's provider is its identity. */}
+          {!isFixed && !editing && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Provider</label>
               <Select
@@ -587,7 +701,11 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
                             with underscores, so the lookup needs `toUrlName` or every
                             multi-word provider (opencode_zen, github_copilot, ...)
                             renders a broken image. */}
-                        <img src={providerLogos[toUrlName(p.name)]} alt="" className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert" />
+                        <img
+                          src={providerLogos[toUrlName(p.name)] ?? remoteLogo(toUrlName(p.name))}
+                          alt=""
+                          className="h-4 w-4 object-contain dark:grayscale dark:brightness-0 dark:invert"
+                        />
                         {p.label}
                       </span>
                     </SelectItem>
@@ -648,7 +766,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           {/* Custom URL for providers without predefined endpoints */}
           {endpoints.length === 0 && selectedProvider?.type !== "oauth" && provider !== "deepseek" && (
             <div className="space-y-2">
-              <label className="text-sm font-medium">Endpoint <span className="text-muted-foreground">(optional)</span></label>
+              <label className="text-sm font-medium">Endpoint</label>
               <Input
                 type="url"
                 value={endpoint}
@@ -658,6 +776,45 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
             </div>
           )}
 
+          {/*
+            OpenCode's console credentials, add and edit alike.
+
+            `opencode_go` is the one provider here with a real metered subscription, and its quota API
+            needs BOTH: the whole `Cookie` header (the `auth` cookie alone 401s - the console session
+            cookie lives beside it) and the workspace id from the `x-org-id` header, which cannot be
+            derived from the cookie because it is a sealed token. Nothing rendered these fields after
+            the add and edit dialogs were unified, so the only metered provider on the instance was
+            unreadable.
+          */}
+          {provider.startsWith("opencode") ? (
+            <>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Console cookie</label>
+                <Input
+                  value={sessionCookie}
+                  onChange={(e) => setSessionCookie(e.target.value)}
+                  placeholder={
+                    editing
+                      ? "Leave empty to keep the stored cookie"
+                      : "Paste the whole Cookie header from /console/api/go/status"
+                  }
+                  className="font-mono text-xs"
+                  autoComplete="off"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Workspace id</label>
+                <Input
+                  value={orgId}
+                  onChange={(e) => setOrgId(e.target.value)}
+                  placeholder="wrk_… (the x-org-id header)"
+                  className="font-mono text-xs"
+                  autoComplete="off"
+                />
+              </div>
+            </>
+          ) : null}
+
           {/* API Key for api_key providers (not DeepSeek which has its own) */}
           {selectedProvider?.type === "api_key" && provider !== "deepseek" && (
             <div className="space-y-2">
@@ -666,8 +823,8 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="sk-..."
-                required
+                placeholder={editing ? "Leave empty to keep the stored key" : "sk-..."}
+                required={!editing}
               />
             </div>
           )}
@@ -686,8 +843,8 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
             </div>
           )}
 
-          {/* DeepSeek Web mode */}
-          {provider === "deepseek" && endpoint === "web" && (
+          {/* DeepSeek Web mode: add-only, because the PATCH does not carry a password. */}
+          {!editing && provider === "deepseek" && endpoint === "web" && (
             <>
               <div className="space-y-2">
                 <label className="text-sm font-medium">Email</label>
@@ -715,7 +872,7 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
           {/* OAuth: a real flow, not a redirect promise. Copilot uses GitHub's
               device flow — the operator approves a code in the browser and this
               dialog polls until the account exists. */}
-          {selectedProvider?.type === "oauth" && (
+          {!editing && selectedProvider?.type === "oauth" && (
             <OAuthDeviceFlow
               provider={provider}
               onDone={() => {
@@ -725,16 +882,27 @@ export function AddAccountDialog({ provider: fixedProvider, trigger }: AddAccoun
             />
           )}
 
-          <Button
-            type="submit"
-            className="w-full"
-            disabled={!provider || createAccount.isPending}
-          >
-            {createAccount.isPending ? "Adding..." : "Add Account"}
-          </Button>
-        </form>
-      </DialogContent>
-    </Dialog>
+          </form>
+
+          <ResponsiveDialogFooter>
+            <Button
+              type="submit"
+              form="add-account-form"
+              className="w-full"
+              disabled={!provider || createAccount.isPending || saving}
+            >
+              {editing ? (saving ? "Saving..." : "Save") : createAccount.isPending ? "Adding..." : "Add Account"}
+            </Button>
+          </ResponsiveDialogFooter>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
+    </>
   )
 }
+
+/** The priority ladder, in the order it reads: best first. */
+const PRIORITY_ITEMS = ["1", "2", "3", "4", "5"].map((value) => ({
+  value,
+  label: value === "1" ? "1 (highest)" : value,
+}))
 

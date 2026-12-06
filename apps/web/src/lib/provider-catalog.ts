@@ -198,3 +198,57 @@ export const providerLabels: Record<string, string> = new Proxy({} as Record<str
     return catalog.has(normalizeProviderName(key))
   },
 })
+
+/**
+ * The client identities worth offering for a provider.
+ *
+ * Mirrors `CLIENT_PROFILES` in `packages/adapters` - not imported, because that module pulls the
+ * provider registry into the bundle for three strings. The list is short and changes with a
+ * release, and the server validates whatever is sent (`knownProfile`), so a drift here costs a
+ * hidden option, never a broken request.
+ */
+export interface ClientProfileChoice {
+  id: string;
+  label: string;
+  hint: string;
+  /** Providers the profile is for. Empty means "any". */
+  providers: string[];
+}
+
+const CLIENT_PROFILE_CHOICES: ClientProfileChoice[] = [
+  {
+    id: "waypoint",
+    label: "Waypoint (default)",
+    hint: "Send no client identity of its own. Right for every API key.",
+    providers: [],
+  },
+  {
+    id: "mistral-vibe",
+    label: "Mistral Vibe",
+    hint: "For Mistral accounts signed in through OAuth rather than an API key.",
+    providers: ["mistral", "mistral_vibe"],
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    hint: "For OpenCode Zen and OpenCode Go endpoints.",
+    providers: ["opencode_zen", "opencode_go"],
+  },
+];
+
+/** The defaults plus whatever applies to this provider. Empty when nothing does. */
+export function clientProfileChoices(provider: string): ClientProfileChoice[] {
+  const specific = CLIENT_PROFILE_CHOICES.filter(
+    (choice) => choice.providers.length > 0 && choice.providers.includes(provider),
+  );
+  if (specific.length === 0) return [];
+  return CLIENT_PROFILE_CHOICES.filter((choice) => choice.providers.length === 0).concat(specific);
+}
+
+/** The `items` map `Select` needs, or the trigger prints the stored id. */
+export function clientProfileItems(provider: string) {
+  return clientProfileChoices(provider).map((choice) => ({
+    value: choice.id,
+    label: choice.label,
+  }));
+}

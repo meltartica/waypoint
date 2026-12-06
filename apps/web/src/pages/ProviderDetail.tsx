@@ -1,15 +1,22 @@
 import { useState, useEffect, useRef } from "react"
 import { useParams, Link } from "react-router-dom"
-import { useAccounts, useDeleteAccount, useMe, useProviders, useSettings, useSyncPrices, useToggleModel, useUpdateSettings, useRenewOAuth } from "@/hooks/useApi"
+import { useAccounts, useDeleteAccount, useMe, useProviders, useSettings, useToggleModel, useUpdateSettings, useRenewOAuth } from "@/hooks/useApi"
 import { useFillHeight } from "@/hooks/use-fill-height"
 import { hasPermission } from "@waypoint/types"
-import { providerLogos, providerLabels, toApiName } from "./Providers"
-import { ArrowLeft, Trash2, Key, Play, CheckCircle, XCircle, Loader2, RefreshCw, Download, Copy, Check, X, AlertTriangle, Clock } from "lucide-react"
+import { providerLogos, providerLabels, toApiName, toUrlName } from "./Providers"
+import { remoteLogo } from "@/lib/logos"
+import { AlertTriangle, ArrowLeft, Check, CheckCircle, Clock, Copy, Download, Key, ListChecks, Loader2, MoreHorizontal, Pencil, Play, RefreshCw, Trash2, X, XCircle } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -21,9 +28,8 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import { AddAccountDialog } from "@/components/add-account-dialog"
+import { AccountDialog } from "@/components/add-account-dialog"
 import { BulkAddAccountsDialog } from "@/components/bulk-add-accounts-dialog"
-import { EditAccountDialog } from "@/components/edit-account-dialog"
 import api from "@/lib/api"
 import { toast } from "@/lib/notify"
 
@@ -38,7 +44,12 @@ export default function ProviderDetail() {
 
   const providerAccounts = (accounts ?? []).filter((a: any) => a.provider === apiName)
   const label = providerLabels[providerName ?? ""] ?? providerName
-  const logo = providerLogos[providerName ?? ""]
+  /*
+   * Bundled mark, else the gateway's cache of models.dev's. Without the fallback a catalogue
+   * provider (anything models.dev lists that this build has no spec for) drew an empty box where
+   * every supported provider has a logo - which is what "why no logo" looked like on the page.
+   */
+  const logo = providerLogos[providerName ?? ""] ?? remoteLogo(toUrlName(providerName ?? ""))
 
   // 2 columns only when the content area (sidebar included) is wide enough.
   const gridRef = useRef<HTMLDivElement>(null)
@@ -56,7 +67,7 @@ export default function ProviderDetail() {
   return (
     <div ref={gridRef}>
       <div className="flex flex-wrap items-center gap-4 mb-6">
-        <Link to="/console/providers">
+        <Link to="/providers">
           <Button variant="ghost" size="icon">
             <ArrowLeft size={18} />
           </Button>
@@ -75,7 +86,7 @@ export default function ProviderDetail() {
         </div>
         <div className="ml-auto flex items-center gap-2">
           <BulkAddAccountsDialog provider={apiName} />
-          <AddAccountDialog provider={apiName} />
+          <AccountDialog provider={apiName} />
         </div>
       </div>
 
@@ -90,7 +101,7 @@ export default function ProviderDetail() {
           ) : providerAccounts.length === 0 ? (
             <Card>
               <CardContent>
-                <Empty className="border-0">
+                <Empty className="w-full border">
                   <EmptyHeader>
                     <EmptyMedia variant="icon">
                       <Key />
@@ -101,233 +112,35 @@ export default function ProviderDetail() {
                     </EmptyDescription>
                   </EmptyHeader>
                   <EmptyContent>
-                    <AddAccountDialog provider={apiName} />
+                    <AccountDialog provider={apiName} />
                   </EmptyContent>
                 </Empty>
               </CardContent>
             </Card>
           ) : (
-            providerAccounts.map((account: any) => (
-              <AccountCard
-                key={account.id}
-                account={account}
-                onDelete={() => deleteAccount.mutate(account.id)}
-              />
-            ))
+            /* One bordered list, divide-y rows - the same density as the model and MCP lists. */
+            <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
+              {providerAccounts.map((account: any) => (
+                <AccountCard
+                  key={account.id}
+                  account={account}
+                  onDelete={() => deleteAccount.mutate(account.id)}
+                />
+              ))}
+            </div>
           )}
         </div>
 
         {/* Available Models */}
         <div className="space-y-3">
           <h3 className="text-lg font-semibold">Available Models</h3>
-          <ModelsCard providerName={apiName} providerLabel={label} />
+          <ModelsCard providerName={apiName} />
         </div>
-      </div>
-
-      {/* Per-caller override, applied to your requests only */}
-      <div className="mt-6">
-        <ProviderOverrideCard provider={apiName} label={label} />
       </div>
     </div>
   )
 }
 
-/**
- * Endpoint and header overrides for this provider (`ProviderConfig`).
- *
- * The row, the type and the API existed with nothing reading them; this is the
- * surface that makes them real. Two things the copy has to say, because both are
- * surprising otherwise:
- *
- *  - **It applies to YOUR requests only.** Accounts are shared infrastructure, so
- *    without that sentence an operator would reasonably expect to be editing the
- *    endpoint everybody uses.
- *  - **Your own headers cannot replace the provider's.** The credential headers
- *    win in the merge (`withCustomHeaders`), so an Authorization override here is
- *    silently not honoured. Saying so beats a mystery "it works but not with that
- *    header".
- */
-function ProviderOverrideCard({ provider, label }: { provider: string; label: string }) {
-  const [endpoint, setEndpoint] = useState("")
-  const [headers, setHeaders] = useState<{ key: string; value: string }[]>([])
-  const [active, setActive] = useState(true)
-  const [saved, setSaved] = useState<{ endpoint: string | null; headers: { key: string; value: string }[] } | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    api
-      .get(`/config/${provider}`)
-      .then(({ data }) => {
-        if (cancelled) return
-        const row = data?.data
-        const stored = row?.customHeaders ?? null
-        setEndpoint(row?.endpoint ?? "")
-        setActive(row?.active ?? true)
-        setHeaders(stored ? Object.entries(stored).map(([key, value]) => ({ key, value: String(value) })) : [])
-        setSaved({
-          endpoint: row?.endpoint ?? null,
-          headers: stored ? Object.entries(stored).map(([key, value]) => ({ key, value: String(value) })) : [],
-        })
-      })
-      .catch(() => {
-        if (!cancelled) toast.error("Could not load the override for this provider")
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [provider])
-
-  const configured = Boolean(saved?.endpoint) || (saved?.headers.length ?? 0) > 0
-
-  const save = async () => {
-    setSaving(true)
-    try {
-      const customHeaders: Record<string, string> = {}
-      for (const row of headers) {
-        if (row.key.trim() !== "") customHeaders[row.key.trim()] = row.value
-      }
-      await api.put(`/config/${provider}`, {
-        endpoint: endpoint.trim() === "" ? null : endpoint.trim(),
-        customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : null,
-        active,
-      })
-      setSaved({
-        endpoint: endpoint.trim() === "" ? null : endpoint.trim(),
-        headers: Object.entries(customHeaders).map(([key, value]) => ({ key, value })),
-      })
-      toast.success(`Saved the ${label} override`)
-    } catch (err: any) {
-      toast.error(err.response?.data?.error?.message ?? err.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const clear = async () => {
-    setSaving(true)
-    try {
-      await api.delete(`/config/${provider}`)
-      setEndpoint("")
-      setHeaders([])
-      setActive(true)
-      setSaved(null)
-      toast.success(`Cleared the ${label} override`)
-    } catch (err: any) {
-      toast.error(err.response?.data?.error?.message ?? err.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-lg font-semibold">Endpoint and headers</CardTitle>
-        <CardDescription>
-          Override where {label} requests go, or add headers it needs. Applies to the requests you send,
-          not to everyone using this gateway, and your headers cannot replace the credential ones.
-          {configured ? " An override is currently active for your requests." : ""}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {loading ? (
-          <Skeleton className="h-24 w-full" />
-        ) : (
-          <>
-            <div className="space-y-2">
-              <Label htmlFor="provider-endpoint">Endpoint</Label>
-              <Input
-                id="provider-endpoint"
-                placeholder={`Leave empty to use the default endpoint for ${label}`}
-                value={endpoint}
-                onChange={(e) => setEndpoint(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                Absolute http or https URL. Empty uses the provider default.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <Label>Custom headers</Label>
-              {headers.length === 0 ? (
-                <p className="text-xs text-muted-foreground">None. No extra header is sent.</p>
-              ) : (
-                headers.map((row, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <Input
-                      className="flex-1"
-                      placeholder="x-tenant-id"
-                      value={row.key}
-                      onChange={(e) =>
-                        setHeaders((prev) => prev.map((h, j) => (j === i ? { ...h, key: e.target.value } : h)))
-                      }
-                    />
-                    <Input
-                      className="flex-1"
-                      placeholder="value"
-                      value={row.value}
-                      onChange={(e) =>
-                        setHeaders((prev) => prev.map((h, j) => (j === i ? { ...h, value: e.target.value } : h)))
-                      }
-                    />
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8"
-                      onClick={() => setHeaders((prev) => prev.filter((_, j) => j !== i))}
-                    >
-                      <X size={14} />
-                    </Button>
-                  </div>
-                ))
-              )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setHeaders((prev) => [...prev, { key: "", value: "" }])}
-              >
-                Add header
-              </Button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
-              <label className="flex items-center gap-3 text-sm">
-                <Switch checked={active} onCheckedChange={setActive} />
-                Apply this override
-              </label>
-              <div className="flex items-center gap-2">
-                <Button variant="ghost" size="sm" onClick={clear} disabled={saving || !configured}>
-                  Clear
-                </Button>
-                <Button size="sm" onClick={save} disabled={saving}>
-                  {saving ? "Saving..." : "Save"}
-                </Button>
-              </div>
-            </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
-/**
- * When this account's credential stops working.
- *
- * Two fields, because the providers store their deadlines differently:
- * `sessionExpiresAt` is an ISO timestamp (web-session providers), while
- * `tokenExpiresAt` is a Unix timestamp in seconds (OAuth providers). Reading them
- * as the same thing would put one of them 50 years out.
- *
- * Warns under 24 hours and flags an expired credential, so the fix (re-auth) is
- * obvious before the provider starts rejecting traffic.
- */
 function CredentialExpiry({
   sessionExpiresAt,
   tokenExpiresAt,
@@ -372,7 +185,50 @@ function formatTimeLeft(ms: number) {
 function AccountCard({ account, onDelete }: { account: any; onDelete: () => void }) {
   const [testState, setTestState] = useState<"idle" | "testing" | "success" | "error">("idle")
   const [enabled, setEnabled] = useState(account.active)
+  /**
+   * Edit lives in the `⋯` menu, so the dialog it opens cannot live there: `DropdownMenuContent`
+   * unmounts on select. The row owns the state and renders the dialog as its own sibling, opened one
+   * task after the menu closes - both modals open at once fight over focus.
+   */
+  const [editing, setEditing] = useState(false)
   const renewOAuth = useRenewOAuth()
+
+  /*
+   * What the provider SAID about this account's models, and the button that asks again.
+   *
+   * A catalogue over-advertises: a free tier covers a few ids, Codex lists slugs the plan excludes, and
+   * retired models stay listed for months. The check is one token per model, so it runs in batches -
+   * the toast reports what it proved and how many are left, and pressing again continues.
+   */
+  const [checking, setChecking] = useState(false)
+  const refused: string[] = Array.isArray(account.modelChecks?.unavailable) ? account.modelChecks.unavailable : []
+  const checkedAt = account.modelChecks?.checkedAt ? new Date(account.modelChecks.checkedAt) : null
+
+  const handleCheckModels = async () => {
+    setChecking(true)
+    try {
+      const { data } = await api.post(`/accounts/${account.id}/check-models`, { limit: 12 })
+      const result = data.data as {
+        available: string[]
+        unavailable: string[]
+        skipped: string[]
+        stoppedBecause: string
+        remaining: number
+      }
+      if (result.stoppedBecause === "account") toast.error("The credential was refused. Renew it, then check again.")
+      else if (result.stoppedBecause === "no-credential") toast.error("No credential on this account.")
+      else
+        toast.success(
+          `${result.available.length} served · ${result.unavailable.length} refused${
+            result.skipped.length ? ` · ${result.skipped.length} skipped (rate limited)` : ""
+          }${result.remaining ? ` · ${result.remaining} left` : ""}`,
+        )
+    } catch (err: any) {
+      toast.error(err.response?.data?.error?.message ?? err.message)
+    } finally {
+      setChecking(false)
+    }
+  }
 
   const handleTest = async () => {
     setTestState("testing")
@@ -405,72 +261,93 @@ function AccountCard({ account, onDelete }: { account: any; onDelete: () => void
     }
   }
 
+  /*
+   * A row, not a card - the MCP server list is the reference.
+   *
+   * The card carried a rounded border, a padded header, a status dot, two metadata lines and five
+   * controls spread across the full width: one account took a third of a phone screen, so three
+   * accounts were a scroll and comparing them was impossible. A row answers in reading order - what
+   * this is, is it usable, what may I do - and matches the density of the model and MCP lists beside
+   * it instead of being the one heavy list on the page.
+   */
   return (
-    <Card className={!enabled ? "opacity-50" : ""}>
-      <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <div className={`h-2 w-2 rounded-full ${enabled ? "bg-green-500" : "bg-muted-foreground/30"}`} />
-          <div className="min-w-0">
-            <div className="font-medium text-sm">
-              {account.nickname || account.email || account.provider}
-            </div>
-            <div className="text-xs text-muted-foreground flex items-center gap-2">
-              {account.priority !== undefined && <span>Priority: {account.priority}</span>}
-              {account.lastUsedAt && <span>Last used {new Date(account.lastUsedAt).toLocaleString()}</span>}
-            </div>
-            {/*
-              Credential expiry. Both deadlines were stored and never shown, so an
-              expiring OAuth/web-session token first announced itself as a failed
-              request. Only rendered when a deadline exists: an API-key account has
-              none, and a blank row would read as a missing value.
-            */}
-            <CredentialExpiry
-              sessionExpiresAt={account.sessionExpiresAt ?? null}
-              tokenExpiresAt={account.tokenExpiresAt ?? null}
-            />
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Switch checked={enabled} onCheckedChange={handleToggle} />
-          <Button variant="outline" size="sm" onClick={handleTest} disabled={testState === "testing"}>
-            {/*
-              The Test button carries its own progress spinner while the provider
-              is being probed. It is the only indication that something is
-              happening: the request can take seconds, and the label alone going
-              from "Test" to "Testing..." reads as a stuck control without motion.
-            */}
-            {testState === "idle" && <Play size={14} className="mr-1" />}
-            {testState === "testing" && <Loader2 size={14} className="mr-1 animate-spin" />}
-            {testState === "success" && <CheckCircle size={14} className="mr-1 text-green-500" />}
-            {testState === "error" && <XCircle size={14} className="mr-1 text-red-500" />}
-            {testState === "idle" && "Test"}
-            {testState === "testing" && "Testing..."}
-            {testState === "success" && "Works"}
-            {testState === "error" && "Failed"}
-          </Button>
-          {(account.provider === "codex" || account.provider === "github_copilot") && account.tokenExpiresAt && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleRenew}
-              disabled={renewOAuth.isPending}
-              title="Refresh OAuth token"
-            >
-              {renewOAuth.isPending ? (
-                <Loader2 size={14} className="mr-1 animate-spin" />
-              ) : (
-                <RefreshCw size={14} className="mr-1" />
-              )}
-              {renewOAuth.isPending ? "Renewing..." : "Renew"}
-            </Button>
-          )}
-          <EditAccountDialog account={account} />
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onDelete}>
-            <Trash2 size={14} className="text-muted-foreground hover:text-destructive" />
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
+    <div className={`flex items-center gap-3 px-3 py-2 ${!enabled ? "opacity-55" : ""}`}>
+      <span
+        aria-hidden
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${enabled ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+      />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{account.nickname || account.email || account.provider}</p>
+        <p className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+          <span>priority {account.priority ?? 0}</span>
+          {account.lastUsedAt ? <span>· used {new Date(account.lastUsedAt).toLocaleDateString()}</span> : null}
+          {/* The deadline rides the meta line: an expiring token must not need a third line. */}
+          <CredentialExpiry
+            sessionExpiresAt={account.sessionExpiresAt ?? null}
+            tokenExpiresAt={account.tokenExpiresAt ?? null}
+          />
+          {/* The provider's own answer, when it has been asked. */}
+          {refused.length > 0 ? (
+            <span title={refused.slice(0, 40).join(", ")}>
+              · {refused.length} model{refused.length === 1 ? "" : "s"} refused
+              {checkedAt ? ` (${checkedAt.toLocaleDateString()})` : ""}
+            </span>
+          ) : null}
+        </p>
+      </div>
+
+      <Switch checked={enabled} onCheckedChange={handleToggle} aria-label={`${account.nickname ?? "Account"} enabled`} />
+
+      {/* One control per row plus a menu: five buttons inline was the other half of the height. */}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={handleTest}
+        disabled={testState === "testing"}
+        title="Send a tiny request through this account"
+        aria-label="Test this account"
+      >
+        {testState === "idle" && <Play size={14} />}
+        {testState === "testing" && <Loader2 size={14} className="animate-spin" />}
+        {testState === "success" && <CheckCircle size={14} className="text-emerald-500" />}
+        {testState === "error" && <XCircle size={14} className="text-destructive" />}
+      </Button>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Account options" />}>
+          <MoreHorizontal size={14} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {/*
+            `onClick`, not `onSelect`: Base UI's MenuItem has no `onSelect` prop, so the handler was
+            silently dropped and Edit never opened anything. It closes the menu first (its default
+            `closeOnClick`), which is why the dialog is opened one task later - two focus traps at
+            once fight.
+          */}
+          <DropdownMenuItem onClick={() => setTimeout(() => setEditing(true), 0)}>
+            <Pencil size={14} className="me-2" />
+            Edit
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={handleCheckModels} disabled={checking}>
+            <ListChecks size={14} className="me-2" />
+            {checking ? "Checking models…" : "Check models"}
+          </DropdownMenuItem>
+          {(account.provider === "codex" || account.provider === "github_copilot") && account.tokenExpiresAt ? (
+            <DropdownMenuItem onClick={handleRenew} disabled={renewOAuth.isPending}>
+              <RefreshCw size={14} className="me-2" />
+              {renewOAuth.isPending ? "Renewing…" : "Renew token"}
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem variant="destructive" onClick={onDelete}>
+            <Trash2 size={14} className="me-2" />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      {/* Outside the menu, driven by it. */}
+      <AccountDialog account={account} open={editing} onOpenChange={setEditing} />
+    </div>
   )
 }
 
@@ -490,7 +367,7 @@ function AccountCard({ account, onDelete }: { account: any; onDelete: () => void
  * than in a table listing every provider.
  */
 
-function ModelsCard({ providerName, providerLabel }: { providerName: string; providerLabel: string }) {
+function ModelsCard({ providerName }: { providerName: string }) {
   const [models, setModels] = useState<string[]>([])
   const [details, setDetails] = useState<ModelDetail[]>([])
   const [loading, setLoading] = useState(false)
@@ -504,19 +381,7 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
    */
   const autoSyncProviders = (settings?.autoSyncProviders as string[] | undefined) ?? []
   const autoSync = autoSyncProviders.includes(providerName)
-  /**
-   * Ids the last sync could not store, with the reason. Kept in state rather
-   * than only toasted: a count tells you something was dropped but not what, and
-   * the ids are what make it actionable (a price sync, or a real upstream gap).
-   */
-  const [skipped, setSkipped] = useState<{ id: string; reason: string }[]>([])
-  /** Age of the local models.dev snapshot, so a stale one can be named. */
-  const [snapshotAt, setSnapshotAt] = useState<string | null>(null)
-  const [refreshingPrices, setRefreshingPrices] = useState(false)
-  const syncPrices = useSyncPrices()
   const { data: me } = useMe()
-  /** The remedy is only offered to someone the API would actually allow. */
-  const canRefreshPrices = hasPermission(me?.permissions ?? [], "prices.sync")
   const canManageModels = hasPermission(me?.permissions ?? [], "models.manage")
   const toggleModelMutation = useToggleModel()
 
@@ -527,13 +392,23 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
    * then revert if the API refuses — the mutation's own cache handling targets
    * the Models page's `model-catalog` query, which this page does not read.
    */
-  const toggleModel = async (id: string, next: boolean) => {
+  const toggleModel = async (id: string, next: boolean, surface: "all" | "api" | "chat") => {
     const previous = details
     setDetails((rows) =>
-      rows.map((r) => (r.id === id ? { ...r, enabled: next } : r)),
+      rows.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              ...(surface === "api" ? { api: next } : surface === "chat" ? { chat: next } : { api: next, chat: next }),
+              // `enabled` is "on everywhere", which is what the card's opacity reads.
+              enabled:
+                surface === "api" ? next : (r.api ?? true),
+            }
+          : r,
+      ),
     )
     try {
-      await toggleModelMutation.mutateAsync({ provider: providerName, model: id, enabled: next })
+      await toggleModelMutation.mutateAsync({ provider: providerName, model: id, enabled: next, surface })
     } catch (err: any) {
       setDetails(previous)
       toast.error(err.response?.data?.error?.message ?? err.message)
@@ -574,12 +449,17 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
     try {
       const res = await api.post(`/providers/${providerName}/models/sync`)
       if (res.data.success) {
-        setModels(res.data.data)
-        setSkipped(res.data.skippedModels ?? [])
-        setSnapshotAt(res.data.priceSnapshot?.syncedAt ?? null)
-        // The sync response carries ids only; reload so the cards get the
-        // catalog details (name, ctx/out) alongside them.
+        /*
+         * Re-read the SAVED list, and render both halves from that one answer.
+         *
+         * The page draws `models` and joins `details` for the cards, and the two used to come from
+         * different places after a sync: `models` from the sync response (only what the PROVIDER
+         * listed, 25 on Mistral) and `details` from the next GET (the saved list plus the catalogue,
+         * 58). So the count and the rows disagreed with what a reload showed - "it does not save,
+         * it shows the old one and then fetches the new one". One source, always.
+         */
         const saved = await api.get(`/providers/${providerName}/models`)
+        setModels(saved.data.data ?? [])
         setDetails(saved.data.details ?? [])
         if (!opts?.silent) {
           toast.success(res.data.message ?? `Synced ${res.data.data.length} models`)
@@ -621,23 +501,23 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
     void syncModels({ silent: true })
   }, [settings, autoSync])
 
-  /**
-   * Skips split by cause. The two need opposite responses, so the panel must not
-   * present them as one number.
-   */
-  const NON_CHAT_REASON = "provider reports this is not a chat model"
-  const nonChatCount = skipped.filter((s) => s.reason === NON_CHAT_REASON).length
-  const catalogGapCount = skipped.length - nonChatCount
-
   return (
     <Card>
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="text-base">Models</CardTitle>
-            <CardDescription>
-              {models.length > 0 ? `${models.length} models available` : "Import models from provider API"}
-            </CardDescription>
+            {/*
+              No "Import models from provider API" hint: it described half the pipeline.
+              A sync reads the provider's `/models` and then resolves each id against the
+              models.dev snapshot (exact row, then an alias, then the provider's own
+              metadata), so the copy named one source for a two-source result and read as
+              an instruction to the operator - the Import button beside it is the
+              instruction.
+            */}
+            {models.length > 0 ? (
+              <CardDescription>{models.length} models available</CardDescription>
+            ) : null}
           </div>
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 text-sm">
@@ -651,110 +531,10 @@ function ModelsCard({ providerName, providerLabel }: { providerName: string; pro
         </div>
       </CardHeader>
       <CardContent>
-        {/* Skipped ids, named, and explained by *reason*. The reasons need
-            different responses: a catalog gap is fixed by a price sync, while a
-            non-chat model (embedding, OCR, moderation, speech) is deliberately
-            excluded and no price sync will ever make it routable. Telling the
-            operator to refresh prices for the latter sends them down a dead end,
-            which is what a flat "N skipped" did. */}
-        {skipped.length > 0 && (
-          <div className="mb-3 rounded-md border border-dashed p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium">
-                  {skipped.length} model{skipped.length === 1 ? "" : "s"} skipped
-                  {nonChatCount > 0 && catalogGapCount === 0 && (
-                    <span className="font-normal text-muted-foreground">, not chat models</span>
-                  )}
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {catalogGapCount === 0 ? (
-                    <>
-                      The provider lists these but classifies them as something other than chat
-                      (embeddings, OCR, moderation or speech), so they are not advertised as
-                      routable models.
-                    </>
-                  ) : (
-                    <>
-                      {catalogGapCount === nonChatCount
-                        ? "The catalog has no usable entry for these ids, so they are neither advertised nor priced."
-                        : `${catalogGapCount} of these have no catalog entry, so they are neither advertised nor priced.`}
-                      {nonChatCount > 0 && (
-                        <> The other {nonChatCount} are not chat models and are excluded deliberately.</>
-                      )}
-                      {snapshotAt && (
-                        <>
-                          {" "}
-                          The local price snapshot is from{" "}
-                          <span title={snapshotAt}>{new Date(snapshotAt).toLocaleDateString()}</span>.
-                        </>
-                      )}{" "}
-                      {canRefreshPrices
-                        ? "Refresh pulls the latest models.dev catalog."
-                        : "Ask someone with the “Sync prices” permission to refresh it."}
-                    </>
-                  )}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {/* The remedy, one click, for whoever is allowed to run it. The
-                    model sync alone cannot fix a stale snapshot — and a price
-                    sync cannot fix a non-chat model, so it is not offered when
-                    that is the only reason. */}
-                {canRefreshPrices && catalogGapCount > 0 && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={refreshingPrices}
-                    onClick={async () => {
-                      setRefreshingPrices(true)
-                      try {
-                        await syncPrices.mutateAsync()
-                        // Prices changed, so the same ids may now be nameable.
-                        await syncModels({ silent: true })
-                        toast.success("Prices refreshed and models re-synced")
-                      } catch (err: any) {
-                        toast.error(err.response?.data?.error?.message ?? err.message)
-                      } finally {
-                        setRefreshingPrices(false)
-                      }
-                    }}
-                  >
-                    {refreshingPrices ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <RefreshCw size={14} />
-                    )}
-                    Refresh prices
-                  </Button>
-                )}
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Dismiss skipped models"
-                  onClick={() => setSkipped([])}
-                >
-                  <X className="size-3.5" />
-                </Button>
-              </div>
-            </div>
-            <ul className="mt-2 space-y-1">
-              {skipped.map((s) => (
-                <li key={s.id} className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                  <code className="font-mono text-foreground">{s.id}</code>
-                  <span className="text-muted-foreground">{s.reason}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
         {models.length === 0 && !loading ? (
-          <Empty className="border-0">
+          <Empty className="w-full border">
             <EmptyHeader>
               <EmptyTitle>No models imported yet</EmptyTitle>
-              <EmptyDescription>
-                Click import to fetch from {providerLabel} API.
-              </EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
@@ -792,6 +572,9 @@ interface ModelDetail {
    * nothing persisted, so the switch only changed its own opacity.
    */
   enabled?: boolean
+  /** Per-surface state, which the card shows as two switches. */
+  api?: boolean
+  chat?: boolean
 }
 
 function ModelCard({
@@ -806,7 +589,7 @@ function ModelCard({
   detail?: ModelDetail
   /** Requires `models.manage`; the switch is inert without it. */
   canToggle: boolean
-  onToggle: (id: string, enabled: boolean) => void
+  onToggle: (id: string, enabled: boolean, surface: "api" | "chat") => void
 }) {
   const [testState, setTestState] = useState<"idle" | "testing" | "success" | "error">("idle")
   const [copied, setCopied] = useState(false)
@@ -818,7 +601,15 @@ function ModelCard({
   const displayName = model
   // Server-owned, defaulting to on because `DisabledModel` stores markers: a
   // model nobody has switched off has no row and is advertised normally.
-  const enabled = detail?.enabled !== false
+  /*
+   * Two surfaces, two switches. The catalogue's single switch stays global (it writes both), but
+   * a provider card is where an operator looks at ONE credential's catalogue - and a model can be
+   * right for agents hitting `/v1` and wrong for the chat sidebar (too expensive per turn, or not
+   * something that audience should be picking).
+   */
+  const apiEnabled = detail?.api ?? detail?.enabled !== false
+  const chatEnabled = detail?.chat ?? detail?.enabled !== false
+  const enabled = apiEnabled || chatEnabled
 
   // Prefer the catalog's own limit, falling back to the alias spellings so the
   // displayed capacity matches what a client like DSH would resolve.
@@ -850,19 +641,24 @@ function ModelCard({
   return (
     <div className={`flex items-center justify-between rounded-lg border px-3 py-2 ${!enabled ? "opacity-50" : ""}`}>
       <div className="flex items-center gap-2 min-w-0">
-        <Switch
-          checked={enabled}
-          onCheckedChange={(next) => onToggle(model, next)}
-          disabled={!canToggle}
-          title={
-            canToggle
-              ? enabled
-                ? "Enabled gateway-wide. Switch off to hide it from every client."
-                : "Disabled. It is not advertised by /v1/models or the pickers."
-              : "Needs the “Manage models” permission"
-          }
-          aria-label={`${enabled ? "Disable" : "Enable"} ${displayName}`}
-        />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Switch
+            checked={apiEnabled}
+            onCheckedChange={(next) => onToggle(model, next, "api")}
+            disabled={!canToggle}
+            title="API clients: /v1, /v1beta, /api and /v1/models"
+            aria-label={`${apiEnabled ? "Disable" : "Enable"} ${displayName} for API clients`}
+          />
+          <span className="text-[10px] text-muted-foreground">API</span>
+          <Switch
+            checked={chatEnabled}
+            onCheckedChange={(next) => onToggle(model, next, "chat")}
+            disabled={!canToggle}
+            title="The model picker in the chat sidebar"
+            aria-label={`${chatEnabled ? "Disable" : "Enable"} ${displayName} in chat`}
+          />
+          <span className="text-[10px] text-muted-foreground">Chat</span>
+        </div>
         <div className="min-w-0">
           {/* Name leads, id follows. The name is what a person recognises; the
               id is the routable string, kept adjacent and monospace because it

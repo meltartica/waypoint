@@ -1,4 +1,6 @@
+import * as React from "react"
 import { providerLabels, providerLogos } from "@/pages/Providers"
+import { remoteLogo } from "@/lib/logos"
 import { cn } from "@/lib/utils"
 
 /**
@@ -64,9 +66,23 @@ export function ProviderIcon({
   size?: ProviderIconSize
   className?: string
 }) {
-  const src = providerLogos[urlName]
+  /*
+   * Bundled first, then the gateway's cached models.dev mark.
+   *
+   * The bundled assets cover the twelve Waypoint providers and work offline; models.dev covers
+   * everyone else the catalogue can show (329 providers), served from our own origin out of a
+   * Postgres cache. The initials fallback stays for a provider neither knows about.
+   */
+  const src = providerLogos[urlName] ?? remoteLogo(urlName)
+  /*
+   * A remote mark that 404s is not "no artwork" at render time - it is a broken `<img>`, which the
+   * browser draws as a torn-page glyph or an empty hole depending on size. models.dev and LobeHub
+   * between them cover most providers but not all, so a miss has to become the initials tile, not a
+   * broken image. `useState` because a failed load is per-element and must survive re-renders.
+   */
+  const [failed, setFailed] = React.useState(false)
 
-  if (!src) {
+  if (!src || failed) {
     /*
      * No artwork for this provider. The tile falls back to its initials rather
      * than a generic glyph, which still distinguishes it from its neighbours.
@@ -103,23 +119,45 @@ export function ProviderIcon({
       src={src}
       alt=""
       aria-hidden
+      onError={() => setFailed(true)}
       className={cn("shrink-0 object-contain dark:brightness-0 dark:invert", MARK_SIZES[size], className)}
     />
   )
 }
 
+/** One step up, for the bare mark: a logo with no tile has to be bigger to read. */
+const BARE_SIZE: Record<ProviderIconSize, ProviderIconSize> = { sm: "md", md: "lg", lg: "lg" }
+
 /**
- * The mark inside its tinted square: what a row or card header uses.
+ * The mark inside its tinted square, or - with `bare` - the mark alone.
+ *
+ * The tinted tile exists to give mono artwork a stable hue so a list is scannable by
+ * colour. On a card that ALREADY has a coloured header (the quota and usage cards) that
+ * is a second background behind a logo, which reads as a badge nobody asked for: there
+ * the mark stands on its own, one size up, and the card's own surface is the background.
  */
 export function ProviderTile({
   urlName,
   size = "md",
+  bare = false,
   className,
 }: {
   urlName: string
   size?: ProviderIconSize
+  /** Logo only: no tile, no tint. */
+  bare?: boolean
   className?: string
 }) {
+  if (bare) {
+    return (
+      <ProviderIcon
+        urlName={urlName}
+        size={BARE_SIZE[size]}
+        className={cn("shrink-0", className)}
+      />
+    )
+  }
+
   return (
     <span
       className={cn(
