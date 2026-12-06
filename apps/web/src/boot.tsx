@@ -1,15 +1,18 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { Provider, useSelector } from "react-redux";
 import { PersistGate } from "redux-persist/integration/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
+import { ThemeProvider } from "next-themes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { store, persistor, type RootState } from "@/store";
 import { queryClient } from "@/lib/query-client";
-import { declareDocument, documentUrl, loginPath, type DocumentName } from "@/lib/origins";
+import { bootSession } from "@/lib/api";
+import { declareDocument, devBasename, documentUrl, loginPath, type DocumentName } from "@/lib/origins";
 import "@/index.css";
+import { requestPersistentStorage } from "@/lib/conversation-cache";
 
 /*
 /**
@@ -34,13 +37,34 @@ import "@/index.css";
  */
 export function mountApp(element: React.ReactNode, shell: DocumentName) {
   declareDocument(shell);
+  // Ask the browser to keep this origin's cache rather than evicting it under pressure.
+  requestPersistentStorage();
+  /*
+   * Production mounts each shell at the ROOT of its own origin, so the router has no
+   * basename. `bun run dev:web` serves both documents from one port, where only one of
+   * them can own `/`, so chat keeps a `/chat` basename there - the same constant
+   * `documentUrl` uses for its links, which is why this is not a second spelling of
+   * the rule.
+   */
+  const basename = devBasename(shell);
   ReactDOM.createRoot(document.getElementById("root")!).render(
+    /*
+     * `next-themes` at the root of BOTH documents, so the class it toggles is the one
+     * `index.css` matches (`@custom-variant dark` is `.dark *`). `attribute="class"`
+     * plus the `class="dark"` already on <html> means the first paint is dark - the
+     * provider only has to keep it right afterwards, which is what stops a light
+     * flash on every load for someone who chose dark.
+     *
+     * Outside `PersistGate`: the theme is not redux state, and waiting for a store
+     * rehydration to decide a colour is a flash for no reason.
+     */
     <React.StrictMode>
+      <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
       <Provider store={store}>
         <PersistGate loading={null} persistor={persistor}>
           <QueryClientProvider client={queryClient}>
             <TooltipProvider>
-              <BrowserRouter>
+              <BrowserRouter basename={basename}>
                 {element}
                 <Toaster />
               </BrowserRouter>
@@ -48,6 +72,7 @@ export function mountApp(element: React.ReactNode, shell: DocumentName) {
           </QueryClientProvider>
         </PersistGate>
       </Provider>
+      </ThemeProvider>
     </React.StrictMode>,
   );
 }
@@ -95,6 +120,36 @@ export function CrossDocument({ name, path }: { name: DocumentName; path: string
  */
 export function RequireAuth({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated);
-  if (!isAuthenticated) return <HardRedirect to={loginPath()} />;
+  /*
+   * Before deciding anybody is signed out, ask the server once.
+   *
+   * The two shells are two origins, so a person signed in on the console has no token in
+   * chat's `localStorage` and this gate would redirect them to chat's `/login` on the first
+   * render - before any request could carry the shared cookie the console's sign-in left. The
+   * cookie is HTTP-only, so this server round trip is the only way to find out; it answers in
+   * one local call and the result decides between rendering and redirecting.
+   *
+   * A `null` verdict renders nothing rather than a spinner: the check is a few milliseconds on
+   * a LAN and a flash of chrome before a redirect is worse than blank.
+   */
+  const [verdict, setVerdict] = useState<"checking" | "in" | "out">(
+    isAuthenticated ? "in" : "checking",
+  );
+  useEffect(() => {
+    if (isAuthenticated) {
+      setVerdict("in");
+      return;
+    }
+    let cancelled = false;
+    void bootSession().then((ok) => {
+      if (!cancelled) setVerdict(ok ? "in" : "out");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  if (verdict === "checking") return null;
+  if (verdict === "out") return <HardRedirect to={loginPath()} />;
   return <>{children}</>;
 }

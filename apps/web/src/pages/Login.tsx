@@ -18,7 +18,7 @@ import api from "@/lib/api"
  * falls back to this document's home.
  */
 function safeRedirect(value: string | null): string | null {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return null
+  if (!value || !value.startsWith("/") || value.startsWith("/")) return null
   return value
 }
 

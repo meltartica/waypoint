@@ -8,6 +8,11 @@ import { isLocalPasswordHash } from "../services/auth.js";
 import { consumeBackupCode, verifySecondFactor } from "../services/second-factor.js";
 import { captchaGate } from "../services/captcha.js";
 import { humanCheckBrowserConfig } from "../services/human-check.js";
+import {
+  clearedRefreshCookie,
+  readRefreshCookie,
+  refreshCookie,
+} from "../services/auth-cookie.js";
 
 export const authRoutes = new Hono();
 
@@ -254,13 +259,21 @@ authRoutes.post("/login", async (c) => {
   }
 
   const sessionId = await openSession(userId, c);
-  return c.json({ success: true, data: sessionId ? authService.issueSession(userId, sessionId) : tokens });
+  const issued = sessionId ? authService.issueSession(userId, sessionId) : tokens;
+  // The cookie is what makes the OTHER shell already signed in - see `auth-cookie.ts`.
+  c.header("Set-Cookie", refreshCookie(c, issued.refreshToken), { append: true });
+  return c.json({ success: true, data: issued });
 });
 
 // POST /auth/refresh — exchange a refresh token for a new pair
 authRoutes.post("/refresh", async (c) => {
   const body = await c.req.json().catch(() => ({}));
-  const token = typeof body?.refreshToken === "string" ? body.refreshToken : "";
+  // Body first, then the cookie: the same-origin path keeps its stored token, and a shell that
+  // never signed in has only the one the other origin's login left in the shared cookie.
+  const token =
+    typeof body?.refreshToken === "string" && body.refreshToken
+      ? body.refreshToken
+      : readRefreshCookie(c);
   if (!token) {
     return c.json(
       { success: false, error: { code: "VALIDATION_ERROR", message: "A refreshToken is required." } },
@@ -310,7 +323,7 @@ authRoutes.post("/refresh", async (c) => {
    * present on every token issued from now on.
    */
   const sessionId = claims.sessionId
-    ? await sessionForClaim(claims.userId, claims.sessionId)
+    ? await sessionForClaim(claims.userId, claims.sessionId, { fresh: true })
     : null;
   if (claims.sessionId && !sessionId) {
     return c.json(
@@ -324,7 +337,11 @@ authRoutes.post("/refresh", async (c) => {
 
   // The new pair carries the same session id, so renewing does not orphan the row and
   // rotate the user into a session the list has never seen.
-  return c.json({ success: true, data: authService.refresh(claims.userId, sessionId) });
+  const renewed = authService.refresh(claims.userId, sessionId);
+  // Refresh the cookie in step: it may have been the source, so a stale value would keep
+  // re-issuing from a token whose lifetime is running out for the other shell.
+  c.header("Set-Cookie", refreshCookie(c, renewed.refreshToken), { append: true });
+  return c.json({ success: true, data: renewed });
 });
 
 // GET /auth/me — current user profile

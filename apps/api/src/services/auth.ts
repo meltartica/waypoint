@@ -21,7 +21,8 @@ const PUBLISHED_PLACEHOLDER_SECRETS = new Set([
   "dev-secret-change-me",
 ]);
 
-function jwtSecret(): string {
+/** The instance secret. Exported so a signed URL (the link preview's assets) can reuse it. */
+export function jwtSecret(): string {
   const secret = process.env.JWT_SECRET?.trim();
   if (!secret || PUBLISHED_PLACEHOLDER_SECRETS.has(secret)) {
     throw new Error(

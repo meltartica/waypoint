@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { authService, openSession } from "../services/auth.js";
+import { refreshCookie } from "../services/auth-cookie.js";
 import { captchaGate } from "../services/captcha.js";
 import {
   OidcError,
@@ -170,5 +171,9 @@ oidcRoutes.post("/oidc/exchange", async (c) => {
    * precisely where a user would look to notice an unexpected sign-in.
    */
   const sessionId = await openSession(userId, c);
-  return c.json({ success: true, data: authService.issueSession(userId, sessionId) });
+  const issued = authService.issueSession(userId, sessionId);
+  // SSO is a sign-in like any other: the shared cookie is set here too, or a person who signs
+  // in with SSO on one shell would be asked to repeat it on the other.
+  c.header("Set-Cookie", refreshCookie(c, issued.refreshToken), { append: true });
+  return c.json({ success: true, data: issued });
 });

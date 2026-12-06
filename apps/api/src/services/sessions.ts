@@ -111,10 +111,22 @@ export async function createSession(userId: string, c: Context): Promise<string 
 export async function sessionForClaim(
   userId: string,
   sessionId: string | null | undefined,
+  /**
+   * `fresh` skips the cache.
+   *
+   * The cache trades revocation latency for read amplification on the authenticated path, and
+   * that trade is right there: a five-minute stale positive costs one request. It is NOT right
+   * where the question is "should this sign-in still exist" - `POST /auth/refresh` answers
+   * exactly that, a handful of times per day per session, and a revoked session that could be
+   * renewed for another five minutes is what makes "sign out everywhere" a promise the server
+   * does not keep. Without this, a sign-out from one shell left the other shell renewing from
+   * the same session on a replica whose cache had already seen it as valid.
+   */
+  options?: { fresh?: boolean },
 ): Promise<string | null> {
   if (!sessionId) return null;
 
-  const cached = seen.get(sessionId);
+  const cached = options?.fresh ? undefined : seen.get(sessionId);
   /*
    * A cached POSITIVE is only trustworthy while the row is too fresh to touch, so it
    * can skip both the lookup and the write. A cached NEGATIVE is what stops a leaked
@@ -153,6 +165,26 @@ export async function sessionForClaim(
 /** Stop honouring a session immediately, in this process and in the database. */
 export function forgetSession(sessionId: string): void {
   seen.set(sessionId, { at: Date.now(), valid: false });
+}
+
+/**
+ * End a sign-in: the row is revoked and this process stops accepting it.
+ *
+ * `updateMany` with `revokedAt: null` so a repeat is a no-op, and the cache is set negative
+ * for the same session so the very next request on this replica is refused rather than waiting
+ * out the touch interval. Other replicas learn it from the row, which `sessionForClaim` is
+ * asked to read fresh on the refresh path.
+ */
+export async function revokeSession(
+  userId: string,
+  sessionId: string | null | undefined,
+): Promise<void> {
+  if (!sessionId) return;
+  await prisma.session.updateMany({
+    where: { id: sessionId, userId, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  forgetSession(sessionId);
 }
 
 /**

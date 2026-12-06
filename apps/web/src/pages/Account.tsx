@@ -48,7 +48,7 @@ import {
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import api from "@/lib/api"
+import api, { signOut } from "@/lib/api"
 import { toast } from "@/lib/notify"
 import { cn } from "@/lib/utils"
 import { clearAuth } from "@/store/slices/authSlice"
@@ -375,8 +375,9 @@ export default function Account() {
       void queryClient.invalidateQueries({ queryKey: ["account", "sessions"] })
       if (target.current) {
         // This was the session in use, so the page must not pretend to still be signed in:
-        // every later request would 401 and the refresh token is revoked with it.
-        dispatch(clearAuth())
+        // every later request would 401 and the refresh token is revoked with it. It also has
+        // to clear the shared cookie, or the next load would mint a new session from it.
+        void signOut()
         navigate("/login")
         return
       }
@@ -497,7 +498,7 @@ export default function Account() {
   if (profileQuery.isError || !profile) {
     return (
       <div className="w-full space-y-8">
-        <Empty className="border py-12">
+        <Empty className="w-full border py-12">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <ShieldOff />
@@ -924,7 +925,7 @@ export default function Account() {
             <Skeleton className="h-16 w-full" />
           </div>
         ) : sessionsQuery.isError ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <Globe />

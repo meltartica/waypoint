@@ -48,9 +48,17 @@ export function isCredentialCheck(url: string | undefined): boolean {
   return CREDENTIAL_PATHS.some((path) => url === path || url.endsWith(path));
 }
 
+/**
+ * Renew from this origin's stored token, or from the shared cookie.
+ *
+ * The stored token is the same-origin path and stays first. When there is none - the case that
+ * matters here - the request goes out with an EMPTY body on purpose: the server reads the
+ * shared `wp_refresh` cookie, which holds the sign-in the OTHER shell made. `withCredentials`
+ * keeps it across the Vite dev proxy, where the API is a different port (and therefore, for
+ * cookies, a different origin).
+ */
 async function renewSession(): Promise<boolean> {
   const refreshToken = store.getState().auth.refreshToken;
-  if (!refreshToken) return false;
   try {
     /*
      * `api.defaults.baseURL`, NOT `axios.defaults.baseURL`. The prefix (`/api`) is set on
@@ -60,13 +68,54 @@ async function renewSession(): Promise<boolean> {
      * silently with the user logged out. The global `axios` is used to POST so the request
      * does not pass back through this interceptor and recurse.
      */
-    const { data } = await axios.post(`${api.defaults.baseURL ?? ""}/auth/refresh`, { refreshToken });
+    const { data } = await axios.post(
+      `${api.defaults.baseURL ?? ""}/auth/refresh`,
+      refreshToken ? { refreshToken } : {},
+      { withCredentials: true },
+    );
     const tokens = data?.data;
     if (!tokens?.accessToken) return false;
     store.dispatch(setTokens(tokens));
     return true;
   } catch {
     return false;
+  }
+}
+
+/*
+ * The boot check both documents run before they decide anybody is signed out.
+ *
+ * Without it the console opened cold on an origin that never signed in redirects to `/login`
+ * on the first render, before any request could carry the shared cookie - so the feature would
+ * work everywhere except the moment it exists for. Single-flight with `renewSession` so the
+ * gate and a page's first query cannot fire two renewals.
+ */
+export async function bootSession(): Promise<boolean> {
+  if (store.getState().auth.isAuthenticated) return true;
+  refreshInFlight ??= renewSession().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+/**
+ * Sign out of both shells.
+ *
+ * The server call comes first and is not optional: the cookie is shared, so clearing only this
+ * origin's redux state would leave the other shell signed in and sign this one back in on the
+ * next load. It is `finally`-cleared locally - a failed request must still end the local
+ * session, or a network error would make the Sign out button do nothing.
+ */
+export async function signOut(): Promise<void> {
+  const refreshToken = store.getState().auth.refreshToken;
+  try {
+    await axios.post(`${api.defaults.baseURL ?? ""}/auth/logout`, refreshToken ? { refreshToken } : {}, {
+      withCredentials: true,
+    });
+  } catch {
+    // Already revoked, already expired, or offline: the local session ends either way.
+  } finally {
+    store.dispatch(clearAuth());
   }
 }
 
