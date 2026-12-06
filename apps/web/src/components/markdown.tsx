@@ -50,7 +50,17 @@ import { cn } from "@/lib/utils"
  * (a new `components` object would remount code blocks and lose their copied
  * state on each streaming delta).
  */
-const CitationsContext = React.createContext<CitationIndex | null>(null)
+const CitationsContext = React.createContext<{
+  index: CitationIndex
+  /**
+   * The turn's id, so a chip can scroll to the row it names.
+   *
+   * A chip that opens a URL is a link; a chip that jumps to the source list is a citation. The user
+   * asked for the second, and the row id is built from this so two turns citing `[4]` do not share a
+   * target.
+   */
+  messageId?: string
+} | null>(null)
 
 /** `[3]` in a reply, once `citeMarkdown` has given it a real href. */
 const CITATION_LABEL = /^\d{1,3}$/
@@ -80,10 +90,11 @@ function textOf(children: React.ReactNode): string | null {
  * link that happens to get the same preview treatment.
  */
 function MarkdownAnchor({ href, children }: { href?: string; children?: React.ReactNode }) {
-  const citations = React.useContext(CitationsContext)
+  const context = React.useContext(CitationsContext)
   const label = textOf(children)?.trim() ?? null
   const index = label && CITATION_LABEL.test(label) ? Number(label) : undefined
-  const sources = index !== undefined ? citations?.get(index) : undefined
+  const sources = index !== undefined ? context?.index.get(index) : undefined
+  const sourceId = index !== undefined && context?.messageId ? `source-${context.messageId}-${index}` : null
 
   if (href && index !== undefined && sources?.length) {
     return (
@@ -91,6 +102,24 @@ function MarkdownAnchor({ href, children }: { href?: string; children?: React.Re
         href={href}
         index={index}
         sources={sources}
+        /*
+         * A tap on a chip opens the card. The scroll it does on a pointer device is not a phone gesture:
+         * it moves the answer out from under the reader, and the card is what the number promised.
+         */
+        openOnTap
+        /*
+         * Clicking a citation jumps to its row in the source list, which is what "cited as [4]"
+         * promises. A modifier click still opens the URL, so the link is not lost - and the hover
+         * card carries the URL either way.
+         */
+        onActivate={(event) => {
+          if (!sourceId) return
+          const target = document.getElementById(sourceId)
+          if (!target) return
+          event.preventDefault()
+          target.scrollIntoView({ behavior: "smooth", block: "center" })
+          target.focus({ preventScroll: true })
+        }}
         className={cn(
           CITATION_CHIP_CLASS,
           // 3px a side, so two neighbouring tokens sit 6px apart and are picked
@@ -213,10 +242,13 @@ export function Markdown({
   content,
   className,
   citations,
+  messageId,
 }: {
   content: string
   className?: string
   citations?: CitationIndex
+  /** The turn this reply belongs to; see `CitationsContext`. */
+  messageId?: string
 }) {
   const cited = React.useMemo(
     () => (citations?.size ? citeMarkdown(content, citations) : content),
@@ -227,7 +259,7 @@ export function Markdown({
   const source = React.useMemo(() => normalizeMath(cited), [cited])
 
   return (
-    <CitationsContext.Provider value={citations ?? null}>
+    <CitationsContext.Provider value={citations ? { index: citations, messageId } : null}>
       <div className={cn("min-w-0 break-words", className)}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}

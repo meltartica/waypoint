@@ -3,6 +3,9 @@ import { ArrowUpRight, Check, Copy } from "lucide-react"
 
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { Button } from "@/components/ui/button"
+import { useQuery } from "@tanstack/react-query"
+import { useIsMobile } from "@/hooks/use-mobile"
+import api from "@/lib/api"
 import { primaryCitation, type CitationSource } from "@/lib/citations"
 import { toast } from "@/lib/notify"
 import { cn } from "@/lib/utils"
@@ -10,11 +13,14 @@ import { cn } from "@/lib/utils"
 /**
  * A link with a preview card, and the citation chip that uses it.
  *
- * The card is built from the link itself plus whatever the turn's search results
- * said about it. Nothing is fetched: a preview that quietly called out to a third
- * party for every URL a model wrote would leak the reader's IP and the fact that
- * they hovered it, to a host the reader never chose to visit. A monogram, the
- * host, the path and the real title are enough to decide whether to click.
+ * The card is built from the link itself plus whatever the turn's search results said about it, and -
+ * once the card is OPENED - from the page's own `og:image` and title, asked of OUR API.
+ *
+ * Lazy is the whole design. A preview that fetched on render would turn a transcript full of links into
+ * a burst of outbound requests as soon as it painted, each one telling a site the reader had loaded the
+ * page; asking only when a card opens keeps the cost proportional to curiosity. The thumbnail is
+ * proxied by the gateway (`/api/link-preview/image`), so no host learns the reader's address or Referer
+ * from a hover, and the bytes are cached once for every reader.
  */
 
 /**
@@ -79,8 +85,52 @@ function Monogram({ host, className }: { host: string; className?: string }) {
   )
 }
 
+/**
+ * The site's own icon, with the monogram as its fallback.
+ *
+ * The fallback is not decoration: `/favicon.ico` does not exist on plenty of sites, and a broken image
+ * box beside a title reads as a bug rather than as a missing icon.
+ */
+export function SiteIcon({ href, icon, className }: { href: string; icon?: string | null; className?: string }) {
+  const [failed, setFailed] = React.useState(false)
+  const host = hostOf(href)
+  if (!icon || failed) return <Monogram host={host} className={cn("size-4 rounded", className)} />
+  return (
+    <img
+      src={`/api${icon}`}
+      alt=""
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={cn("size-4 shrink-0 rounded object-contain", className)}
+    />
+  )
+}
+
+/**
+ * The page's `og:image`, in a fixed 16:9 box.
+ *
+ * `bg-muted` shows through while it loads, and the box is rendered even before the preview arrives, so
+ * the card does not jump as the picture lands. A failed image is hidden rather than left as a broken
+ * box: plenty of pages publish an `og:image` that no longer resolves.
+ */
+export function PreviewThumbnail({ src, className }: { src?: string | null; className?: string }) {
+  const [failed, setFailed] = React.useState(false)
+  if (!src || failed) return null
+  return (
+    <img
+      src={`/api${src}`}
+      alt=""
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={cn("aspect-[16/9] w-full rounded-md bg-muted object-cover", className)}
+    />
+  )
+}
+
 /** The card's footer actions, split out so the copy state stays local to them. */
-function CardActions({ href }: { href: string }) {
+export function CardActions({ href, className }: { href: string; className?: string }) {
   const [copied, setCopied] = React.useState(false)
 
   const copy = () => {
@@ -95,34 +145,75 @@ function CardActions({ href }: { href: string }) {
   }
 
   return (
-    <div className="flex items-center gap-1 border-t border-border pt-1.5">
+    /*
+     * Right-aligned, no divider: the card is a preview of a page, not a form, and a rule across it made
+     * a two-button footer look like a section boundary. Both actions are BUTTONS - `Open` renders as an
+     * anchor so middle-click and keyboard still work, but it wears the same shape as `Copy link`
+     * instead of reading as a second underlined link under a URL that is already one.
+     */
+    <div className={cn("flex items-center justify-end gap-1.5", className)}>
       <Button size="xs" variant="ghost" onClick={copy}>
-        {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+        {copied ? <Check /> : <Copy />}
         {copied ? "Copied" : "Copy link"}
       </Button>
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      <Button
+        size="xs"
+        variant="outline"
+        render={<a href={href} target="_blank" rel="noopener noreferrer" />}
       >
         Open
-        <ArrowUpRight className="size-3" />
-      </a>
+        <ArrowUpRight />
+      </Button>
     </div>
   )
 }
 
-function PreviewBody({
+/**
+ * The page's own preview, fetched when the card is opened.
+ *
+ * `staleTime` for an hour: a page's social image is not something that changes between two hovers, and
+ * a card that refetched on every open would pay the round trip each time.
+ */
+export interface PagePreview {
+  title: string | null
+  description: string | null
+  /** Signed same-origin paths, so an `<img>` needs no Authorization header. */
+  image: string | null
+  icon: string | null
+}
+
+export function usePagePreview(href: string, enabled: boolean) {
+  const { data } = useQuery({
+    queryKey: ["link-preview", href],
+    queryFn: () =>
+      api.get("/link-preview", { params: { url: href } }).then((response) => response.data.data as PagePreview),
+    enabled,
+    staleTime: 60 * 60_000,
+    retry: false,
+  })
+  return data
+}
+
+/**
+ * The card's whole body, exported because the chat's source list owns its own trigger (a scroll target,
+ * and on a phone a first tap that opens the card rather than navigating) while it should paint the SAME
+ * card. Two hand-written bodies is how the source rows ended up without a thumbnail: the preview was
+ * added to one of them.
+ */
+export function LinkPreviewBody({
   href,
   index,
   sources,
+  opened,
 }: {
   href: string
   index?: number
   sources?: CitationSource[]
+  /** The card is visible: the only moment a page is allowed to be fetched. */
+  opened: boolean
 }) {
   const host = hostOf(href)
+  const preview = usePagePreview(href, opened)
   const candidates = sources ?? []
   const primary = candidates.length ? primaryCitation(candidates) : undefined
   /*
@@ -137,8 +228,13 @@ function PreviewBody({
 
   return (
     <div className="flex flex-col gap-2 p-2.5">
+      {/*
+        The page's own thumbnail, when it has one. `no-referrer` is belt and braces on a proxied path,
+        and the aspect ratio is fixed so a tall image cannot grow the card under the pointer.
+      */}
+      <PreviewThumbnail src={preview?.image} />
       <div className="flex items-start gap-2">
-        <Monogram host={host} />
+        <SiteIcon href={href} icon={preview?.icon} className="mt-0.5" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-xs font-medium">{host}</span>
@@ -150,8 +246,16 @@ function PreviewBody({
         </div>
       </div>
 
-      {primary?.title ? (
-        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{primary.title}</p>
+      {/* The page's own title beats the search result's: it is what the destination calls itself. */}
+      {preview?.title || primary?.title ? (
+        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+          {preview?.title ?? primary?.title}
+        </p>
+      ) : null}
+      {preview?.description ? (
+        <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground/70">
+          {preview.description}
+        </p>
       ) : null}
 
       {alternates.length > 0 && (
@@ -197,15 +301,41 @@ export function LinkPreview({
   sources,
   className,
   children,
+  onActivate,
+  openOnTap,
 }: {
   href: string
   index?: number
   sources?: CitationSource[]
   className?: string
   children: React.ReactNode
+  /**
+   * Extra click handling on the anchor.
+   *
+   * A citation chip uses it to jump to its row in the source list instead of leaving the page - but a
+   * modifier click must still open the URL, so the handler is given the event and decides. `noreferrer`
+   * stays regardless.
+   */
+  onActivate?: (event: React.MouseEvent<HTMLAnchorElement>) => void
+  /**
+   * On a phone, the first tap opens the card instead of following the link.
+   *
+   * Set by a citation chip: a chip is not a destination, it is an aside, and a tap that navigated away
+   * from the answer (or scrolled the transcript out from under the reader's thumb) was the one thing a
+   * chip could not usefully do. An ordinary prose link is left alone - a tap on a link must go where it
+   * says, or every link in a reply needs two taps.
+   */
+  openOnTap?: boolean
 }) {
+  /*
+   * `open` is controlled here rather than left to the trigger, because the card's own body needs to
+   * know whether it is visible: the page is fetched only once the card opens.
+   */
+  const [open, setOpen] = React.useState(false)
+  const isMobile = useIsMobile()
+
   return (
-    <HoverCard>
+    <HoverCard open={open} onOpenChange={setOpen}>
       <HoverCardTrigger
         // The trigger owns both timings in base-ui (Root only owns open state).
         delay={150}
@@ -219,13 +349,24 @@ export function LinkPreview({
             // concern.
             rel="noopener noreferrer"
             className={className}
+            onClick={(event) => {
+              // Modifier and middle clicks keep the browser's own behaviour (open the URL).
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+              // A tap cannot hover, so the card is opened by the tap itself on a phone.
+              if (openOnTap && isMobile) {
+                event.preventDefault()
+                setOpen(true)
+                return
+              }
+              onActivate?.(event)
+            }}
           />
         }
       >
         {children}
       </HoverCardTrigger>
-      <HoverCardContent className="w-80 p-0" side="top" align="start">
-        <PreviewBody href={href} index={index} sources={sources} />
+      <HoverCardContent className="w-80 overflow-hidden p-0" side="top" align="start">
+        <LinkPreviewBody href={href} index={index} sources={sources} opened={open} />
       </HoverCardContent>
     </HoverCard>
   )
