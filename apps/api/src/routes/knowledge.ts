@@ -17,7 +17,7 @@ import { z } from "zod";
 import { prisma } from "../services/prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { decryptSafe, encrypt, encryptionAvailable } from "../services/personal-crypto.js";
-import { matchesTerm, normalizeForMatch } from "../services/keyword-match.js";
+import { normalizeForMatch, rankByMatch } from "../services/keyword-match.js";
 
 export const knowledgeRoutes = new Hono();
 
@@ -255,18 +255,26 @@ export async function loadKnowledgeBlock(userId: string, message: string): Promi
       select: { id: true, title: true, body: true, keywords: true },
     });
 
+    /*
+     * Ranked, not "the newest three that mention a word".
+     *
+     * The previous loop took rows newest-first and stopped at three, so a matching entry the
+     * person wrote earlier lost to anything newer that shared one keyword - and the model was
+     * handed the wrong three facts with no way to know. `rankByMatch` scores by how much of the
+     * entry's keyword set the message covers (and how specific that set is), breaking ties on
+     * age, so the newest still wins among equals.
+     */
+    const ranked = rankByMatch(
+      lower,
+      rows.map((row) => ({ item: row, triggers: parseKeywords(row.keywords) })),
+      MAX_MATCHES,
+    );
+
     const matched: { title: string; body: string }[] = [];
-
-    for (const row of rows) {
-      const keywords = parseKeywords(row.keywords);
-      if (keywords.length === 0) continue;
-      if (!keywords.some((keyword) => matchesTerm(lower, keyword))) continue;
-
+    for (const { item: row } of ranked) {
       const body = decryptSafe(row.body);
       if (!body) continue;
-
       matched.push({ title: row.title, body });
-      if (matched.length >= MAX_MATCHES) break;
     }
 
     if (matched.length === 0) return null;

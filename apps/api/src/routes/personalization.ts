@@ -56,6 +56,7 @@ const saveSchema = z.object({
   moreInfo: z.string().max(4000).nullable().optional(),
   tone: z.enum(toneIds).optional(),
   enabled: z.boolean().optional(),
+  autoCapture: z.boolean().optional(),
 });
 
 /*
@@ -72,6 +73,7 @@ function shape(row: {
   moreInfo: string | null;
   tone: string | null;
   enabled: boolean;
+  autoCapture: boolean;
   updatedAt: Date;
 } | null) {
   if (!row) {
@@ -82,6 +84,7 @@ function shape(row: {
       moreInfo: null,
       tone: "default",
       enabled: true,
+      autoCapture: false,
       updatedAt: null,
       encryptionAvailable: encryptionAvailable(),
     };
@@ -94,6 +97,7 @@ function shape(row: {
     moreInfo: decryptSafe(row.moreInfo),
     tone: row.tone ?? "default",
     enabled: row.enabled,
+    autoCapture: row.autoCapture,
     updatedAt: row.updatedAt,
     encryptionAvailable: encryptionAvailable(),
   };
@@ -160,6 +164,7 @@ personalizationRoutes.put("/", async (c) => {
   if (b.moreInfo !== undefined) data.moreInfo = encrypt(b.moreInfo);
   if (b.tone !== undefined) data.tone = b.tone;
   if (b.enabled !== undefined) data.enabled = b.enabled;
+  if (b.autoCapture !== undefined) data.autoCapture = b.autoCapture;
 
   const row = await prisma.userPersonalization.upsert({
     where: { userId },
@@ -172,6 +177,7 @@ personalizationRoutes.put("/", async (c) => {
       moreInfo: encrypt(b.moreInfo ?? null),
       tone: b.tone ?? "default",
       enabled: b.enabled ?? true,
+      autoCapture: b.autoCapture ?? false,
     },
   });
 

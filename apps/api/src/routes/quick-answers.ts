@@ -14,7 +14,6 @@ import { z } from "zod";
 import { prisma } from "../services/prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { decryptSafe, encrypt, encryptionAvailable } from "../services/personal-crypto.js";
-import { matchesTerm, normalizeForMatch } from "../services/keyword-match.js";
 
 export const quickAnswerRoutes = new Hono();
 
@@ -288,68 +287,3 @@ quickAnswerRoutes.delete("/:id", async (c) => {
 
   return c.json({ success: true });
 });
-
-/*
- * Match a message against this person's quick answers.
- *
- * Deliberately literal: a trigger matches when the message contains it as a
- * word (or as the stem of one - see `services/keyword-match.ts`). No fuzzy
- * matching, because a wrong canned answer is worse than a model call, and no
- * scoring, because the person wrote the triggers and the first one that matches
- * is the one they meant.
- */
-export async function matchQuickAnswer(
-  userId: string,
-  message: string,
-): Promise<{ id: string; body: string; direct: boolean; title: string } | null> {
-  try {
-    const trimmed = message.trim();
-    if (!trimmed) return null;
-
-    const lower = normalizeForMatch(trimmed);
-
-    /* A typed slash command wins outright: it is an explicit request, not a
-     * phrase that happened to appear in a sentence. */
-    const command = trimmed.match(/^\/([a-z0-9_-]+)\s*$/i)?.[1]?.toLowerCase();
-    if (command) {
-      const row = await prisma.quickAnswer.findFirst({
-        where: { userId, command, active: true },
-      });
-      if (row) {
-        const body = decryptSafe(row.body);
-        if (body) return { id: row.id, body, direct: row.direct, title: row.title };
-      }
-    }
-
-    const rows = await prisma.quickAnswer.findMany({
-      where: { userId, active: true },
-      orderBy: { createdAt: "asc" },
-      take: 200,
-    });
-
-    for (const row of rows) {
-      const triggers = parseTriggers(row.triggers);
-      if (triggers.length === 0) continue;
-      if (!triggers.some((trigger) => matchesTerm(lower, trigger))) continue;
-
-      const body = decryptSafe(row.body);
-      if (!body) continue;
-      return { id: row.id, body, direct: row.direct, title: row.title };
-    }
-
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export async function recordQuickAnswerUse(id: string): Promise<void> {
-  try {
-    await prisma.quickAnswer.updateMany({
-      where: { id },
-      data: { uses: { increment: 1 }, lastUsed: new Date() },
-    });
-  } catch {
-    /* A usage counter is not worth failing a request over. */
-  }
-}

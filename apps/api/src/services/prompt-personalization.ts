@@ -1,7 +1,7 @@
 import { loadPersonalizationBlock, personalizationEnabled } from "../routes/personalization.js";
 import { loadMemoryBlock } from "../routes/memories.js";
 import { loadKnowledgeBlock } from "../routes/knowledge.js";
-import { matchQuickAnswer } from "../routes/quick-answers.js";
+import { matchQuickAnswer } from "./quick-answer-match.js";
 import { loadSkillIndex, loadSkill } from "../routes/skills.js";
 import { SCHEDULE_SKILL } from "../routes/scheduled-tasks.js";
 
