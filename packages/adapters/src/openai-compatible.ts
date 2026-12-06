@@ -82,6 +82,15 @@ export interface OpenAICompatibleOptions {
    * router needs for prompt caching.
    */
   headers?: (request: ChatRequest, account: Account) => Record<string, string> | undefined;
+  /**
+   * Which credential to send as the bearer, when `apiKey` is not it.
+   *
+   * A provider signed in through OAuth stores NO key: the bearer is the ID token in
+   * `accessToken` (see `services/provider-oauth.ts` in the API). Defaulting to `apiKey` keeps every
+   * keyed provider on the path it already had, and the fallback inside the option means an account
+   * that has both still spends the key first.
+   */
+  authToken?: (account: Account) => string | undefined;
 }
 
 export class OpenAICompatibleAdapter implements ProviderAdapter {
@@ -103,7 +112,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
   private client(request: ChatRequest, account: Account): OpenAI {
     const extra = this.options.headers?.(request, account);
     return new OpenAI({
-      apiKey: account.apiKey ?? undefined,
+      apiKey: this.options.authToken ? this.options.authToken(account) : account.apiKey ?? undefined,
       ...(account.endpoint ?? this.options.defaultEndpoint
         ? { baseURL: account.endpoint ?? this.options.defaultEndpoint ?? undefined }
         : {}),

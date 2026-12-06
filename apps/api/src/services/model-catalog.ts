@@ -1,4 +1,7 @@
 import { prisma } from "./prisma.js";
+import { hiddenKeys, type VisibilityFilter } from "./model-visibility.js";
+import { addCatalogModelIds } from "./catalog-model-ids.js";
+import { dropNativeProviderCache } from "./native-providers.js";
 import { PROVIDER_MAP, waypointProvidersFor } from "./pricing.js";
 import {
   publishCatalogInvalidation,
@@ -31,17 +34,33 @@ import {
  * response, so mutating one in place would corrupt the cache for everyone
  * (`buildModelCatalog` hands out a fresh array, but not fresh entry objects).
  */
-let cached: { entries: CatalogEntry[]; builtAt: number } | null = null;
-let inFlight: Promise<CatalogEntry[]> | null = null;
+const cached = new Map<VisibilityFilter, { entries: CatalogEntry[]; builtAt: number }>();
+const inFlight = new Map<VisibilityFilter, Promise<CatalogEntry[]>>();
 /** Bumped on invalidation, so a build that raced a write cannot win. */
 let generation = 0;
 
 /** `0` disables the cache, which is also the escape hatch for a bug hunt. */
 const CACHE_ENABLED = Number(process.env.MODEL_CATALOG_TTL_MS ?? 10_000) > 0;
 
+/** The freshest build across every surface, for the diagnostics endpoint. */
+function newestBuiltAt(): number | null {
+  let newest: number | null = null;
+  for (const entry of cached.values()) {
+    if (newest === null || entry.builtAt > newest) newest = entry.builtAt;
+  }
+  return newest === null ? null : Date.now() - newest;
+}
+
 function catalogTtlMs(): number {
   const raw = Number(process.env.MODEL_CATALOG_TTL_MS ?? 10_000);
   return Number.isFinite(raw) && raw > 0 ? raw : 10_000;
+}
+
+/**
+ * Start listening for invalidations published by other replicas. Called once from `index.ts`.
+ */
+export function startModelCatalogSync(): void {
+  startCatalogInvalidationListener(() => dropCatalogCache("remote"));
 }
 
 /** Drop the cache after a write the user can see. */
@@ -71,10 +90,11 @@ let remoteInvalidations = 0;
  * Redis/subscription problem. `GET /healthz` reports both.
  */
 function dropCatalogCache(source: "local" | "remote"): void {
-  cached = null;
+  cached.clear();
+  inFlight.clear();
   generation++;
   // The native-provider lookup reads the same snapshot, so it ages with it.
-  dropNativeCache();
+  dropNativeProviderCache();
   if (source === "local") localInvalidations++;
   else remoteInvalidations++;
 }
@@ -88,70 +108,12 @@ export function catalogCacheSnapshot(): {
   remoteInvalidations: number;
 } {
   return {
-    cached: cached !== null,
-    ageMs: cached ? Date.now() - cached.builtAt : null,
+    cached: cached.size > 0,
+    ageMs: newestBuiltAt(),
     ttlMs: catalogTtlMs(),
     localInvalidations,
     remoteInvalidations,
   };
-}
-
-/**
- * Start listening for invalidations published by other replicas. Called once from
- * `index.ts`; a no-op when REDIS_URL is unset (nothing to sync with).
- */
-export function startModelCatalogSync(): void {
-  startCatalogInvalidationListener(() => dropCatalogCache("remote"));
-}
-
-/*
- * Which Waypoint providers a model id is NATIVE to.
- *
- * `autoResolve` on a gateway key means "prefer the provider this model id belongs
- * to when several can serve it". The signal is the price snapshot's `source`: a
- * row that came from models.dev (`source: "models.dev"` or `"models.dev:alias"`)
- * is the catalog's own claim about who owns the id, while `source: "provider"` is
- * a fallback row written from a provider's own metadata for an id models.dev does
- * not list for it.
- *
- * Cached because it is consulted on the chat path and changes only when prices or
- * accounts are synced. Bounded: an unbounded map keyed by model id would be a leak
- * with a nice name, and the entries are tiny, so a plain size cap with a reset is
- * enough.
- */
-const NATIVE_TTL_MS = Number(process.env.MODEL_NATIVE_TTL_MS ?? 60_000);
-const NATIVE_MAX_ENTRIES = 2_000;
-
-let nativeCache = new Map<string, { providers: Set<string>; at: number }>();
-
-/** Drop the native-provider cache. Called with the catalog invalidation. */
-function dropNativeCache(): void {
-  nativeCache = new Map();
-}
-
-export async function nativeProvidersForModel(model: string): Promise<Set<string>> {
-  const hit = nativeCache.get(model);
-  if (hit && Date.now() - hit.at < NATIVE_TTL_MS) return hit.providers;
-
-  const rows = await prisma.modelPrice.findMany({
-    where: { model, NOT: { source: { startsWith: "provider" } } },
-    select: { provider: true },
-  });
-
-  const providers = new Set<string>();
-  for (const row of rows) {
-    /*
-     * EVERY waypoint provider that bills through this models.dev id, not one: the
-     * mapping is many-to-one (`openai` and `codex` both bill as `openai`), so a
-     * single-value reverse lookup attributed an OpenAI model to `codex` alone and
-     * made a genuinely native OpenAI account look non-native.
-     */
-    for (const waypoint of waypointProvidersFor(row.provider)) providers.add(waypoint);
-  }
-
-  if (nativeCache.size >= NATIVE_MAX_ENTRIES) nativeCache = new Map();
-  nativeCache.set(model, { providers, at: Date.now() });
-  return providers;
 }
 
 /**
@@ -208,9 +170,24 @@ export interface CatalogEntry {
   waypoint_provider?: string;
 }
 
-export async function buildModelCatalog(): Promise<CatalogEntry[]> {
+/**
+ * The catalog for ONE set of listings.
+ *
+ * `surface` decides which disable markers apply, because a model can be switched off for the
+ * chat picker without being switched off for `/v1/models` (see `model-visibility.ts`). `any`
+ * returns everything - that is what the catalogue page reads, since it has to show a switched-off
+ * model in order to switch it back on.
+ *
+ * Cached per surface: the three variants differ only in one filter, and sharing one cache entry
+ * would make whichever surface built first decide what the others see.
+ */
+export async function buildModelCatalog(opts?: {
+  surface?: VisibilityFilter;
+}): Promise<CatalogEntry[]> {
+  const surface: VisibilityFilter = opts?.surface ?? "api";
   if (CACHE_ENABLED) {
-    if (cached && Date.now() - cached.builtAt < catalogTtlMs()) return [...cached.entries];
+    const hit = cached.get(surface);
+    if (hit && Date.now() - hit.builtAt < catalogTtlMs()) return [...hit.entries];
     /*
      * A concurrent miss shares one build. Without this, a cold cache under the
      * load this cache exists for turns N simultaneous requests into N identical
@@ -218,39 +195,38 @@ export async function buildModelCatalog(): Promise<CatalogEntry[]> {
      * still has to be deserialized. The cache would then make the spike WORSE
      * than no cache at all.
      */
-    if (!inFlight) {
+    if (!inFlight.has(surface)) {
       const generationAtStart = generation;
-      const build = buildModelCatalogUncached();
-      inFlight = build
-        .then((entries) => {
-          // A write that landed while this build ran must win: caching our
-          // now-stale result would serve a disabled model as enabled.
-          if (generation === generationAtStart) cached = { entries, builtAt: Date.now() };
-          return entries;
-        })
-        .finally(() => {
-          inFlight = null;
-        });
+      const build = buildModelCatalogUncached(surface);
+      inFlight.set(
+        surface,
+        build
+          .then((entries) => {
+            // A write that landed while this build ran must win: caching our
+            // now-stale result would serve a disabled model as enabled.
+            if (generation === generationAtStart) cached.set(surface, { entries, builtAt: Date.now() });
+            return entries;
+          })
+          .finally(() => {
+            inFlight.delete(surface);
+          }),
+      );
     }
-    return [...(await inFlight)];
+    return [...(await inFlight.get(surface)!)];
   }
-  return buildModelCatalogUncached();
+  return buildModelCatalogUncached(surface);
 }
 
-async function buildModelCatalogUncached(): Promise<CatalogEntry[]> {
+async function buildModelCatalogUncached(surface: VisibilityFilter): Promise<CatalogEntry[]> {
   const accounts = await prisma.account.findMany({
     where: { active: true },
     select: { provider: true, models: true },
   });
 
-  // Models switched off in the dashboard are removed from every listing surface
-  // at once, because this builder is what /v1/models, the protocol listings and
-  // the dashboard pickers all read. `DisabledModel` stores disable markers only,
-  // so the default is everything on.
-  const disabled = await prisma.disabledModel.findMany({
-    select: { provider: true, model: true },
-  });
-  const disabledKeys = new Set(disabled.map((d) => `${d.provider}:${d.model}`));
+  // Models switched off for THIS surface are dropped here, because this builder is what every
+  // listing reads. `model-visibility.ts` owns what "off" means per surface; a marker row only
+  // records it, so the default is everything on.
+  const disabledKeys = await hiddenKeys(surface);
 
   // provider -> set of model ids, deduped across every account of that provider
   const byProvider = new Map<string, Set<string>>();
@@ -267,6 +243,9 @@ async function buildModelCatalogUncached(): Promise<CatalogEntry[]> {
     }
     byProvider.set(account.provider, set);
   }
+
+  // models.dev is a SOURCE of ids too, not only of prices - see `catalog-model-ids.ts`.
+  await addCatalogModelIds(byProvider);
 
   const wanted: { id: string; provider: string }[] = [];
   for (const [provider, models] of byProvider) {

@@ -26,5 +26,19 @@ export const mistralSpec: ProviderSpec = {
       tools: false,
       vision: false,
       streamUsage: false,
+      /*
+       * An API key, or the ID token of an account signed in through OAuth - whichever the account
+       * has. A Mistral account signed in by OAuth has no key at all, so preferring `apiKey` with a
+       * fallback keeps both credential kinds on one adapter.
+       */
+      authToken: (account) => account.apiKey ?? account.accessToken ?? undefined,
+      /*
+       * `x-external-organization-id`: the API's ID-token grant requires an explicit organization,
+       * and it is not derivable from the token - it is read from `/v1/users/me/workspaces` at
+       * sign-in and stored in `orgId`. Absent for a keyed account and for a personal account, which
+       * the API accepts.
+       */
+      headers: (_request, account) =>
+        account.orgId ? { "x-external-organization-id": account.orgId } : undefined,
     }),
 };

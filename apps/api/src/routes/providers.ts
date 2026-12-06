@@ -11,6 +11,9 @@ import {
 import { authMiddleware } from "../middleware/auth.js";
 import { providerService } from "../services/provider.js";
 import { requirePermission } from "../middleware/roles.js";
+import { listProviderModels } from "../services/provider-model-list.js";
+import { invalidateModelCatalog } from "../services/model-catalog.js";
+import { providerCatalogue } from "../services/provider-catalogue.js";
 import { prisma } from "../services/prisma.js";
 import { PROVIDER_MAP } from "../services/pricing.js";
 import { buildModelCatalog } from "../services/model-catalog.js";
@@ -21,133 +24,19 @@ export const providerRoutes = new Hono();
  * The per-model shape this page returns, kept explicit so the enabled (catalog)
  * and disabled (stored-only) paths cannot drift into different objects.
  */
-interface ProviderModelDetail {
-  id: string;
-  name: string;
-  enabled: boolean;
-  limit?: { context?: number; output?: number };
-  context_length?: number;
-  max_output_tokens?: number;
-  pricing?: unknown;
-  /** models.dev says the model can think. */
-  reasoning?: boolean;
-  /** Input/output modalities (text, image, audio, video, pdf). */
-  modalities?: unknown;
-  /**
-   * models.dev's `reasoning_options`, passed through as-is: it is a list of
-   * `{type:"toggle"}` / `{type:"effort", values:[...]}` entries, and the chat
-   * composer turns the effort values into its thinking-level control.
-   */
-  reasoning_options?: unknown;
-}
 
 providerRoutes.use("*", authMiddleware);
 
 // List available providers
 providerRoutes.get("/", requirePermission("accounts.view"), async (c) => {
-  // Derived from the provider specs. The dashboard's label, logo key and
-  // endpoint table used to be three separate hand-maintained copies of this
-  // list; serving it from one source is what lets them stop drifting.
-  const providers = PROVIDER_SPECS.map(toCatalogEntry);
-
-  return c.json({ success: true, data: providers });
+  return c.json({ success: true, data: await providerCatalogue() });
 });
 
 // Fetch models from provider API (returns saved models if available)
 providerRoutes.get("/:provider/models", requirePermission("models.view"), async (c) => {
-  const userId = c.get("userId") as string;
-  // `as string`: inserting a middleware before the handler makes Hono drop its
-  // path-param inference, so `param()` widens to `string | undefined` even
-  // though the route pattern guarantees the segment exists.
+  // `as string`: a middleware ahead of the handler makes Hono drop its path-param inference.
   const provider = c.req.param("provider") as string;
-
-  const account = await prisma.account.findFirst({
-    where: { provider, active: true },
-  });
-
-  if (!account) {
-    return c.json(
-      { success: false, error: { code: "NO_ACCOUNT", message: "No active account for this provider" } },
-      404,
-    );
-  }
-
-  // Return saved models if available.
-  //
-  // `data` stays a plain array of ids for existing consumers (the dashboard and
-  // QuickChat both treat it as string[]). `details` carries the catalog metadata
-  // per id — notably the display name and the context/output limits, which a bare
-  // id cannot express. Built from the same shared catalog as /v1/models so the
-  // two surfaces cannot disagree.
-  //
-  // Only ids the catalog knows **for this provider** are returned. A synced id
-  // with no catalog entry is a placeholder — nothing can be shown or priced for
-  // it — so it is filtered out of both arrays. `saved` still reports whether the
-  // account has a synced list, so the UI can tell "not synced" from "synced but
-  // nothing usable".
-  if (account.models) {
-    const ids = Array.isArray(account.models) ? (account.models as unknown[]) : [];
-    const syncedIds = ids.filter((m): m is string => typeof m === "string" && m.length > 0);
-
-    const [catalog, disabled, prices] = await Promise.all([
-      buildModelCatalog(),
-      prisma.disabledModel.findMany({ where: { provider }, select: { model: true } }),
-      prisma.modelPrice.findMany({
-        where: { provider: PROVIDER_MAP[provider] ?? provider },
-        select: { model: true, name: true },
-      }),
-    ]);
-    const disabledSet = new Set(disabled.map((d) => d.model));
-    const nameByModel = new Map(prices.map((p) => [p.model, p.name]));
-    const byId = new Map(catalog.filter((e) => e.owned_by === provider).map((e) => [e.id, e]));
-
-    // An explicit shape rather than the whole catalog entry: the page reads these
-    // fields and nothing else, and a disabled model has no catalog entry to
-    // spread (see below), so both sources have to produce the same object.
-    const details: ProviderModelDetail[] = syncedIds
-      .map((id) => byId.get(id))
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
-      .map((entry) => {
-        const config = (entry.config ?? null) as {
-          reasoning?: unknown;
-          reasoning_options?: unknown;
-          modalities?: unknown;
-        } | null;
-        return {
-          id: entry.id,
-          name: entry.name,
-          limit: entry.limit,
-          context_length: entry.limit?.context,
-          max_output_tokens: entry.limit?.output,
-          pricing: entry.pricing,
-          enabled: !disabledSet.has(entry.id),
-          ...(config?.reasoning === true ? { reasoning: true } : {}),
-          ...(Array.isArray(config?.reasoning_options)
-            ? { reasoning_options: config.reasoning_options }
-            : {}),
-          ...(config?.modalities ? { modalities: config.modalities } : {}),
-        };
-      });
-
-    // A disabled model is filtered out of the catalog, so it would silently
-    // vanish from this page — leaving its switch unreachable and the model
-    // impossible to turn back on from here. Add the stored ones back explicitly.
-    const present = new Set(details.map((d) => d.id));
-    for (const id of syncedIds) {
-      if (!disabledSet.has(id) || present.has(id)) continue;
-      details.push({
-        id,
-        name: nameByModel.get(id)?.trim() || id,
-        enabled: false,
-      });
-    }
-
-    details.sort((a, b) => a.name.localeCompare(b.name));
-
-    return c.json({ success: true, data: details.map((d) => d.id), details, saved: true });
-  }
-
-  return c.json({ success: true, data: [], details: [], saved: false });
+  return c.json({ success: true, ...(await listProviderModels(provider)) });
 });
 
 // Sync models (fetches from API and saves to DB)
@@ -355,8 +244,8 @@ providerRoutes.post("/:provider/models/sync", requirePermission("accounts.manage
     // Never destroy a working list because one run matched nothing. Without
     // this, a provider that renamed its ids (or a snapshot that has not caught
     // up) empties the account, and every later sync fails identically.
+    const previous = Array.isArray(account.models) ? (account.models as string[]) : [];
     if (models.length === 0 && fetched.length > 0) {
-      const previous = Array.isArray(account.models) ? (account.models as string[]) : [];
       return c.json({
         success: true,
         data: previous,
@@ -370,11 +259,40 @@ providerRoutes.post("/:provider/models/sync", requirePermission("accounts.manage
       });
     }
 
+    /*
+     * CROSS-SYNC: the provider's own list and models.dev's are UNIONED, not replaced.
+     *
+     * The provider's `/models` lists what it serves under its own brand and never the ids it fronts
+     * for other vendors - Mistral returns 25, models.dev lists 58 for the same provider, and the
+     * difference is DeepSeek/GLM/Qwen. Writing only the API's 25 on every sync therefore DELETED the
+     * catalogue's ids from `Account.models` each time, which is the flicker: the list is right until
+     * a sync lands, then the models.dev-only ids vanish (and routing loses the account for them,
+     * because `capableAccounts` matches on this column).
+     *
+     * Price rows are the models.dev side of the join and are already vetted: `syncPrices` writes only
+     * what the catalogue knows. The union is stable in both directions - a price sync adds ids, a
+     * model sync keeps them.
+     */
+    const catalogIds = await prisma.modelPrice.findMany({
+      where: { provider: mappedProvider },
+      select: { model: true },
+    });
+    const merged = [...new Set([...models, ...catalogIds.map((row) => row.model)])];
+
     // Save models to DB
     await prisma.account.update({
       where: { id: account.id },
-      data: { models },
+      data: { models: merged },
     });
+
+    /*
+     * The catalogue is assembled FROM `Account.models`, so the write above makes it stale - and the
+     * page refetches immediately after a sync. Without this the response still came from the cached
+     * build, which filtered the just-synced ids out (it did not know them yet): the UI showed the
+     * PREVIOUS list right after syncing, and the new models appeared only once the TTL expired,
+     * which reads as "the sync did not save".
+     */
+    invalidateModelCatalog();
 
     // An empty result has two very different causes, and they were previously
     // indistinguishable: the provider listed nothing (or the response shape
@@ -401,15 +319,26 @@ providerRoutes.post("/:provider/models/sync", requirePermission("accounts.manage
           `refresh prices if that looks old.`
         : "";
 
+    /*
+     * What actually CHANGED, not just what was listed.
+     *
+     * A second sync of an unchanged provider used to report the same "Synced 25 models · skipped 26"
+     * as the first, so pressing it again looked like it had done something. The honest answer for
+     * unchanged data is "nothing new", and it is the one an operator checks a sync by.
+     */
+    const known = new Set(previous);
+    const added = merged.filter((id) => !known.has(id));
+
     const message =
       fetched.length === 0
         ? `${provider} returned no models. The endpoint responded, so this is either an ` +
           `empty entitlement or a response shape we do not recognise — check the account.`
-        : skipped > 0
-          ? `Synced ${models.length} models · skipped ${skipped} (${parts.join(", ")}).${staleHint}`
-          : `Synced ${models.length} models`;
+        : added.length === 0
+          ? `No new models · ${merged.length} already saved${skipped > 0 ? ` (${skipped} skipped: ${parts.join(", ")})` : ""}`
+          : `Synced ${added.length} new model${added.length === 1 ? "" : "s"} · ${merged.length} in total` +
+            `${skipped > 0 ? ` · skipped ${skipped} (${parts.join(", ")})` : ""}.${staleHint}`;
 
-    return c.json({ success: true, data: models, skipped, skippedModels, priceSnapshot, message });
+    return c.json({ success: true, data: merged, added, skipped, skippedModels, priceSnapshot, message });
   } catch (err: any) {
     return c.json(
       { success: false, error: { code: "SYNC_FAILED", message: err.message } },
@@ -640,9 +569,20 @@ async function fetchModelsFromProvider(account: ModelSourceAccount): Promise<Fet
       break;
     }
     default:
-      // The spec's `discovery` dialect already resolved a URL for the three
-      // common shapes; only a provider with no readable catalogue reaches this.
-      if (!url) throw new Error(`Model fetching not supported for ${provider}`);
+      /*
+       * No spec: this is a models.dev provider routed through the generic OpenAI-compatible
+       * adapter, so its catalogue is the same `/models` a bearer-token provider has. Without this
+       * an account for one of the catalogue's 317 providers could be added and never synced - the
+       * row would be listed, routable in principle, and permanently empty.
+       */
+      if (!url) {
+        if (account.endpoint) {
+          url = `${account.endpoint.replace(/\/+$/, "")}/models`;
+          if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+          break;
+        }
+        throw new Error(`Model fetching not supported for ${provider}`);
+      }
       break;
   }
 

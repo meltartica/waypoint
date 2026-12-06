@@ -1,5 +1,6 @@
 ﻿import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
+import { catalogProviderRows, writeCatalogProviders } from "./catalog-providers.js";
 import { PROVIDER_SPECS } from "@waypoint/adapters";
 
 /**
@@ -11,7 +12,16 @@ import { PROVIDER_SPECS } from "@waypoint/adapters";
  * deliberate simplification).
  */
 
-const CATALOG_URL = "https://models.dev/api.json";
+/**
+ * `?type=all`, not the bare endpoint.
+ *
+ * models.dev omits SPECIALISED model types from the default catalogue - embedding, rerank, image,
+ * audio - and the site offers them behind this parameter. A model this gateway routes but the
+ * snapshot has never heard of is exactly the "no catalog entry" state that reads as a code bug: it
+ * is unpriceable, so `syncPrices` skips it, so it never becomes routable. Asking for everything is
+ * the same one request, just complete.
+ */
+const CATALOG_URL = "https://models.dev/api.json?type=all";
 
 /**
  * Waypoint provider -> models.dev provider id, calibrated against the live
@@ -92,6 +102,8 @@ export interface PriceRow {
 }
 
 export interface SyncReport {
+  /** Providers written to the catalogue, which is what the Providers page lists. */
+  providers: number;
   fetchedProviders: number;
   fetchedModels: number;
   pricedModels: number;
@@ -118,6 +130,12 @@ interface CatalogModel {
 }
 
 interface CatalogProvider {
+  name?: string;
+  /** The documented base URL, when models.dev knows one (many ship only an SDK). */
+  api?: string;
+  doc?: string;
+  npm?: string;
+  env?: unknown;
   models?: Record<string, CatalogModel>;
 }
 
@@ -128,12 +146,12 @@ export async function syncPrices(): Promise<SyncReport> {
   }
   const catalog = (await res.json()) as Record<string, CatalogProvider>;
 
+  // Provider metadata from the same payload, written by `catalog-providers.ts` below.
+  const providers = catalogProviderRows(catalog);
+
   const coverage: SyncReport["coverage"] = [];
   /** Rows always carry a catalog entry, so `config` is never null in the write path. */
-  const rows: (Omit<PriceRow, "config"> & {
-    config: Prisma.InputJsonValue;
-    source: string;
-  })[] = [];
+  const rows: (Omit<PriceRow, "config"> & { config: Prisma.InputJsonValue; source: string })[] = [];
   let fetchedModels = 0;
   let skippedUnpriced = 0;
   // Two Waypoint providers can share one catalog entry (OpenAI Codex bills as
@@ -210,7 +228,10 @@ export async function syncPrices(): Promise<SyncReport> {
     upserted += chunk.length;
   }
 
+  await writeCatalogProviders(providers);
+
   return {
+    providers: providers.length,
     fetchedProviders: Object.keys(catalog).length,
     fetchedModels,
     pricedModels: rows.length,

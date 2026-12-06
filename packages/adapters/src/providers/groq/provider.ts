@@ -11,14 +11,21 @@ export const groqSpec: ProviderSpec = {
   modelsUrl: "https://api.groq.com/openai/v1/models",
   discovery: { kind: "bearer" },
   quota: null,
-  // No tools: Groq's smaller models reject a `tools` array outright, and this
-  // account's lineup is those models. Re-enable per provider if that changes.
-  capabilities: { tools: false, vision: true, streamUsage: false },
+  /*
+   * Tools are ON at the wire level and decided per MODEL by the gateway.
+   *
+   * This flag used to be false for the whole provider, because Groq's smaller models reject a
+   * `tools` array outright - which meant a model that does support them (gpt-oss-120b) could never
+   * be offered one either. The gateway now reads the catalogue's per-model `tool_call` and drops
+   * the surface for a model that has no tools, so this flag only answers "does this wire format
+   * accept the field at all". Groq's older models are handled by the per-model check, not here.
+   */
+  capabilities: { tools: true, vision: true, streamUsage: false },
   create: () =>
     new OpenAICompatibleAdapter({
       name: "groq",
       defaultEndpoint: "https://api.groq.com/openai/v1",
-      tools: false,
+      tools: true,
       vision: true,
       streamUsage: false,
     }),

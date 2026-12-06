@@ -38,6 +38,14 @@ export {
 
 export { ProviderRouter, upstreamStatus, isAbortError, abortError } from "./router.js";
 export { withCustomHeaders, withCustomHeadersInline } from "./provider-headers.js";
+export { genericAdapter } from "./generic-adapter.js";
+export {
+  CLIENT_PROFILES,
+  DEFAULT_CLIENT_PROFILE,
+  isKnownClientProfile,
+  resolveClientProfile,
+  type ClientProfile,
+} from "./client-profiles.js";
 export type { RouteObserver } from "./router.js";
 export { TokenCounter } from "./token-counter.js";
 export { OAuthManager, oauthManager, oauthClientIds } from "./oauth-manager.js";

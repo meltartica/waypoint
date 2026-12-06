@@ -27,7 +27,11 @@ quotaRoutes.get("/", requirePermission("quota.view"), async (c) => {
   const accounts = await getQuotas(userId);
   // Seeded with the configured providers so an account that has never been used
   // still appears, at zero, instead of silently vanishing from the table.
-  const usage = await getProviderUsage([...new Set(accounts.map((a) => a.provider))]);
+  const usage = (await getProviderUsage([...new Set(accounts.map((a) => a.provider))])).filter(
+    // `unknown` is not a provider: it is what `recordRequest` writes when nothing
+    // resolved one (an aborted request). A card for it claims the gateway serves it.
+    (row) => row.provider && row.provider !== "unknown",
+  );
   return c.json({
     success: true,
     data: {

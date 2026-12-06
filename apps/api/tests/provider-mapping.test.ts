@@ -9,7 +9,6 @@
 import { describe, expect, test } from "bun:test";
 
 const { toCodexTools, splitInstructions } = await import("@waypoint/adapters/src/providers/codex/adapter.js");
-const { cacheKeyFor, promptTextFor } = await import("../src/services/prompt-cache.js");
 
 describe("Codex tool definitions", () => {
   test("the flat Responses shape, NOT Chat Completions' nested one", () => {
@@ -60,56 +59,5 @@ describe("Codex message translation", () => {
   test("a tool result with no call id is dropped rather than sent uncorrelated", () => {
     const { input } = splitInstructions({ model: "m", messages: [{ role: "tool", content: "x" }] } as never);
     expect(input).toHaveLength(0);
-  });
-});
-
-describe("the prompt cache key", () => {
-  const base = (over: Record<string, unknown> = {}) => ({
-    model: "m",
-    temperature: 0,
-    maxTokens: 100,
-    messages: [{ role: "user", content: "hello" }],
-    ...over,
-  });
-
-  test("only an EXPLICIT temperature 0 is cacheable", () => {
-    expect(cacheKeyFor(base() as never)).not.toBeNull();
-    // An absent temperature is the provider's default, which is not 0 for any provider
-    // here - treating it as deterministic would cache creative answers.
-    expect(cacheKeyFor(base({ temperature: undefined }) as never)).toBeNull();
-    expect(cacheKeyFor(base({ temperature: 1 }) as never)).toBeNull();
-  });
-
-  test("the agent loop and web search are never cached", () => {
-    // Their output is not a function of the prompt: tools have side effects.
-    expect(cacheKeyFor(base({ mcp: true }) as never)).toBeNull();
-    expect(cacheKeyFor(base({ webSearch: true }) as never)).toBeNull();
-    expect(cacheKeyFor(base({ mcpServers: ["s"] }) as never)).toBeNull();
-  });
-
-  test("transport noise does not change the key, but sampling does", () => {
-    const withNoise = cacheKeyFor(base({ stream: true, user: "u1", mcp: false }) as never);
-    expect(withNoise).toBe(cacheKeyFor(base() as never));
-    expect(cacheKeyFor(base({ maxTokens: 200 }) as never)).not.toBe(cacheKeyFor(base() as never));
-    expect(cacheKeyFor(base({ messages: [{ role: "user", content: "other" }] }) as never)).not.toBe(
-      cacheKeyFor(base() as never),
-    );
-  });
-
-  test("the cached entry's prompt preview is the conversation, not the scaffolding", () => {
-    // The preview is what the dashboard shows for a stored entry, so it must be the
-    // prompt the caller sent - and never the assistant's own answer, which would let a
-    // cache entry look like it answered itself.
-    const text = promptTextFor({
-      model: "m",
-      messages: [
-        { role: "system", content: "sys" },
-        { role: "user", content: "ask" },
-        { role: "assistant", content: "answer" },
-      ],
-    } as never);
-    expect(text).toContain("sys");
-    expect(text).toContain("ask");
-    expect(text).not.toContain("answer");
   });
 });

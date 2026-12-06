@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
-import { syncPrices } from "../services/pricing.js";
+import { PROVIDER_MAP, syncPrices } from "../services/pricing.js";
+import { syncProviderLogos } from "../services/provider-logos.js";
 import { invalidateModelCatalog } from "../services/model-catalog.js";
 
 export const pricesRoutes = new Hono();
@@ -18,6 +19,12 @@ pricesRoutes.post("/sync", requirePermission("prices.sync"), async (c) => {
     // Names, limits and pricing all come from the rows just rewritten, so the
     // cached listing is now stale by definition.
     invalidateModelCatalog();
+    /*
+     * The marks come from the same upstream, so they are refreshed on the same action - fire and
+     * forget, because a logo that takes a second longer is not a reason to make the operator wait
+     * for a price sync. A miss is fetched lazily on first use anyway (`services/provider-logos.ts`).
+     */
+    void syncProviderLogos([...new Set(Object.values(PROVIDER_MAP).filter((id): id is string => Boolean(id)))]);
     return c.json({ success: true, data: report });
   } catch (err: any) {
     return c.json(

@@ -9,6 +9,7 @@ import type {
   StreamChunk,
 } from "@waypoint/types";
 import { exponentialBackoff } from "@waypoint/utils";
+import { genericAdapter } from "./generic-adapter.js";
 
 /**
  * Best-effort HTTP status from a provider error.
@@ -91,6 +92,17 @@ export class ProviderRouter {
   }
 
   /**
+   * The adapter for an account, falling back to the generic OpenAI-compatible one.
+   *
+   * The fallback is what makes the catalogue's 329 providers actionable: an account created for a
+   * provider this build has no spec for is routed instead of skipped, and a provider that later
+   * gains a spec wins automatically because the registry is checked first.
+   */
+  private adapterFor(provider: ProviderName): ProviderAdapter | undefined {
+    return this.adapters.get(provider) ?? genericAdapter(provider);
+  }
+
+  /**
    * Route a chat request through the fallback chain.
    * Tries providers in order, applying exponential backoff on transient errors.
    */
@@ -104,7 +116,7 @@ export class ProviderRouter {
     let lastError: unknown = null;
 
     for (const account of ordered) {
-      const adapter = this.adapters.get(account.provider);
+      const adapter = this.adapterFor(account.provider);
       if (!adapter) continue;
 
       // Checked per account, not once: an abort can arrive while an earlier
@@ -164,7 +176,7 @@ export class ProviderRouter {
     let emitted = false;
 
     for (const account of ordered) {
-      const adapter = this.adapters.get(account.provider);
+      const adapter = this.adapterFor(account.provider);
       if (!adapter?.stream) continue;
 
       if (request.signal?.aborted) throw abortError(request.signal);
