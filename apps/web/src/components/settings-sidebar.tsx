@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom"
 import {
+  ArchiveIcon,
   ArrowLeftIcon,
   BookOpenIcon,
   BrainIcon,
@@ -35,14 +36,21 @@ import {
  */
 
 const settingsItems: NavMainItem[] = [
-  { title: "Instructions", url: "/chat/settings/instructions", icon: <SparklesIcon /> },
-  { title: "Memory", url: "/chat/settings/memory", icon: <BrainIcon /> },
-  { title: "Quick answers", url: "/chat/settings/quick-answers", icon: <MessageSquareTextIcon /> },
-  { title: "Knowledge", url: "/chat/settings/knowledge", icon: <BookOpenIcon /> },
+  { title: "Instructions", url: "/settings/instructions", icon: <SparklesIcon /> },
+  { title: "Memory", url: "/settings/memory", icon: <BrainIcon /> },
+  { title: "Quick answers", url: "/settings/quick-answers", icon: <MessageSquareTextIcon /> },
+  { title: "Knowledge", url: "/settings/knowledge", icon: <BookOpenIcon /> },
+  /*
+   * Archived chats live in settings, not beside the conversation list: the sidebar is what
+   * you are working on, and an archive is somewhere you go to look for something you put
+   * away. It is a page of its own (`/archive`), listed here because this column is where a
+   * person looks for "the things not in the list".
+   */
+  { title: "Archived", url: "/archive", icon: <ArchiveIcon /> },
 ]
 
 const backToChat: NavSecondaryItem[] = [
-  { title: "Back to chat", url: "/chat", icon: <ArrowLeftIcon /> },
+  { title: "Back to chat", url: "/", icon: <ArrowLeftIcon /> },
 ]
 
 export function SettingsSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
@@ -54,7 +62,7 @@ export function SettingsSidebar({ ...props }: React.ComponentProps<typeof Sideba
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
-              render={<Link to="/chat" />}
+              render={<Link to="/" />}
               aria-label="Back to chat"
             >
               <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">

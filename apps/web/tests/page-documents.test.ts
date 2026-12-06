@@ -74,11 +74,26 @@ describe("two page documents", () => {
     expect(chatConf).not.toContain("index index.html;");
   });
 
-  test("the chat origin answers / with a redirect to the document it serves", () => {
+  test("each origin serves its document at / and neither redirects there", () => {
+    const consoleConf = read("apps/web/nginx/console.conf");
     const chatConf = read("apps/web/nginx/chat.conf");
-    // `/` is not a chat route; answering it with the document lands in the
-    // router's catch-all and bounces. The health probe asks for /chat directly.
-    expect(chatConf).toMatch(/location = \/ \{\s*return 301 \/chat;\s*\}/);
+    // The prefixes are gone: console and chat are separate hostnames, so each shell
+    // owns the root of its own origin. A `return 301 /chat` here would be a redirect
+    // into a path the router no longer has, i.e. one bounce per load.
+    for (const conf of [consoleConf, chatConf]) {
+      expect(conf).not.toMatch(/return 301 \/chat/);
+      expect(conf).not.toMatch(/location = \/ \{/);
+    }
+    expect(chatConf).toContain("try_files $uri $uri/ /chat.html;");
+  });
+
+  test("the console owns / and keeps /console only as a redirect", () => {
+    const app = read("apps/web/src/console-app.tsx");
+    // The console mounts at the root of its origin.
+    expect(app).toContain('path="/"');
+    expect(app).toContain('path="/console/*"');
+    // A page mounted at BOTH addresses would be two live URLs for one page.
+    expect(app).not.toContain('path="/console"\n');
   });
 
   // Each origin calls the API on its own behalf - same-origin, so no CORS grant
@@ -93,7 +108,10 @@ describe("two page documents", () => {
     const directives = [
       "location ^~ /cap/ {",
       "location /api/oauth/ {",
-      "location /api/ {",
+      // `^~`, not a plain prefix: both confs carry a static-asset REGEX location, and a regex
+      // outranks a plain prefix - `/api/logos/openai.svg` was answered by nginx's own 404 without
+      // ever reaching the proxy. Any proxied path ending in a static extension is affected.
+      "location ^~ /api/ {",
       "location /v1/ {",
       "location /v1beta/ {",
       "location /mcp/ {",
@@ -161,12 +179,16 @@ describe("two page documents", () => {
   // A shared token is the single-origin behaviour the split removes, and it
   // sneaks back in the moment a login redirects to `/` instead of to its own
   // document's home.
-  test("a signed-in shell lands on its own home, not on /", () => {
+  test("a signed-in shell lands on its own home", () => {
     const form = read("apps/web/src/components/login-form.tsx");
     expect(form).toContain("navigate(homePath())");
     expect(form).not.toMatch(/navigate\("\/"\)/);
     const origins = read("apps/web/src/lib/origins.ts");
-    expect(origins).toContain('return currentDocument === "chat" ? "/chat" : "/console";');
+    // Both shells now answer at "/" of their OWN origin, so "home" is the same path
+    // and a different document. `homePath()` goes through `documentUrl` for exactly
+    // that reason: a raw "/" here would be right in production and wrong in dev,
+    // where chat still lives at /chat on the shared Vite port.
+    expect(origins).toContain('return documentUrl(currentDocument, "/");');
   });
 
   // A rebuild is invisible while the browser holds the previous document: the

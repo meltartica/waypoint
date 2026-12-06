@@ -196,7 +196,7 @@ export default function Skills() {
         ) : null}
 
         {!isLoading && rows.length === 0 ? (
-          <Empty className="border-0">
+          <Empty className="w-full border">
             <EmptyHeader>
               <EmptyTitle>No skills yet</EmptyTitle>
               <EmptyDescription>
@@ -209,7 +209,7 @@ export default function Skills() {
         ) : null}
 
         {!isLoading && rows.length > 0 && shown.length === 0 ? (
-          <Empty className="border-0 p-4">
+          <Empty className="w-full border p-4">
             <EmptyHeader>
               <EmptyTitle>No skill matches "{search.trim()}".</EmptyTitle>
             </EmptyHeader>
@@ -295,7 +295,7 @@ export default function Skills() {
           description="Ask in Chat and it loads the one that fits, or name it with /skill <slug>."
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" render={<Link to="/chat" />}>
+          <Button size="sm" variant="outline" render={<Link to="/" />}>
             Draft one in Chat
           </Button>
           <SectionNote className="max-w-xl">

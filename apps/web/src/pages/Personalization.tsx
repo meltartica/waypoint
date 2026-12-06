@@ -29,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import {
   Empty,
+  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
@@ -164,25 +165,28 @@ export function ToggleRow({
   )
 }
 
+/**
+ * A list's empty state, as the app's own `Empty` primitive.
+ *
+ * It used to be a hand-built card - `border bg-card` plus a centred paragraph - which is
+ * why an empty state looked different from every other one in the app: the primitive's
+ * treatment is a DASHED border and NO background, so the box belongs to the page rather
+ * than sitting on it as a second surface. The `action` slot is the one addition: an empty
+ * state that only explains is a dead end, so callers pass the button their header carries.
+ */
 export function EmptySurface({
   icon: Icon,
   title,
   children,
+  action,
 }: {
   icon: React.ComponentType<{ className?: string }>
   title: string
   children: React.ReactNode
+  action?: React.ReactNode
 }) {
-  /*
-   * The box is centred and narrow rather than full-bleed.
-   *
-   * These tabs are mostly empty until they are used, and a dashed rectangle
-   * spanning a wide page drew more attention than the one sentence inside it:
-   * the border was the loudest thing on the screen. `max-w-md` here (instead of
-   * only on the description) keeps the block the size of its own contents.
-   */
   return (
-    <Empty className="mx-auto max-w-md border border-dashed px-6 py-8">
+    <Empty className="w-full border">
       <EmptyHeader>
         <EmptyMedia variant="icon">
           <Icon />
@@ -190,6 +194,7 @@ export function EmptySurface({
         <EmptyTitle>{title}</EmptyTitle>
         <EmptyDescription>{children}</EmptyDescription>
       </EmptyHeader>
+      {action ? <EmptyContent>{action}</EmptyContent> : null}
     </Empty>
   )
 }
@@ -324,7 +329,6 @@ function InstructionsTab() {
           <div className="grid max-w-2xl gap-4 @md/section:grid-cols-2">
             <Field
               label="Nickname"
-              hint="What the assistant should call you."
               value={shown.nickname ?? ""}
               placeholder="Win"
               disabled={locked}
@@ -332,7 +336,6 @@ function InstructionsTab() {
             />
             <Field
               label="Occupation"
-              hint="A few words. It sets the register more than the content."
               value={shown.occupation ?? ""}
               placeholder="Software engineer"
               disabled={locked}
@@ -345,9 +348,8 @@ function InstructionsTab() {
               label="More about you"
               multiline
               rows={3}
-              hint="Tone and background that change how answers are pitched."
               value={shown.moreInfo ?? ""}
-              placeholder="Based in the UK. Comfortable with TypeScript and Postgres; new to Kubernetes."
+              placeholder="Comfortable with TypeScript and Postgres; new to Kubernetes."
               disabled={locked}
               onChange={(v) => set({ moreInfo: v })}
             />
@@ -355,8 +357,7 @@ function InstructionsTab() {
               label="Custom instructions"
               multiline
               rows={5}
-              hint="Standing instructions, in your own words. Kept word for word."
-              value={shown.customInstructions ?? ""}
+                    value={shown.customInstructions ?? ""}
               placeholder="Keep answers short unless I ask for depth. Show the command before explaining it."
               disabled={locked}
               onChange={(v) => set({ customInstructions: v })}

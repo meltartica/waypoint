@@ -21,17 +21,17 @@ export type NavMainItem = {
  * Is this row the page we are on?
  *
  * The console has one row per section but more routes than rows: providers have
- * a detail page (`/console/providers/:providerName`) and settings has a keys page
- * (`/console/settings/keys`). On those the section row is still the right row to
+ * a detail page (`/providers/:providerName`) and settings has a keys page
+ * (`/settings/keys`). On those the section row is still the right row to
  * mark, so a row matches its own URL and anything beneath it.
  *
- * `/console` is the exception and has to be, because it is the parent of every
+ * `/` is the exception and has to be, because it is the parent of every
  * other path: matching it by prefix would light up Dashboard on every page in the
  * console. It matches exactly, and only exactly.
  */
 function isCurrent(pathname: string, url: string) {
   if (pathname === url) return true
-  if (url === "/console") return false
+  if (url === "/") return false
   return pathname.startsWith(`${url}/`)
 }
 

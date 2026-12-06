@@ -4,6 +4,7 @@ import QuickChat from "./pages/QuickChat";
 import Tasks from "./pages/Tasks";
 import Skills from "./pages/Skills";
 import ChatSettings from "./pages/ChatSettings";
+import ArchivePage from "./pages/Archive";;
 import Login from "./pages/Login";
 import { CrossDocument, RequireAuth } from "./boot";
 
@@ -24,12 +25,16 @@ import { CrossDocument, RequireAuth } from "./boot";
 function ChatFallback() {
   const { pathname } = useLocation();
   /*
-   * An unknown path under /chat is a typed URL in this shell, so it goes to the
-   * conversation view. Anything else (a console bookmark, a console-only path)
-   * belongs to the other document, on the other origin, and the only way there
-   * is a real navigation.
+   * `/chat/...` is a URL captured before this shell moved to the root of its origin.
+   * It is not a page here any more, so it redirects onto the same path without the
+   * segment - which is also what a dev run sends, where chat really is at `/chat`.
+   *
+   * Anything else is a console path typed on this origin: that belongs to the other
+   * document, on the other hostname, and the only way there is a real navigation.
    */
-  if (pathname.startsWith("/chat")) return <Navigate to="/chat" replace />;
+  if (pathname.startsWith("/chat")) {
+    return <Navigate to={pathname.replace(/^\/chat/, "") || "/"} replace />;
+  }
   return <CrossDocument name="console" path={pathname} />;
 }
 
@@ -50,7 +55,7 @@ export default function ChatApp() {
         console's layout.
       */}
       <Route
-        path="/chat"
+        path="/"
         element={
           <RequireAuth>
             <Layout />
@@ -64,12 +69,13 @@ export default function ChatApp() {
           open them sit beside the conversation list.
         */}
         <Route path="tasks" element={<Tasks />} />
+        <Route path="archive" element={<ArchivePage />} />
         <Route path="skills" element={<Skills />} />
         {/*
           Assistant settings are pages now, one per tab, listed in the chat
           sidebar the way the console lists its sections.
         */}
-        <Route path="settings" element={<Navigate to="/chat/settings/instructions" replace />} />
+        <Route path="settings" element={<Navigate to="/settings/instructions" replace />} />
         <Route path="settings/instructions" element={<ChatSettings />} />
         <Route path="settings/memory" element={<ChatSettings />} />
         <Route path="settings/quick-answers" element={<ChatSettings />} />

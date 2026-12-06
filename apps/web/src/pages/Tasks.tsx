@@ -486,7 +486,7 @@ export default function Tasks() {
         ) : null}
 
         {!isLoading && rows.length === 0 ? (
-          <Empty className="border-0">
+          <Empty className="w-full border">
             <EmptyHeader>
               <EmptyTitle>Nothing scheduled</EmptyTitle>
               <EmptyDescription>
@@ -518,7 +518,7 @@ export default function Tasks() {
           description="Or describe the schedule in Chat and the assistant writes it."
         />
         <div className="flex flex-wrap items-center gap-3">
-          <Button size="sm" variant="outline" render={<Link to="/chat" />}>
+          <Button size="sm" variant="outline" render={<Link to="/" />}>
             Ask in Chat
           </Button>
           <SectionNote className="max-w-xl">
@@ -576,7 +576,7 @@ export default function Tasks() {
               <pre className="text-xs/relaxed whitespace-pre-wrap">{inspecting.lastOutput}</pre>
             </ScrollArea>
           ) : !inspecting?.lastError ? (
-            <Empty className="border-0 p-4">
+            <Empty className="w-full border p-4">
               <EmptyHeader>
                 <EmptyTitle>Nothing has been written back yet</EmptyTitle>
                 <EmptyDescription>

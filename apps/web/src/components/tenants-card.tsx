@@ -1,79 +1,79 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Building2, Trash2 } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Skeleton } from "@/components/ui/skeleton"
-import { useState } from "react"
-import api from "@/lib/api"
-import { toast } from "@/lib/notify"
-import { useUsers } from "@/hooks/useApi"
+/**
+ * Tenants: named pools of provider accounts.
+ *
+ * This was a Card holding its own title, a four-sentence description, the list, and three
+ * inline forms - create, assign a user, move an account - stacked under it. On the Users
+ * page that read as a second page inside a page: the section had a heading, the card had a
+ * heading, and the forms were always on screen whether or not anyone was editing.
+ *
+ * Now it is a `Section`: the heading is the page's, the list is one row per tenant, and the
+ * three writes live behind one responsive sheet (a drawer on a phone). The single fact that
+ * makes the feature safe to switch on - an account with no tenant is shared - is kept, in
+ * one sentence rather than four.
+ */
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Building2, Plus, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Section, SectionHeader } from "@/components/section";
+import api from "@/lib/api";
+import { toast } from "@/lib/notify";
+import { useUsers } from "@/hooks/useApi";
 
 interface TenantRow {
-  id: string
-  name: string
-  slug: string
-  active: boolean
-  users: number
-  accounts: number
+  id: string;
+  name: string;
+  slug: string;
+  active: boolean;
+  users: number;
+  accounts: number;
 }
 
 interface TenantPayload {
-  tenants: TenantRow[]
-  sharedAccounts: number
-  instanceLevelUsers: number
+  tenants: TenantRow[];
+  sharedAccounts: number;
+  instanceLevelUsers: number;
 }
 
 interface AccountRow {
-  id: string
-  nickname: string | null
-  provider: string
-  tenantId: string | null
+  id: string;
+  nickname: string | null;
+  provider: string;
+  tenantId: string | null;
 }
 
-/**
- * Tenants: named account pools.
- *
- * The two defaults are stated on the card because they are the whole reason this feature
- * is safe to add to a running install: an account with no tenant is reachable by everyone,
- * and a user with no tenant may reach every account. Said out loud, nobody has to discover
- * it by experiment.
- */
-export function TenantsCard() {
-  const qc = useQueryClient()
-  const [name, setName] = useState("")
-  const [userId, setUserId] = useState("")
-  const [accountId, setAccountId] = useState("")
+export function TenantsSection({ className }: { className?: string }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["tenants"],
     queryFn: () => api.get("/tenants").then((r) => r.data.data as TenantPayload),
-  })
-  const { data: users } = useUsers()
-  const { data: accounts } = useQuery({
-    queryKey: ["accounts-for-tenants"],
-    queryFn: () =>
-      api.get("/accounts").then((r) => r.data.data as AccountRow[]),
-  })
+  });
 
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ["tenants"] })
-    qc.invalidateQueries({ queryKey: ["accounts-for-tenants"] })
-  }
-
-  const create = useMutation({
-    mutationFn: () => api.post("/tenants", { name }).then((r) => r.data),
-    onSuccess: () => {
-      toast.success("Tenant created")
-      setName("")
-      invalidate()
-    },
-    onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-  })
+    qc.invalidateQueries({ queryKey: ["tenants"] });
+    qc.invalidateQueries({ queryKey: ["accounts-for-tenants"] });
+  };
 
   const remove = useMutation({
     mutationFn: (id: string) => api.delete(`/tenants/${id}`).then((r) => r.data.data),
@@ -82,223 +82,292 @@ export function TenantsCard() {
       // "delete everything in it", and it does the opposite.
       toast.success(
         `Deleted ${result.deleted}. ${result.usersMovedToShared} user(s) and ${result.accountsMovedToShared} account(s) moved to the shared pool.`,
-      )
-      invalidate()
+      );
+      invalidate();
     },
     onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-  })
+  });
 
-  const assignUser = useMutation({
-    mutationFn: ({ tenantId, userId }: { tenantId: string; userId: string }) =>
-      api.put(`/tenants/${tenantId}/users/${userId}`, { tenantId }).then((r) => r.data),
-    onSuccess: () => {
-      toast.success("User assigned")
-      invalidate()
-    },
-    onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-  })
-
-  const assignAccount = useMutation({
-    mutationFn: ({ tenantId, accountId, clear }: { tenantId: string; accountId: string; clear?: boolean }) =>
-      api.put(`/tenants/${tenantId}/accounts/${accountId}`, { clear }).then((r) => r.data),
-    onSuccess: () => {
-      toast.success("Account pool updated")
-      invalidate()
-    },
-    onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-  })
+  const tenants = data?.tenants ?? [];
 
   return (
-    <Card className="mt-6">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Building2 size={16} /> Tenants
-        </CardTitle>
-        <CardDescription>
-          A tenant is a named pool of provider accounts. An account with no tenant is{" "}
-          <strong>shared</strong> and reachable by everyone; a user with no tenant is an
-          instance-level operator who may reach every account. A tenant scopes which accounts
-          a caller routes through, not who can see the dashboard.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {isLoading ? (
-          <Skeleton className="h-20 w-full" />
-        ) : isError ? (
-          <p className="text-sm text-destructive">Could not load tenants.</p>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <Badge variant="secondary">{data?.sharedAccounts ?? 0} shared accounts</Badge>
-              <Badge variant="secondary">{data?.instanceLevelUsers ?? 0} instance-level users</Badge>
-            </div>
+    <Section className={className}>
+      <SectionHeader
+        title="Tenants"
+        meta={
+          data ? (
+            <>
+              {tenants.length} {tenants.length === 1 ? "tenant" : "tenants"} ·{" "}
+              {data.sharedAccounts} shared accounts
+            </>
+          ) : undefined
+        }
+        actions={
+          <Button size="sm" onClick={() => setEditing(true)}>
+            <Plus className="size-3.5" />
+            New tenant
+          </Button>
+        }
+      />
 
-            {(data?.tenants ?? []).length === 0 ? (
-              <Empty className="border-0 p-4">
-                <EmptyHeader>
-                  <EmptyTitle>No tenants</EmptyTitle>
-                  <EmptyDescription>
-                    Every account is shared and every user reaches all of them.
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div className="space-y-2">
-                {data!.tenants.map((tenant) => (
-                  <div key={tenant.id} className="flex flex-wrap items-center gap-2 rounded-md border p-3">
-                    <span className="font-medium">{tenant.name}</span>
-                    <code className="text-xs text-muted-foreground">{tenant.slug}</code>
-                    {!tenant.active ? <Badge variant="secondary">inactive</Badge> : null}
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {tenant.users} users, {tenant.accounts} accounts
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="ml-auto h-8 w-8"
-                      onClick={() => remove.mutate(tenant.id)}
-                      disabled={remove.isPending}
-                    >
-                      <Trash2 size={14} />
-                    </Button>
-                  </div>
-                ))}
+      {isLoading ? (
+        <Skeleton className="h-16 w-full" />
+      ) : isError ? (
+        <p className="text-sm text-destructive">Could not load tenants.</p>
+      ) : tenants.length === 0 ? (
+        <Empty className="w-full border py-10">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Building2 className="size-4" />
+            </EmptyMedia>
+            <EmptyTitle>No tenants</EmptyTitle>
+            <EmptyDescription>
+              Every account is shared and every user reaches all of them.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
+          {tenants.map((tenant) => (
+            <div key={tenant.id} className="flex items-center gap-3 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  <span className="truncate">{tenant.name}</span>
+                  <code className="truncate text-[11px] text-muted-foreground">{tenant.slug}</code>
+                  {!tenant.active ? (
+                    <Badge variant="secondary" className="text-[10px] font-normal">
+                      inactive
+                    </Badge>
+                  ) : null}
+                </p>
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  {tenant.users} user{tenant.users === 1 ? "" : "s"} · {tenant.accounts} account
+                  {tenant.accounts === 1 ? "" : "s"}
+                </p>
               </div>
-            )}
-          </>
-        )}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                title="Delete this tenant"
+                aria-label={`Delete ${tenant.name}`}
+                onClick={() => remove.mutate(tenant.id)}
+                disabled={remove.isPending}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
 
-        <div className="grid gap-2 border-t pt-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="tenant-name" className="text-xs">
-              New tenant name
-            </Label>
+      {editing ? (
+        <TenantEditor tenants={tenants} onClose={() => setEditing(false)} onSaved={invalidate} />
+      ) : null}
+    </Section>
+  );
+}
+
+/**
+ * Create a tenant, and move people or accounts into one.
+ *
+ * One sheet for the three writes because they are one task - "set up a pool" - and none of
+ * them is worth its own dialog on a page that already has two.
+ */
+function TenantEditor({
+  tenants,
+  onClose,
+  onSaved,
+}: {
+  tenants: TenantRow[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [userId, setUserId] = useState("");
+  const [userTenant, setUserTenant] = useState("");
+  const [accountId, setAccountId] = useState("");
+  const [accountTenant, setAccountTenant] = useState("");
+
+  const { data: users } = useUsers();
+  const { data: accounts } = useQuery({
+    queryKey: ["accounts-for-tenants"],
+    queryFn: () => api.get("/accounts").then((r) => r.data.data as AccountRow[]),
+  });
+
+  const done = (message: string) => {
+    toast.success(message);
+    onSaved();
+  };
+  const fail = (err: any) => toast.error(err?.response?.data?.error?.message ?? err?.message);
+
+  const create = useMutation({
+    mutationFn: () => api.post("/tenants", { name: name.trim() }).then((r) => r.data),
+    onSuccess: () => {
+      setName("");
+      done("Tenant created");
+    },
+    onError: fail,
+  });
+
+  const assignUser = useMutation({
+    mutationFn: () =>
+      api.put(`/tenants/${userTenant}/users/${userId}`, { tenantId: userTenant }).then((r) => r.data),
+    onSuccess: () => {
+      setUserId("");
+      done("User assigned");
+    },
+    onError: fail,
+  });
+
+  const assignAccount = useMutation({
+    mutationFn: () =>
+      api
+        .put(`/tenants/${accountTenant}/accounts/${accountId}`, { clear: accountTenant === "" })
+        .then((r) => r.data),
+    onSuccess: () => {
+      setAccountId("");
+      done("Account pool updated");
+    },
+    onError: fail,
+  });
+
+  const tenantItems = tenants.map((t) => ({ value: t.id, label: t.name }));
+
+  return (
+    <ResponsiveDialog open onOpenChange={(open) => !open && onClose()}>
+      <ResponsiveDialogContent className="sm:max-w-md">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>Tenants</ResponsiveDialogTitle>
+        </ResponsiveDialogHeader>
+
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <div className="grid gap-1.5">
+            <Label htmlFor="tenant-name">New tenant</Label>
             <div className="flex gap-2">
-              <Input id="tenant-name" value={name} placeholder="Engineering" onChange={(e) => setName(e.target.value)} />
-              <Button size="sm" onClick={() => create.mutate()} disabled={create.isPending || !name.trim()}>
+              <Input
+                id="tenant-name"
+                value={name}
+                placeholder="Engineering"
+                onChange={(e) => setName(e.target.value)}
+              />
+              <Button
+                size="sm"
+                onClick={() => create.mutate()}
+                disabled={create.isPending || !name.trim()}
+              >
                 Add
               </Button>
             </div>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="tenant-user" className="text-xs">
-              Put a user in a tenant
-            </Label>
-            <div className="flex gap-2">
-              <Select
-                id="tenant-user"
-                items={[
-                  { value: "", label: "Choose a user" },
-                  ...(users ?? []).map((u: any) => ({
-                    value: u.id as string,
-                    label: `${u.email}${u.tenantId ? ` (${u.tenantId})` : ""}`,
-                  })),
-                ]}
-                value={userId}
-                onValueChange={(value) => setUserId(value ?? "")}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Choose a user" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">Choose a user</SelectItem>
-                  {(users ?? []).map((u: any) => (
-                    <SelectItem key={u.id} value={u.id}>
-                      {u.email}
-                      {u.tenantId ? ` (${u.tenantId})` : ""}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!userId}
-                onClick={() => {
-                  const tenantId = (data?.tenants ?? [])[0]?.id
-                  if (!tenantId) {
-                    toast.error("Create a tenant first.")
-                    return
-                  }
-                  assignUser.mutate({ tenantId, userId })
-                }}
-              >
-                Assign
-              </Button>
-            </div>
-          </div>
+          {tenants.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Create one first, then people and accounts can be moved into it.
+            </p>
+          ) : (
+            <>
+              <div className="grid gap-1.5">
+                <Label>Put a user in a tenant</Label>
+                <div className="flex gap-2">
+                  <Select
+                    items={(users ?? []).map((u: any) => ({ value: u.id as string, label: u.email }))}
+                    value={userId}
+                    onValueChange={(v) => setUserId(v ?? "")}
+                  >
+                    <SelectTrigger className="min-w-0 flex-1">
+                      <SelectValue placeholder="User" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(users ?? []).map((u: any) => (
+                        <SelectItem key={u.id} value={u.id}>
+                          {u.email}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select items={tenantItems} value={userTenant} onValueChange={(v) => setUserTenant(v ?? "")}>
+                    <SelectTrigger className="w-32 shrink-0">
+                      <SelectValue placeholder="Tenant" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {tenants.map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!userId || !userTenant || assignUser.isPending}
+                    onClick={() => assignUser.mutate()}
+                  >
+                    Assign
+                  </Button>
+                </div>
+              </div>
 
-          <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="tenant-account" className="text-xs">
-              Move an account into a tenant, or back to the shared pool
-            </Label>
-            <div className="flex flex-wrap gap-2">
-              <Select
-                id="tenant-account"
-                items={[
-                  { value: "", label: "Choose an account" },
-                  ...(accounts ?? []).map((a) => ({
-                    value: a.id,
-                    label: `${a.nickname ?? a.provider} (${a.provider})${a.tenantId ? " - in a tenant" : " - shared"}`,
-                  })),
-                ]}
-                value={accountId}
-                onValueChange={(value) => setAccountId(value ?? "")}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Choose an account" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">Choose an account</SelectItem>
-                  {(accounts ?? []).map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.nickname ?? a.provider} ({a.provider})
-                      {a.tenantId ? " - in a tenant" : " - shared"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                id="tenant-target"
-                items={[
-                  { value: "", label: "Shared pool" },
-                  ...(data?.tenants ?? []).map((t) => ({
-                    value: t.id,
-                    label: t.name,
-                  })),
-                ]}
-                value=""
-                onValueChange={(value) => {
-                  if (!accountId) {
-                    toast.error("Choose an account first.")
-                    return
-                  }
-                  const tenantId = value ?? ""
-                  assignAccount.mutate({
-                    tenantId,
-                    accountId,
-                    clear: tenantId === "",
-                  })
-                }}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Shared pool" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">Shared pool</SelectItem>
-                  {(data?.tenants ?? []).map((t) => (
-                    <SelectItem key={t.id} value={t.id}>
-                      {t.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+              <div className="grid gap-1.5">
+                <Label>Move an account</Label>
+                <div className="flex gap-2">
+                  <Select
+                    items={(accounts ?? []).map((a) => ({
+                      value: a.id,
+                      label: `${a.nickname ?? a.provider} (${a.provider})`,
+                    }))}
+                    value={accountId}
+                    onValueChange={(v) => setAccountId(v ?? "")}
+                  >
+                    <SelectTrigger className="min-w-0 flex-1">
+                      <SelectValue placeholder="Account" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(accounts ?? []).map((a) => (
+                        <SelectItem key={a.id} value={a.id}>
+                          {a.nickname ?? a.provider} ({a.provider})
+                          {a.tenantId ? " - in a tenant" : " - shared"}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select
+                    items={[{ value: "shared", label: "Shared pool" }, ...tenantItems]}
+                    value={accountTenant}
+                    onValueChange={(v) => setAccountTenant(v ?? "")}
+                  >
+                    <SelectTrigger className="w-32 shrink-0">
+                      <SelectValue placeholder="Shared pool" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="shared">Shared pool</SelectItem>
+                      {tenants.map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!accountId || !accountTenant || assignAccount.isPending}
+                    onClick={() => assignAccount.mutate()}
+                  >
+                    Move
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
         </div>
-      </CardContent>
-    </Card>
-  )
-}
 
+        <ResponsiveDialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Done
+          </Button>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  );
+}

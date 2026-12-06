@@ -13,15 +13,11 @@ import {
   type UserRow,
 } from "@/hooks/useApi"
 import { hasPermission, WILDCARD } from "@waypoint/types"
-import { TenantsCard } from "@/components/tenants-card"
+import { TenantsSection } from "@/components/tenants-card"
 import { Section, SectionHeader, SectionNote } from "@/components/section"
+import { CreateUserDialog } from "@/components/create-user-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  createAppColumnHelper,
-  DataTable,
-  SortableHeader,
-} from "@/components/data-table"
 import {
   Dialog,
   DialogClose,
@@ -546,170 +542,113 @@ function QuotaDialog({ user, disabled }: { user: UserRow; disabled: boolean }) {
  * Declared in a hook because the role cell needs the assign mutation, the role
  * list and the current user — all of which only exist inside the component.
  */
-function useUserColumns({
+/**
+ * One member, as a row.
+ *
+ * The members list was a nine-column table behind a 760px floor: on a phone it showed the
+ * name and scrolled everything else off the side, and the two things an operator actually
+ * changes - the role and the quota - were the ones out of reach. A row carries all four
+ * facts at any width: who, which role, what they have spent, and the two controls.
+ */
+function MemberRow({
+  user,
   me,
-  roles,
   roleItems,
   canManageUsers,
   assignRole,
   deleteUser,
 }: {
-  me?: { id: string }
-  roles: RoleRow[]
+  user: UserRow
+  me: { id: string } | undefined
   roleItems: Record<string, string>
   canManageUsers: boolean
   assignRole: ReturnType<typeof useAssignRole>
   deleteUser: ReturnType<typeof useDeleteUser>
 }) {
-  return useMemo(() => {
-    const helper = createAppColumnHelper<UserRow>()
+  const isMe = user.id === me?.id
+  const { budget, rateLimits } = user.quota
 
-    return helper.columns([
-      helper.accessor("email", {
-        id: "user",
-        header: ({ column }) => <SortableHeader column={column} title="User" />,
-        cell: ({ row }) => {
-          const u = row.original
-          const isMe = u.id === me?.id
-          return (
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium">{u.name || u.email}</span>
-                {isMe && <Badge variant="secondary">You</Badge>}
-              </div>
-              {u.name && <span className="text-xs text-muted-foreground">{u.email}</span>}
-            </div>
-          )
-        },
-      }),
-      helper.accessor((row) => row.role?.label ?? "", {
-        id: "role",
-        header: ({ column }) => <SortableHeader column={column} title="Role" />,
-        cell: ({ row }) => {
-          const u = row.original
-          return (
-            <Select
-              items={roleItems}
-              value={u.role?.id ?? ""}
-              onValueChange={(roleId) => {
-                if (!roleId) return
-                assignRole.mutate(
-                  { userId: u.id, roleId },
-                  {
-                    onSuccess: () => toast.success("Role updated"),
-                    onError: (err: any) =>
-                      toast.error(err.response?.data?.error?.message ?? err.message),
-                  },
-                )
-              }}
-              disabled={!canManageUsers || assignRole.isPending}
-            >
-              {/*
-                `w-full`, not a fixed `w-44`.
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+      <div className="min-w-0 flex-1 basis-48">
+        <p className="flex items-center gap-2 text-sm font-medium">
+          <span className="truncate">{user.name || user.email}</span>
+          {isMe ? <Badge variant="secondary" className="text-[10px] font-normal">You</Badge> : null}
+        </p>
+        {user.name ? (
+          <p className="truncate text-[11px] text-muted-foreground">{user.email}</p>
+        ) : null}
+      </div>
 
-                The trigger was a hardcoded 176px inside a column sized `w-[18%]`,
-                so once the column fell below that the control spilled out of its
-                own cell — measured at a 390px viewport as a 47px overflow past the
-                cell's right edge, which is what "columns collide" looks like. A
-                fixed width cannot respect a proportional column; `w-full` makes
-                the control follow its cell at every size.
-              */}
-              <SelectTrigger className="w-full" size="sm">
-                <SelectValue placeholder="No role" />
-              </SelectTrigger>
-              <SelectContent>
-                {roles.map((r) => (
-                  <SelectItem key={r.id} value={r.id}>
-                    {r.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+      {/* Role: the control, not a label. */}
+      <Select
+        items={roleItems}
+        value={user.role?.id ?? ""}
+        onValueChange={(roleId) => {
+          if (!roleId) return
+          assignRole.mutate(
+            { userId: user.id, roleId },
+            {
+              onSuccess: () => toast.success("Role updated"),
+              onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
+            },
           )
-        },
-        meta: { className: "w-[18%]" },
-      }),
-      helper.accessor("requestCount", {
-        id: "requests",
-        header: ({ column }) => <SortableHeader column={column} title="Requests" align="right" />,
-        cell: ({ row }) => (
-          <div className="text-right text-sm tabular-nums text-muted-foreground">
-            {row.original.requestCount}
-          </div>
-        ),
-        meta: { className: "w-[12%]" },
-      }),
-      /*
-       * Quota, with this month's usage beside it. A limit with no figure next to it
-       * does not tell an operator whether the limit is doing anything, and the
-       * distinction that matters most is "no limit" (the dash) versus "limit of 0"
-       * (which the API refuses to store at all).
-       */
-      helper.display({
-        id: "quota",
-        header: () => <span className="text-xs text-muted-foreground">Quota (this month)</span>,
-        cell: ({ row }) => {
-          const u = row.original
-          const { budget, rateLimits } = u.quota
-          return (
-            <div className="text-xs">
-              {budget ? (
-                <div className="tabular-nums">
-                  ${u.monthUsage.spentUsd.toFixed(4)} / ${budget.limitUsd.toFixed(2)}
-                  <span className={budget.action === "warn" ? "text-muted-foreground" : ""}>
-                    {budget.action === "warn" ? " (warn)" : ""}
-                  </span>
-                </div>
-              ) : (
-                <div className="text-muted-foreground">No spend limit</div>
-              )}
-              {rateLimits ? (
-                <div className="text-muted-foreground">
-                  {rateLimits.requests} req / {rateLimits.window}
-                </div>
-              ) : (
-                <div className="text-muted-foreground">No request limit</div>
-              )}
-            </div>
-          )
-        },
-        enableSorting: false,
-        meta: { className: "w-[18%]" },
-      }),
-      helper.display({
-        id: "actions",
-        header: () => null,
-        cell: ({ row }) => {
-          const u = row.original
-          return (
-            <div className="flex justify-end gap-1">
-              <QuotaDialog user={u} disabled={!canManageUsers} />
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`Delete ${u.email}`}
-                disabled={!canManageUsers || u.id === me?.id}
-                onClick={() => {
-                  if (!confirm(`Delete ${u.email}? Their requests and keys go too.`)) return
-                  deleteUser.mutate(u.id, {
-                    onSuccess: () => toast.success("User deleted"),
-                    onError: (err: any) =>
-                      toast.error(err.response?.data?.error?.message ?? err.message),
-                  })
-                }}
-              >
-                <Trash2 className="size-3.5" />
-              </Button>
-            </div>
-          )
-        },
-        enableSorting: false,
-        enableHiding: false,
-        meta: { className: "w-[6%]" },
-      }),
-    ])
-  }, [me, roles, roleItems, canManageUsers, assignRole, deleteUser])
+        }}
+        disabled={!canManageUsers || assignRole.isPending}
+      >
+        <SelectTrigger className="w-32 shrink-0" size="sm">
+          <SelectValue placeholder="No role" />
+        </SelectTrigger>
+        <SelectContent>
+          {Object.entries(roleItems).map(([id, label]) => (
+            <SelectItem key={id} value={id}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+
+      {/*
+        This month's usage beside the limit: a limit with no figure next to it does not say
+        whether it is doing anything, and "no limit" (the dash) must stay distinguishable
+        from a limit of zero (which the API refuses to store at all).
+      */}
+      <div className="w-28 shrink-0 text-end text-[11px] tabular-nums">
+        {budget ? (
+          <p>
+            ${user.monthUsage.spentUsd.toFixed(2)} / ${budget.limitUsd.toFixed(2)}
+            {budget.action === "warn" ? <span className="text-muted-foreground"> (warn)</span> : null}
+          </p>
+        ) : (
+          <p className="text-muted-foreground">no spend limit</p>
+        )}
+        <p className="text-muted-foreground">
+          {rateLimits ? `${rateLimits.requests} req / ${rateLimits.window}` : "no request limit"}
+        </p>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-0.5">
+        <QuotaDialog user={user} disabled={!canManageUsers} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Delete ${user.email}`}
+          disabled={!canManageUsers || isMe}
+          onClick={() => {
+            if (!confirm(`Delete ${user.email}? Their requests and keys go too.`)) return
+            deleteUser.mutate(user.id, {
+              onSuccess: () => toast.success("User deleted"),
+              onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
+            })
+          }}
+        >
+          <Trash2 className="size-3.5" />
+        </Button>
+      </div>
+    </div>
+  )
 }
+
 
 export default function Users() {
   const { data: me } = useMe()
@@ -721,6 +660,7 @@ export default function Users() {
 
   const [editingRole, setEditingRole] = useState<RoleRow | null>(null)
   const [creating, setCreating] = useState(false)
+  const [creatingUser, setCreatingUser] = useState(false)
 
   const catalog = roleData?.catalog.permissions ?? []
   const templates = roleData?.catalog.templates ?? []
@@ -743,20 +683,18 @@ export default function Users() {
   const canManageUsers = hasPermission(myPermissions, "users.manage")
   const canManageRoles = hasPermission(myPermissions, "roles.manage")
 
-  const userColumns = useUserColumns({
-    me,
-    roles,
-    roleItems,
-    canManageUsers,
-    assignRole,
-    deleteUser,
-  })
-
   /*
-   * The page-level action belongs to the Roles section rather than the app header:
-   * creating a role is the only thing this page creates, and the members above it
-   * are created by registering rather than from here.
+   * A person can be created here now: `POST /auth/register` is first-run only, so before
+   * this the operator had no way to add a second account at all. Both actions sit in the
+   * Members/Roles section headers they belong to rather than in the app header.
    */
+  const newUserButton = canManageUsers ? (
+    <Button size="sm" onClick={() => setCreatingUser(true)}>
+      <Plus className="size-3.5" />
+      Add user
+    </Button>
+  ) : null
+
   const newRoleButton = canManageRoles ? (
     <Button size="sm" onClick={() => setCreating(true)}>
       <Plus className="size-3.5" />
@@ -769,11 +707,11 @@ export default function Users() {
       <Section>
         <SectionHeader
           title="Members"
-          description="Everyone who can reach this gateway. Their role decides what they can do."
           meta={memberCount > 0 ? `${memberCount} ${memberCount === 1 ? "member" : "members"}` : undefined}
+          actions={newUserButton}
         />
         {usersError ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <AlertTriangle />
@@ -789,7 +727,7 @@ export default function Users() {
             ))}
           </div>
         ) : memberCount === 0 ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <UsersIcon />
@@ -802,28 +740,19 @@ export default function Users() {
             </EmptyHeader>
           </Empty>
         ) : (
-          /*
-           * The table draws its own frame, so this section adds none: a Card around
-           * a bordered table around padded cells is three frames for one list.
-           */
-          <DataTable
-            columns={userColumns}
-            data={users ?? []}
-            getRowId={(row) => row.id}
-            /*
-             * `pagination` is required whenever the list can exceed
-             * `initialPageSize` (10 by default).
-             *
-             * `DataTable` always slices rows to the page size but only renders a
-             * pager when this flag is set — so a longer list silently truncates
-             * with nothing to click and nothing to scroll. `/models` hit exactly
-             * that at 91 rows and read as "the table isn't scrollable".
-             */
-            pagination
-            initialPageSize={25}
-            /* User, role, requests, quota, actions. */
-            minWidth={760}
-          />
+          <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
+            {(users ?? []).map((u) => (
+              <MemberRow
+                key={u.id}
+                user={u}
+                me={me}
+                roleItems={roleItems}
+                canManageUsers={canManageUsers}
+                assignRole={assignRole}
+                deleteUser={deleteUser}
+              />
+            ))}
+          </div>
         )}
       </Section>
 
@@ -839,7 +768,7 @@ export default function Users() {
           emptied before it can be deleted.
         </SectionNote>
         {rolesError ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <AlertTriangle />
@@ -855,7 +784,7 @@ export default function Users() {
             ))}
           </div>
         ) : roles.length === 0 ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <Shield />
@@ -952,8 +881,18 @@ export default function Users() {
       )}
 
       {/* Tenants sit below the people they group: a pool is meaningless without members */}
-      <TenantsCard />
+      <TenantsSection className="mt-8" />
+
+      {/* Mounted only while open, so the drawer's state starts clean on every visit. */}
+      {creatingUser ? (
+        <CreateUserDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setCreatingUser(false)
+          }}
+          roles={roles}
+        />
+      ) : null}
     </div>
   )
 }
-

@@ -49,8 +49,10 @@ const CHAT_WEB_ORIGIN = process.env.CHAT_WEB_ORIGIN ?? "http://chat:80";
  * false green this column exists to catch.
  */
 const PAGES = [
-  { key: "console", origin: WEB_ORIGIN, path: "/console", marker: "<title>Waypoint</title>" },
-  { key: "chat", origin: CHAT_WEB_ORIGIN, path: "/chat", marker: "<title>Waypoint Chat</title>" },
+  // Each shell answers at the ROOT of its own origin. The path is "/" for both, and
+  // the marker is what tells them apart - which is why it is not optional.
+  { key: "console", origin: WEB_ORIGIN, path: "/", marker: "<title>Waypoint</title>" },
+  { key: "chat", origin: CHAT_WEB_ORIGIN, path: "/", marker: "<title>Waypoint Chat</title>" },
 ] as const;
 
 type PageStatus = Record<(typeof PAGES)[number]["key"], string>;

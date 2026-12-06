@@ -1,28 +1,20 @@
-import { useMemo, useRef, useState } from "react"
+import { useRef, useState } from "react"
+import { Link } from "react-router-dom"
+import { ArrowRight } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { PageHeaderActions } from "@/components/page-header-actions"
-import { Section, SectionHeader, SectionNote } from "@/components/section"
+import { Section, SectionHeader } from "@/components/section"
 import { StatStrip, Stat } from "@/components/stat-strip"
-import { TokenChart } from "@/components/token-chart"
+import { UsageOverTime } from "@/components/usage-over-time"
 import { RangeSelector } from "@/components/range-selector"
-import { UsageByModelTable } from "@/components/usage-by-model-table"
-import { UsageByUserTable } from "@/components/usage-by-user-table"
-import { RecentRequestsDataTable } from "@/components/recent-requests-table"
-import { PromptCacheCard } from "@/components/prompt-cache-card"
+import { UsageByModelCards } from "@/components/usage-by-model-cards"
+import { UsageByUserCards } from "@/components/usage-by-user-cards"
+import { RequestPulse } from "@/components/request-pulse"
+import { RecentRequestRows } from "@/components/recent-request-rows"
 import { useAnalytics, useMe, useRequests, type UsageRange } from "@/hooks/useApi"
 
-function formatBucket(bucket: string, range: UsageRange): string {
-  if (range === "total") return "Total"
-  const date = new Date(bucket)
-  if (range === "hours") {
-    return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-  }
-  if (range === "months") {
-    return date.toLocaleDateString(undefined, { month: "short", year: "numeric" })
-  }
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" })
-}
 
 /**
  * The usage surface. Every number on the page is derived from the same request
@@ -47,21 +39,15 @@ export default function Dashboard() {
     isError: reqError,
   } = useRequests(range, 1, 200)
 
-  // The payload on screen lags the selector while a new range is in flight, so
-  // bucket labels must follow the range the data was fetched for — otherwise
-  // day buckets would briefly be relabelled as months (or vice versa).
+  /*
+   * The payload on screen lags the selector while a new range is in flight, so the chart's
+   * granularity must follow the range the DATA was fetched for - otherwise day buckets would be
+   * relabelled as months for a frame.
+   */
   const payloadRange = useRef<UsageRange>(range)
   if (!isFetching) payloadRange.current = range
-
-  const series = useMemo(
-    () =>
-      (data?.series ?? []).map((point: any) => ({
-        day: formatBucket(point.bucket, payloadRange.current),
-        cost: point.cost,
-        tokens: point.input + point.output,
-      })),
-    [data, range],
-  )
+  const seriesUnit: "hour" | "day" | "month" =
+    payloadRange.current === "hours" ? "hour" : payloadRange.current === "days" ? "day" : "month";
 
   const totals = data?.totals
   const byModel = data?.byModel ?? []
@@ -150,72 +136,79 @@ export default function Dashboard() {
           />
         </StatStrip>
 
-        {/* An exclusion, not a warning: it says why the Cost figure is smaller
-            than the request count implies. */}
-        {!isLoading && !isError && (totals?.unpriced ?? 0) > 0 && (
-          <SectionNote>
-            {totals?.unpriced} request{totals?.unpriced === 1 ? "" : "s"} in this range had no
-            models.dev price and {totals?.unpriced === 1 ? "is" : "are"} excluded from the Cost
-            total.
-          </SectionNote>
-        )}
       </Section>
 
       <Section>
-        <SectionHeader
-          title="Usage over time"
-          description="Cost and tokens per bucket."
+        <SectionHeader title="Usage over time" />
+        {/*
+          One chart, not two: two bar charts of the same range on different scales asked the reader to
+          compare across axes, and neither had y labels to compare with. The metric switch keeps every
+          bar on screen on one scale, and the tooltip still reports both numbers.
+        */}
+        <UsageOverTime
+          series={(data?.series ?? []) as any[]}
+          loading={isLoading}
+          unit={seriesUnit}
         />
-        <div className="grid gap-4 lg:grid-cols-2">
-          <TokenChart
-            title="Cost"
-            description="Spend per bucket in the selected range"
-            empty={series.length === 0}
-            loading={isLoading}
-            data={series}
-            config={{ cost: { label: "Cost", color: "var(--primary)" } }}
-            series={[{ key: "cost" }]}
-          />
-          <TokenChart
-            title="Tokens"
-            description="Input + output tokens per bucket"
-            empty={series.length === 0}
-            loading={isLoading}
-            data={series}
-            config={{ tokens: { label: "Tokens", color: "var(--chart-2)" } }}
-            series={[{ key: "tokens" }]}
-          />
-        </div>
       </Section>
 
       {/* What the gateway answered itself, right below what it spent. It brings
           its own Section, which is also the container-query host its stat strip
           sizes itself against. */}
-      <PromptCacheCard />
 
       <Section>
-        <SectionHeader title="Usage by model" />
-        <UsageByModelTable rows={byModel} loading={isLoading} />
+        <SectionHeader
+          title="Models"
+          meta={byModel.length > 0 ? `${byModel.length} in range` : undefined}
+        />
+        {/* Top five as cards; the long tail is one tap away rather than a sideways scroll. */}
+        <UsageByModelCards rows={byModel} loading={isLoading} />
       </Section>
 
       {/* Per-user breakdown — admin only; the API omits it entirely otherwise */}
       {isAdmin && (
         <Section>
-          <SectionHeader title="Usage by user" />
-          <UsageByUserTable rows={byUser} loading={isLoading} />
+          <SectionHeader
+            title="Users"
+            meta={byUser.length > 0 ? `${byUser.length} in range` : undefined}
+          />
+          <UsageByUserCards rows={byUser} loading={isLoading} />
         </Section>
       )}
 
       <Section>
         <SectionHeader
           title="Request log"
-          description="The newest 200 requests in this range."
+          meta="Newest 50"
+          actions={
+            <Button variant="outline" size="sm" render={<Link to="/requests" />}>
+              Details
+              <ArrowRight className="size-3.5" />
+            </Button>
+          }
         />
-        <RecentRequestsDataTable
-          data={(requestPage?.items ?? []) as any}
+        {/*
+          The newest 50 requests, always - not the selected range. Tokens and cost together, because
+          "what just happened" is one question, and a range aggregate above already answers the
+          other one.
+        */}
+        <RequestPulse
+          rows={((requestPage?.items ?? []) as any[]).filter((row) => row.provider && row.provider !== "unknown").slice(0, 50)}
           loading={reqLoading}
-          error={reqError}
         />
+        {reqError ? (
+          <p className="px-1 py-6 text-sm text-muted-foreground">Unable to load requests.</p>
+        ) : (
+          /*
+           * Model, status, when. The full row - tokens, latency, cost, attribution, the error text -
+           * is on /requests, which this section is a summary of. Eight columns inside a page that
+           * already scrolls is what made the phone layout unreadable.
+           */
+          <RecentRequestRows
+            rows={((requestPage?.items ?? []) as any[]).filter((row) => row.provider && row.provider !== "unknown")}
+            loading={reqLoading}
+          />
+        )}
       </Section>
     </div>
   )

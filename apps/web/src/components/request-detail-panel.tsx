@@ -2,7 +2,6 @@ import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { JsonActions } from "@/components/json-actions"
-import { ReplayCard } from "@/components/replay-card"
 import { providerLabels, toUrlName } from "@/pages/Providers"
 
 /**
@@ -139,11 +138,6 @@ export function RequestDetailPanel({ req }: { req: RequestDetail }) {
 
       <Section title="Request">
         <Row label="Request ID" value={req.id} mono />
-        {/*
-          Replay sits with the request: it acts on this row, and putting it at the bottom
-          of a long panel would mean scrolling past everything else to find it.
-        */}
-        <ReplayCard requestId={req.id} originalModel={req.model} />
         <Row
           label="HTTP status"
           value={

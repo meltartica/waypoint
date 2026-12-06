@@ -158,7 +158,7 @@ export default function Webhooks() {
         ) : null}
 
         {isError ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <AlertTriangle />
@@ -173,7 +173,7 @@ export default function Webhooks() {
             <Skeleton className="h-16 w-full" />
           </div>
         ) : rows.length === 0 ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <Bell />

@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import ConsoleLayout from "./components/console-layout";
 import Dashboard from "./pages/Dashboard";
+import Requests from "./pages/Requests";
 import Providers from "./pages/Providers";
 import ProviderDetail from "./pages/ProviderDetail";
 import Settings from "./pages/Settings";
@@ -17,6 +18,8 @@ import Audit from "./pages/Audit";
 import Account from "./pages/Account";
 import Personalization from "./pages/Personalization";
 import { CrossDocument, RequireAuth } from "./boot";
+import { useMe } from "@/hooks/useApi";
+import { canUseConsole } from "@waypoint/types";
 
 /*
  * The console document (`index.html`).
@@ -28,8 +31,11 @@ import { CrossDocument, RequireAuth } from "./boot";
  * (:3100), and this file is everything the console serves, plus the public
  * screens that live on the root document (`/login`, `/setup`, `/health`).
  *
- * The console still lives at `/console`, and every bare legacy path still
- * redirects onto it, so bookmarks keep working.
+ * The console owns the ROOT of its origin now: `/` is the dashboard, `/providers` is
+ * the providers page. The `/console` prefix is gone, because there is no second shell
+ * on this origin to disambiguate from - console and chat are separate documents on
+ * separate origins, and the deployment puts each on its own hostname. `/console/...`
+ * is kept as a redirect so a link captured before the move still lands.
  */
 const consoleRoutes = (
   <>
@@ -38,6 +44,8 @@ const consoleRoutes = (
     <Route path="providers/:providerName" element={<ProviderDetail />} />
     <Route path="mcp" element={<Mcp />} />
     <Route path="quota" element={<Quota />} />
+    {/* The full request log: the dashboard's section is a summary of this page. */}
+    <Route path="requests" element={<Requests />} />
     <Route path="personalization" element={<Personalization />} />
     <Route path="models" element={<Models />} />
     <Route path="users" element={<Users />} />
@@ -50,36 +58,20 @@ const consoleRoutes = (
 );
 
 /*
- * Where an old URL should land.
+ * Where a PREVIOUS url lands.
  *
- * Every console page was reachable at `/providers`, `/settings` and so on
- * because the console WAS the root route. `/` still means the console (it is
- * what people type, and what both sidebars' logos link to), so the root is the
- * console and the bare child paths below redirect onto their `/console`
- * equivalents. A bookmarked URL therefore resolves, at the cost of one redirect
- * and a changed address bar, which is the honest outcome for a path that has
- * genuinely moved.
+ * The console used to live under `/console`, with the bare paths redirecting onto it.
+ * Those have swapped: the bare paths are the real ones, and `/console/...` is what
+ * redirects. The two exceptions are Skills and Tasks, which are pages of the CHAT
+ * document: on this origin they are not routes at all, so they stay real navigations
+ * rather than `<Navigate>`.
  */
 const legacyRedirects = (
   <>
-    <Route path="providers" element={<Navigate to="/console/providers" replace />} />
-    <Route path="mcp" element={<Navigate to="/console/mcp" replace />} />
-    <Route path="quota" element={<Navigate to="/console/quota" replace />} />
-    <Route path="personalization" element={<Navigate to="/console/personalization" replace />} />
-    {/*
-      Skills and Tasks are pages of the CHAT document, which is a separate origin
-      now: a bare `/chat/skills` on this origin is not a route and not even a
-      document, so these two are real navigations rather than `<Navigate>`.
-    */}
-    <Route path="skills" element={<CrossDocument name="chat" path="/chat/skills" />} />
-    <Route path="tasks" element={<CrossDocument name="chat" path="/chat/tasks" />} />
-    <Route path="models" element={<Navigate to="/console/models" replace />} />
-    <Route path="users" element={<Navigate to="/console/users" replace />} />
-    <Route path="webhooks" element={<Navigate to="/console/webhooks" replace />} />
-    <Route path="audit" element={<Navigate to="/console/audit" replace />} />
-    <Route path="settings" element={<Navigate to="/console/settings" replace />} />
-    <Route path="settings/keys" element={<Navigate to="/console/settings/keys" replace />} />
-    <Route path="account" element={<Navigate to="/console/account" replace />} />
+    <Route path="/console" element={<Navigate to="/" replace />} />
+    <Route path="/console/*" element={<LegacyConsolePath />} />
+    <Route path="skills" element={<CrossDocument name="chat" path="/skills" />} />
+    <Route path="tasks" element={<CrossDocument name="chat" path="/tasks" />} />
   </>
 );
 
@@ -92,10 +84,45 @@ const legacyRedirects = (
  */
 function ConsoleFallback() {
   const { pathname } = useLocation();
+  /*
+   * `/chat/...` belongs to the other document. In production that prefix does not
+   * exist (chat is an origin of its own), so this only fires in a dev run, where the
+   * chat shell really is at `/chat` on this port - and `documentUrl` adds it back.
+   */
   if (pathname.startsWith("/chat")) {
-    return <CrossDocument name="chat" path={pathname} />;
+    return <CrossDocument name="chat" path={pathname.replace(/^\/chat/, "") || "/"} />;
   }
-  return <Navigate to="/console" replace />;
+  return <Navigate to="/" replace />;
+}
+
+/**
+ * The console is not for every account.
+ *
+ * A chat-only role holds no console permission, so rendering the shell would hand it a
+ * sidebar whose every entry answers 403 - the page would look broken rather than
+ * unavailable. It goes to the chat document instead, which is a different origin and
+ * therefore a real navigation, and which has its own sign-in.
+ */
+function RequireConsole({ children }: { children: React.ReactNode }) {
+  const { data: me, isLoading } = useMe();
+  if (isLoading) return null;
+  if (!canUseConsole(me?.permissions ?? [])) {
+    return <CrossDocument name="chat" path="/" />;
+  }
+  return <>{children}</>;
+}
+
+/**
+ * `/console/<page>` from a bookmark captured before the prefix was removed.
+ *
+ * Strips the segment and redirects, rather than rendering the page at the old address:
+ * two live addresses for one page is how a link gets shared, cached and bookmarked and
+ * then outlives the decision to move.
+ */
+function LegacyConsolePath() {
+  const { pathname, search } = useLocation();
+  const target = pathname.replace(/^\/console/, "") || "/";
+  return <Navigate to={`${target}${search}`} replace />;
 }
 
 export default function ConsoleApp() {
@@ -105,11 +132,17 @@ export default function ConsoleApp() {
       <Route path="/setup" element={<Setup />} />
       <Route path="/health" element={<Health />} />
 
+      {/*
+        The console is the root of this origin. `RequireAuth` wraps the layout, so a
+        signed-out visitor to any page gets this origin's own login screen.
+      */}
       <Route
-        path="/console"
+        path="/"
         element={
           <RequireAuth>
-            <ConsoleLayout />
+            <RequireConsole>
+              <ConsoleLayout />
+            </RequireConsole>
           </RequireAuth>
         }
       >
@@ -118,12 +151,6 @@ export default function ConsoleApp() {
 
       {legacyRedirects}
 
-      {/*
-        The bare root is the console, so `navigate("/")` after signing in (and
-        the logo link) keeps working without every caller having to learn the
-        prefix.
-      */}
-      <Route path="/" element={<Navigate to="/console" replace />} />
       <Route path="*" element={<ConsoleFallback />} />
     </Routes>
   );

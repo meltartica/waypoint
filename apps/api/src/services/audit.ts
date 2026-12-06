@@ -235,8 +235,8 @@ export function recordAudit(entry: AuditEntry): void {
 /**
  * Record a change from inside a route handler, taking the actor from the request.
  *
- * The `audited` flag is what tells the middleware this request has already been
- * described, so it does not add a coarse duplicate.
+ * The `audited` flag tells the middleware this request is already described, so it adds no coarse
+ * duplicate.
  */
 export async function auditFrom(
   c: Context,
@@ -298,8 +298,8 @@ export function actorFor(request: Request): { userId: string | null; keyPrefix: 
 /*
  * Mutating paths that are NOT configuration changes.
  *
- * Generation surfaces write a `requests` row instead, and auth endpoints would
- * record every login attempt as an "audit event" that no operator asked for.
+ * Generation surfaces write a `requests` row instead; auth records every login attempt nobody asked for;
+ * incognito keeps no record at all; and a download has nothing to describe.
  */
 function isAuditablePath(path: string): boolean {
   if (path.startsWith("/v1/chat") || path.startsWith("/v1/responses")) return false;
@@ -307,7 +307,7 @@ function isAuditablePath(path: string): boolean {
   if (path.startsWith("/v1beta/")) return false;
   if (path.startsWith("/api/chat") || path.startsWith("/api/generate")) return false;
   if (path.startsWith("/mcp/")) return false;
-  if (path.startsWith("/auth")) return false;
+  if (path.startsWith("/auth") || path === "/chat/incognito" || path === "/export") return false;
   return true;
 }
 

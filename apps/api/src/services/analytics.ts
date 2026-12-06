@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
 import { PROVIDER_MAP } from "./pricing.js";
+import { modelRowsWithNames } from "./analytics-models.js";
 
 /**
  * Read-only usage aggregation over `requests`, which is the single source of
@@ -42,6 +43,8 @@ export interface SeriesPoint extends UsageAggregate {
 
 export interface ModelRow extends UsageAggregate {
   model: string;
+  /** The provider that served most of this model's requests; used for the mark beside the name. */
+  provider: string;
   /** models.dev display name, when the catalog knows this model. */
   name: string | null;
 }
@@ -143,46 +146,46 @@ export async function getAnalytics(opts: {
   const unpricedCount = Number(totalsRows[0]?.unpriced) || 0;
 
   // `total` collapses to one bucket; the bounded ranges get a real time series.
-  let series: SeriesPoint[] = [{ bucket: "Total", ...totalsAgg }];
-  if (range !== "total") {
-    const rows = await prisma.$queryRaw<(UsageAggregate & { bucket: Date })[]>`
-      SELECT date_trunc(${unit}, timestamp) AS bucket, ${AGGREGATE_COLUMNS}
-      FROM requests
-      WHERE user_id = ${userId} AND timestamp >= ${since}
-      GROUP BY bucket
-      ORDER BY bucket ASC
-    `;
-    series = rows.map((row) => ({
-      ...toAggregate(row),
-      bucket: new Date(row.bucket).toISOString(),
-    }));
-  }
+  // `total` gets MONTHLY buckets, not one "Total" bar: a single column cannot answer "how has this
+  // grown", which is the only reason to pick that range. `unit` is already `month` for it; the query
+  // starts from the epoch. Empty months are filled in on the client, which knows its own axis.
+  const rows = await prisma.$queryRaw<(UsageAggregate & { bucket: Date })[]>`
+    SELECT date_trunc(${unit}, timestamp) AS bucket, ${AGGREGATE_COLUMNS}
+    FROM requests
+    WHERE user_id = ${userId} AND timestamp >= ${since}
+    GROUP BY bucket
+    ORDER BY bucket ASC
+  `;
+  const series: SeriesPoint[] = rows.map((row) => ({
+    ...toAggregate(row),
+    bucket: new Date(row.bucket).toISOString(),
+  }));
 
-  // `provider` is only needed to look up the catalog display name, so it is not
-  // grouped on: the same model id keeps a single row across providers.
+  /*
+   * One row per model id, with a REPRESENTATIVE provider: `mode()` picks the one that served most of
+   * this model's requests, which is the right mark to show (and the right provider to name) when a
+   * model is routable through several. The row still merges them - two rows for one model would be
+   * two half-bars in a ranking, and the totals would stop adding up to what the cards say.
+   */
   const modelRows = await prisma.$queryRaw<(UsageAggregate & { model: string; provider: string })[]>`
-    SELECT model, max(provider) AS provider, ${AGGREGATE_COLUMNS}
+    SELECT model, mode() WITHIN GROUP (ORDER BY provider) AS provider, ${AGGREGATE_COLUMNS}
     FROM requests
     WHERE user_id = ${userId} AND timestamp >= ${since}
     GROUP BY model
     ORDER BY cost DESC
   `;
 
-  // Attach the models.dev display name where the catalog knows the model.
-  const nameKeys = modelRows
-    .map((row) => {
-      const mapped = PROVIDER_MAP[row.provider];
-      return mapped ? `${mapped}:${row.model}` : null;
-    })
-    .filter((k): k is string => k !== null);
-
-  const named = nameKeys.length
-    ? await prisma.modelPrice.findMany({
-        where: { OR: nameKeys.map((k) => ({ provider: k.split(":")[0], model: k.slice(k.indexOf(":") + 1) })) },
-        select: { provider: true, model: true, name: true },
-      })
-    : [];
-  const nameIndex = new Map(named.map((n) => [`${n.provider}:${n.model}`, n.name]));
+  /*
+   * The aggregate columns come from the SQL row; the name and provider come from the price
+   * snapshot. Merged here so `ModelRow` stays one shape for the dashboard and its cards.
+   */
+  // Named rows only; the helper owns that rule. Totals and the request log keep every row.
+  const byModel: ModelRow[] = (await modelRowsWithNames(modelRows)).map((row) => ({
+    ...toAggregate(row),
+    model: row.model,
+    provider: row.provider,
+    name: row.name,
+  }));
 
   const promptTokens = totalsAgg.input + totalsAgg.cacheRead;
 
@@ -199,11 +202,7 @@ export async function getAnalytics(opts: {
       cacheReadShare: promptTokens > 0 ? totalsAgg.cacheRead / promptTokens : 0,
     },
     series,
-    byModel: modelRows.map((row) => {
-      const mapped = PROVIDER_MAP[row.provider];
-      const name = mapped ? nameIndex.get(`${mapped}:${row.model}`) : null;
-      return { ...toAggregate(row), model: row.model, name: name ?? null };
-    }),
+    byModel,
   };
 
   if (includeUsers) {

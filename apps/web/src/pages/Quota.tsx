@@ -1,15 +1,10 @@
-import * as React from "react"
 import { Link } from "react-router-dom"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import {
-  createAppColumnHelper,
-  DataTable,
-  SortableHeader,
-} from "@/components/data-table"
+import { PageHeaderActions } from "@/components/page-header-actions"
 import {
   useAccounts,
   useQuota,
@@ -18,7 +13,7 @@ import {
   type QuotaWindow,
 } from "@/hooks/useApi"
 import { providerLabels, toUrlName } from "@/pages/Providers"
-import { AlertCircle, ChevronRightIcon, Copy, KeyRoundIcon, RefreshCw } from "lucide-react"
+import { AlertCircle, ChevronRightIcon, KeyRoundIcon, RefreshCw } from "lucide-react"
 import { ProviderTile } from "@/components/provider-icon"
 import {
   Item,
@@ -28,7 +23,6 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item"
-import { toast } from "@/lib/notify"
 
 /**
  * The provider's display name, falling back to its id.
@@ -116,7 +110,7 @@ function WindowRow({ window: quotaWindow }: { window: QuotaWindow }) {
 
   return (
     <div className="flex flex-1 flex-col">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] leading-5">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] leading-5">
         <p className="flex min-w-0 items-center gap-1 font-medium text-foreground">
           <span className="truncate">{quotaWindow.label}</span>
           <span className="rounded-sm bg-emerald-500/15 px-1 text-[0.6875rem] tabular-nums text-emerald-500 shadow-[inset_0_0_0_0.5px_currentColor]">
@@ -136,7 +130,7 @@ function WindowRow({ window: quotaWindow }: { window: QuotaWindow }) {
           denominate in dollars report exact figures, and showing "$0.32 of
           $1.20" next to the percentage is more useful than another strip. */}
       {hasAmounts && (
-        <p className="mt-2 text-xs text-muted-foreground tabular-nums">
+        <p className="mt-1.5 text-xs text-muted-foreground tabular-nums">
           {formatAmount(quotaWindow.used, quotaWindow.unit)} of{" "}
           {formatAmount(quotaWindow.total, quotaWindow.unit)} used ·{" "}
           {quotaWindow.remainingPercent.toFixed(0)}% left
@@ -159,10 +153,10 @@ function QuotaCard({ account }: { account: AccountQuota }) {
   const label = providerLabels[urlName] ?? account.provider
 
   return (
-    <Card className="@container/card">
-      <CardHeader className="gap-3">
+    <Card className="@container/card pb-0" size="sm">
+      <CardHeader className="gap-2">
         <div className="flex min-w-0 items-start gap-3">
-          <ProviderTile urlName={urlName} size="md" />
+          <ProviderTile urlName={urlName} size="md" bare className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <CardTitle className="truncate text-base">{account.nickname ?? label}</CardTitle>
             <CardDescription className="truncate">
@@ -180,31 +174,6 @@ function QuotaCard({ account }: { account: AccountQuota }) {
             </Badge>
           )}
         </div>
-        {/*
-          The copy button is a row of its own rather than a third item in the
-          header line. It was `ms-auto` there, which pinned it to the right edge
-          and gave the icon the rest of the line: on a narrow card the title ran
-          to 375px inside a 332px card and the overflow came out clipped, taking
-          the copy and Live controls with it. A row below the name gives the
-          controls their full width at any card size, and costs one line.
-        */}
-        {account.status === "ok" && (
-          <div className="flex items-center justify-end">
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                navigator.clipboard
-                  .writeText(JSON.stringify(account, null, 2))
-                  .then(() => toast.success("Quota JSON copied"))
-                  .catch(() => toast.error("Could not access the clipboard"))
-              }}
-            >
-              <Copy className="size-3.5" />
-              Copy quota snapshot
-            </Button>
-          </div>
-        )}
       </CardHeader>
       <CardContent className="p-0">
         {account.status === "ok" ? (
@@ -216,7 +185,7 @@ function QuotaCard({ account }: { account: AccountQuota }) {
             className="flex min-w-0 flex-col divide-y divide-border overflow-hidden"
           >
             {account.windows.map((quotaWindow) => (
-              <div key={quotaWindow.key} className="flex flex-1 flex-col px-4 py-3">
+              <div key={quotaWindow.key} className="flex flex-1 flex-col px-3 py-2.5">
                 <WindowRow window={quotaWindow} />
               </div>
             ))}
@@ -277,28 +246,28 @@ export default function Quota() {
 
   return (
     <div className="w-full space-y-8">
+      {/*
+        No page heading and no lede: the app header already prints "Quota", and a
+        second title above it only pushed the figures down. The one control lives in
+        the header slot, where the console puts page-owned actions - icon only, like
+        the MCP page, because the icon is the label.
+      */}
+      <PageHeaderActions>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          title="Refresh quota"
+          aria-label="Refresh quota"
+        >
+          {/* The refresh icon IS the progress indicator: it spins while the
+              request is in flight. */}
+          <RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
+        </Button>
+      </PageHeaderActions>
+
       <section className="space-y-4">
-        {/*
-          The heading row and the cards share one frame, so the grid sits INSIDE
-          this section and is not a sibling of the whole page. That also keeps
-          the copy button in the cards' top-right corner at the same x as the
-          Refresh button, rather than 4px past it.
-        */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-lg font-semibold tracking-tight text-balance">Subscription Quota</h2>
-            <p className="max-w-3xl text-xs/relaxed text-muted-foreground text-pretty">
-              What each metered subscription has left, read from the provider's own usage surface.
-            </p>
-          </div>
-          <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
-            {/* The refresh icon IS the progress indicator: it spins while the
-                request is in flight. A second spinner beside the button said the
-                same thing twice and made the header jump as it appeared. */}
-            <RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-        </div>
 
         {isLoading ? (
           <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
@@ -322,7 +291,7 @@ export default function Quota() {
                     tells the operator to add an account of a kind the gateway no
                     longer reads.
                   */}
-                  <Empty className="border-0">
+                  <Empty className="w-full border">
                     <EmptyHeader>
                       <EmptyTitle>No account has a readable meter yet</EmptyTitle>
                       {metered.length > 0 ? (
@@ -347,11 +316,11 @@ export default function Quota() {
 
       {/* Providers with no remaining-allowance API, answered by what this
           gateway actually served. */}
-      {usage.length > 0 && <ProviderUsageTable rows={usage} />}
+      {usage.length > 0 && <ProviderUsageCards rows={usage} />}
 
       {/*
         The console-API caveat, as a link rather than a paragraph.
-        `render={<Link to="/console/providers" />}` makes the WHOLE row the hit
+        `render={<Link to="/providers" />}` makes the WHOLE row the hit
         target, so the operator does not have to aim at a word inside a
         sentence. Base UI uses a `render` prop; there is no `asChild`.
 
@@ -360,7 +329,7 @@ export default function Quota() {
         unreadable is exactly what the reader needs then.
       */}
       {needsOpenCodeCookies && (
-        <Item variant="outline" size="sm" render={<Link to="/console/providers" />}>
+        <Item variant="outline" size="sm" render={<Link to="/providers" />}>
           <ItemMedia>
             <KeyRoundIcon className="size-4" />
           </ItemMedia>
@@ -381,146 +350,109 @@ export default function Quota() {
 }
 
 /**
- * What Waypoint served, per provider, over all time.
+ * What Waypoint served, per provider, over all time, as cards.
  *
- * This is the whole answer for a provider with no remaining-allowance API — a
- * per-token provider, or OpenCode Zen whose credit balance is not exposed. It is
- * labelled "All time" rather than taking the dashboard's range selector, because
- * a lifetime total that silently followed a control on another page would be
- * read as the wrong number.
+ * Cards rather than a table because the interesting comparison is inside each
+ * provider, not across columns: cost, requests and the token split are four facts
+ * about one provider, and a seven-column table asked the reader to hold a row in
+ * their head to answer "what did this one cost". Each card carries the provider's
+ * own logo, so a glance finds it without reading.
+ *
+ * Ordered by cost, descending. The table's sortable headers went with the table;
+ * the only ordering anyone asked for here is "what is expensive", and a default
+ * beats a control nobody clicks.
+ *
+ * "All time" is still the scope and it is written on each card rather than in a
+ * header line: it does not take the dashboard's range selector, because a lifetime
+ * total that followed a control on another page would be read as the wrong number.
  */
-function ProviderUsageTable({ rows }: { rows: ProviderUsage[] }) {
-  const appColumns = React.useMemo(() => {
-    const helper = createAppColumnHelper<ProviderUsage>()
-    /** Numeric columns are right-aligned and tabular so the digits line up. */
-    const right = (node: React.ReactNode) => <div className="text-right tabular-nums">{node}</div>
+function ProviderUsageCards({ rows }: { rows: ProviderUsage[] }) {
+  const ordered = [...rows].sort((a, b) => b.cost - a.cost);
 
-    return helper.columns([
-      helper.accessor("provider", {
-        id: "provider",
-        header: ({ column }) => <SortableHeader column={column} title="Provider" />,
-        cell: ({ row }) => <span className="font-medium">{providerLabel(row.original.provider)}</span>,
-        enableHiding: false,
-      }),
-      helper.accessor("requests", {
-        id: "requests",
-        meta: { className: "w-[11%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Requests" align="right" />,
-        cell: ({ row }) => right(formatNumber(row.original.requests)),
-      }),
-      helper.accessor("inputTokens", {
-        id: "inputTokens",
-        meta: { className: "w-[11%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Input" align="right" />,
-        cell: ({ row }) => right(formatNumber(row.original.inputTokens)),
-      }),
-      helper.accessor("outputTokens", {
-        id: "outputTokens",
-        meta: { className: "w-[11%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Output" align="right" />,
-        cell: ({ row }) => right(formatNumber(row.original.outputTokens)),
-      }),
-      helper.accessor("cacheReadTokens", {
-        id: "cacheReadTokens",
-        meta: { className: "w-[11%]" },
-        header: ({ column }) => (
-          <SortableHeader column={column} title="Cache read" align="right" />
-        ),
-        // A dash rather than 0: the provider does not report cache reads at all,
-        // and "0" would claim it does and found none.
-        cell: ({ row }) =>
-          right(
-            row.original.cacheReadTokens > 0 ? (
-              formatNumber(row.original.cacheReadTokens)
-            ) : (
-              <span className="text-muted-foreground">-</span>
-            ),
-          ),
-      }),
-      helper.accessor("cacheWriteTokens", {
-        id: "cacheWriteTokens",
-        meta: { className: "w-[11%]" },
-        header: ({ column }) => (
-          <SortableHeader column={column} title="Cache write" align="right" />
-        ),
-        cell: ({ row }) =>
-          right(
-            row.original.cacheWriteTokens > 0 ? (
-              formatNumber(row.original.cacheWriteTokens)
-            ) : (
-              <span className="text-muted-foreground">-</span>
-            ),
-          ),
-      }),
-      helper.accessor("cost", {
-        id: "cost",
-        meta: { className: "w-[11%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Cost" align="right" />,
-        cell: ({ row }) =>
-          right(
-            <span
+  return (
+    <section className="space-y-4">
+      <h3 className="text-lg font-semibold">Usage</h3>
+      <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
+        {ordered.map((row) => (
+          <ProviderUsageCard key={row.provider} row={row} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ProviderUsageCard({ row }: { row: ProviderUsage }) {
+  const urlName = toUrlName(row.provider);
+  const label = providerLabels[urlName] ?? row.provider;
+
+  /*
+   * Only the figures this provider actually reported. Cache rows used to be four
+   * permanent lines with "-" in two of them; a card that always reserves space for
+   * something the provider does not measure makes every card taller than its data.
+   * A model's token split is one glance, so it is one line that wraps.
+   */
+  const stats = [
+    { key: "in", label: "Input", value: formatNumber(row.inputTokens) },
+    { key: "out", label: "Output", value: formatNumber(row.outputTokens) },
+    ...(row.cacheReadTokens > 0
+      ? [{ key: "cr", label: "Cache read", value: formatNumber(row.cacheReadTokens) }]
+      : []),
+    ...(row.cacheWriteTokens > 0
+      ? [{ key: "cw", label: "Cache write", value: formatNumber(row.cacheWriteTokens) }]
+      : []),
+  ];
+
+  return (
+    <Card className="@container/card pb-0" size="sm">
+      <CardHeader>
+        <div className="flex min-w-0 items-start gap-3">
+          <ProviderTile urlName={urlName} size="md" bare className="mt-0.5" />
+          <div className="min-w-0 flex-1">
+            <CardTitle className="truncate text-base">{label}</CardTitle>
+            <CardDescription className="tabular-nums">
+              {formatNumber(row.requests)} requests
+            </CardDescription>
+          </div>
+          <div className="shrink-0 text-end">
+            <p className="text-base font-semibold tabular-nums">${row.cost.toFixed(2)}</p>
+            {/*
+              A partial figure says so on the card, where the number is, instead of
+              in a header line the reader has to hold against each row.
+            */}
+            <p
+              className="text-[0.6875rem] text-muted-foreground"
               title={
-                row.original.unpricedRequests > 0
-                  ? `${row.original.unpricedRequests} request(s) had no catalog price and count as $0`
+                row.unpricedRequests > 0
+                  ? "Requests whose model had no catalog price. They are recorded at cost 0 rather than estimated."
                   : undefined
               }
             >
-              ${row.original.cost.toFixed(2)}
-              {row.original.unpricedRequests > 0 && (
-                <span className="text-muted-foreground"> (partial)</span>
-              )}
-            </span>,
-          ),
-      }),
-    ])
-  }, [])
-
-  const totalCost = rows.reduce((sum, r) => sum + r.cost, 0)
-  const totalRequests = rows.reduce((sum, r) => sum + r.requests, 0)
-  const totalUnpriced = rows.reduce((sum, r) => sum + r.unpricedRequests, 0)
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-lg font-semibold">Usage</h3>
-        <span className="text-xs text-muted-foreground">
-          All time · {formatNumber(totalRequests)} requests · ${totalCost.toFixed(2)}
-          {totalUnpriced > 0 && (
-            <>
-              {" "}
-              ·{" "}
-              <span title="Requests whose model had no catalog price. They are recorded at cost 0 rather than estimated.">
-                {formatNumber(totalUnpriced)} unpriced
-              </span>
-            </>
-          )}
-        </span>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        These providers publish no remaining-allowance API, so this is what Waypoint itself served.
-      </p>
-
-      <DataTable
-        columns={appColumns}
-        data={rows}
-        emptyLabel="No usage recorded yet."
-        getRowId={(row) => row.provider}
-        columnToggle
-        /* Required once the provider list can exceed the page size — DataTable
-           slices rows regardless but only renders a pager when this is set. */
-        pagination
-        initialPageSize={25}
-        /*
-         * 820px floor: six numeric columns plus a provider name.
-         *
-         * The headers are longer than the figures ("Cache write" against "0"), so
-         * the table runs out of room for its LABELS before its numbers — the same
-         * starvation that crushed `/models` to 32px columns at phone width.
-         */
-        minWidth={820}
-      />
-    </div>
-  )
+              {row.unpricedRequests > 0
+                ? `${formatNumber(row.unpricedRequests)} unpriced`
+                : "all priced"}
+            </p>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="p-0">
+        {/*
+          Two columns of label-over-figure, not a run of `in 12.4K · out 3.2K` with dots
+          between them: a labelled column can be read at a glance and compared down the
+          grid, and the figure is the thing the eye should land on first. Providers that
+          report no cache simply fill two cells instead of four - the grid is the same
+          shape either way, so cards in a row stay aligned.
+        */}
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-t px-3 py-2.5">
+          {stats.map((stat) => (
+            <div key={stat.key} className="min-w-0">
+              <dt className="text-[11px] text-muted-foreground">{stat.label}</dt>
+              <dd className="text-sm font-semibold tabular-nums">{stat.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
+  );
 }
 
 /**

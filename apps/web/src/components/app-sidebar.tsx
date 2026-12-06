@@ -3,10 +3,10 @@
 import * as React from "react"
 import { Link } from "react-router-dom"
 
-import { AboutDialog } from "@/components/about-dialog"
 import { NavMain, type NavMainItem } from "@/components/nav-main"
 import { NavSecondary, type NavSecondaryItem } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
+import { Badge } from "@/components/ui/badge"
 import { useMe } from "@/hooks/useApi"
 import { documentUrl } from "@/lib/origins"
 import { hasPermission } from "@waypoint/types"
@@ -18,9 +18,11 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar"
 import {
   LayoutDashboardIcon,
+  ListChecksIcon,
   ServerIcon,
   MessagesSquareIcon,
   InfoIcon,
@@ -70,13 +72,19 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
       items: [
         {
           title: "Dashboard",
-          url: "/console",
+          url: "/",
           icon: <LayoutDashboardIcon />,
           permission: "usage.view",
         },
         {
+          title: "Requests",
+          url: "/requests",
+          icon: <ListChecksIcon />,
+          permission: "usage.view",
+        },
+        {
           title: "Providers",
-          url: "/console/providers",
+          url: "/providers",
           icon: <ServerIcon />,
           permission: "accounts.view",
         },
@@ -92,13 +100,13 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
          */
         {
           title: "Models",
-          url: "/console/models",
+          url: "/models",
           icon: <BoxesIcon />,
           permission: "models.view",
         },
         {
           title: "Quota",
-          url: "/console/quota",
+          url: "/quota",
           icon: <GaugeIcon />,
           permission: "quota.view",
         },
@@ -110,7 +118,7 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
          */
         {
           title: "MCP Servers",
-          url: "/console/mcp",
+          url: "/mcp",
           icon: <BlocksIcon />,
           permission: "mcp.view",
         },
@@ -121,25 +129,25 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
       items: [
         {
           title: "Users",
-          url: "/console/users",
+          url: "/users",
           icon: <UsersIcon />,
           permission: "users.view",
         },
         {
           title: "Webhooks",
-          url: "/console/webhooks",
+          url: "/webhooks",
           icon: <BellIcon />,
           permission: "settings.manage",
         },
         {
           title: "Audit log",
-          url: "/console/audit",
+          url: "/audit",
           icon: <ScrollTextIcon />,
           permission: "settings.manage",
         },
         {
           title: "Settings",
-          url: "/console/settings",
+          url: "/settings",
           icon: <SettingsIcon />,
           permission: "settings.manage",
         },
@@ -150,7 +158,7 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
    * The foot of the sidebar: the other shell, then the dialog.
    *
    * Chat sits here rather than in a group above because it leaves this sidebar
-   * entirely for `/chat` with its own navigation, so it reads as a way out, not
+   * entirely for `/` with its own navigation, so it reads as a way out, not
    * as another console page. API Keys used to sit beside it; it lives in the
    * profile menu now (see `NavUser`), which is where the account's own
    * credentials belong.
@@ -165,15 +173,30 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
       title: "Chat",
       // The other DOCUMENT, on its own origin (`/origins.js`): an absolute URL
       // when chat is served from :3100, a relative path in a single-origin run.
-      url: documentUrl("chat", "/chat"),
+      url: documentUrl("chat", "/"),
       icon: <MessagesSquareIcon />,
     },
   ],
 }
 
-export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
+export function AppSidebar({
+  onOpenAbout,
+  ...props
+}: React.ComponentProps<typeof Sidebar> & {
+  /**
+   * Opens the About dialog, which the LAYOUT owns.
+   *
+   * It used to be state and a `<AboutDialog>` inside this component, and on a phone
+   * that was a bug: the whole sidebar is unmounted when the mobile sheet closes, so
+   * closing the sheet to reveal the page also unmounted the dialog that had just been
+   * opened by the same click. It reappeared the moment the sidebar came back, because
+   * the state came back with it. Keeping the state above the sidebar makes the
+   * dialog's lifetime independent of the sheet it was opened from.
+   */
+  onOpenAbout: () => void
+}) {
   const { data: me } = useMe()
-  const [aboutOpen, setAboutOpen] = React.useState(false)
+  const { setOpenMobile } = useSidebar()
   const user = {
     name: me?.name ?? "Waypoint User",
     email: me?.email ?? "user@example.com",
@@ -198,7 +221,22 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     // One entry opens a dialog instead of navigating; Chat keeps its link.
     .map((item) =>
       item.title === "About Waypoint"
-        ? { title: item.title, url: item.url, icon: item.icon, onSelect: () => setAboutOpen(true) }
+        ? {
+            title: item.title,
+            url: item.url,
+            icon: item.icon,
+            onSelect: () => {
+              onOpenAbout()
+              /*
+               * The sidebar is a full-screen sheet on a phone, so leaving it open puts
+               * the dialog on top of the menu that opened it: closing the sheet reveals
+               * the page behind, and the dialog then reads as belonging to the page.
+               * On a desktop the call is a no-op (it only moves `openMobile`), which is
+               * why it is not guarded by `isMobile`.
+               */
+              setOpenMobile(false)
+            },
+          }
         : { title: item.title, url: item.url, icon: item.icon },
     )
 
@@ -210,12 +248,17 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
-              render={<Link to="/console" />}
+              render={<Link to="/" />}
             >
               <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                 <ZapIcon className="size-4" />
               </div>
               <span className="text-base font-semibold">Waypoint</span>
+              {/* Which shell this is: the two look alike, and the origin is the whole difference. */}
+              {/* The row's own `gap-2` spaces these; an extra margin made the gap visibly wider. */}
+              <Badge variant="secondary" className="-ms-1 text-[10px] font-normal">
+                Console
+              </Badge>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -229,8 +272,6 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       <SidebarFooter>
         <NavUser user={user} />
       </SidebarFooter>
-      {/* Mounted once for the sidebar; the About entry only flips this state. */}
-      <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
     </Sidebar>
   )
 }

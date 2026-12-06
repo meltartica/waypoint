@@ -499,7 +499,7 @@ export default function GatewayKeys() {
           {isLoading ? (
             <div className="text-sm text-muted-foreground py-8 text-center">Loading...</div>
           ) : !keys || keys.length === 0 ? (
-            <Empty className="border-0">
+            <Empty className="w-full border">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
                   <Key />

@@ -218,6 +218,24 @@ export function useRoles() {
   });
 }
 
+/**
+ * Create an account for someone else.
+ *
+ * `POST /auth/register` is first-run only, so this is the only way a second person gets
+ * in. The role is required: the server refuses a body without one, because an account that
+ * lands on whatever the schema default is has not been decided by anybody.
+ */
+export function useCreateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { email: string; name?: string; password: string; roleId: string }) =>
+      api.post("/users", data).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+    },
+  });
+}
+
 export function useAssignRole() {
   const qc = useQueryClient();
   return useMutation({
@@ -328,6 +346,8 @@ export function useCreateAccount() {
       email?: string;
       priority?: number;
       endpoint?: string;
+      /** Which client the requests claim to be; see `client-profiles.ts` in the adapters. */
+      clientProfile?: string;
     }) => api.post("/accounts", data).then((r) => r.data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
   });
@@ -341,6 +361,25 @@ export function useBulkCreateAccounts() {
       | { mode: "list"; accounts: { provider: string; nickname: string; apiKey?: string; priority?: number; endpoint?: string }[] }
     ) => api.post("/accounts/bulk", data).then((r) => r.data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+/**
+ * Switch many at once - "enable everything I am looking at".
+ *
+ * The caller passes the FILTERED list, so the button acts on what the operator can see rather
+ * than on the whole catalogue. That is the whole point: "enable all" on a filtered view is the
+ * only form of it that is safe to press.
+ */
+export function useBulkToggleModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      items: { provider: string; model: string }[];
+      enabled: boolean;
+      surface?: "all" | "api" | "chat";
+    }) => api.post("/models/bulk-toggle", input).then((r) => r.data),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["model-catalog"] }),
   });
 }
 
@@ -391,6 +430,13 @@ export function useRequests(range: UsageRange, page: number, pageSize = 20) {
 // ─── Model catalogue (admin) ───────────────────────────────────────
 
 export interface CatalogModelRow {
+  /**
+   * Per-surface visibility. `enabled` (below) is the pair ANDed, and is what the catalogue's
+   * single switch drives; the account card drives these two separately, because a model can be
+   * right for agents hitting `/v1` and wrong for the chat sidebar.
+   */
+  api: boolean;
+  chat: boolean;
   id: string;
   provider: string;
   name: string;
@@ -398,6 +444,13 @@ export interface CatalogModelRow {
   description: string | null;
   /** Capability flags from the models.dev config; false means "not advertised". */
   reasoning: boolean;
+  /**
+   * `reasoning_effort` values this model accepts AND the gateway forwards.
+   *
+   * Empty for a model that reasons without levels (a toggle), and for one whose
+   * advertised levels are all dropped before they reach the provider.
+   */
+  thinkingLevels: string[];
   toolCall: boolean;
   attachment: boolean;
   modalities: { input?: string[]; output?: string[] } | null;
@@ -428,15 +481,33 @@ export function useModelCatalog() {
 export function useToggleModel() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { provider: string; model: string; enabled: boolean }) =>
-      api.post("/models/toggle", input).then((r) => r.data),
+    mutationFn: (input: {
+      provider: string;
+      model: string;
+      enabled: boolean;
+      /** `all` for the catalogue's single switch; a surface for the account card's pair. */
+      surface?: "all" | "api" | "chat";
+    }) => api.post("/models/toggle", input).then((r) => r.data),
     onMutate: async (input) => {
       await qc.cancelQueries({ queryKey: ["model-catalog"] });
       const previous = qc.getQueryData<CatalogModelRow[]>(["model-catalog"]);
       qc.setQueryData<CatalogModelRow[]>(["model-catalog"], (rows) =>
         (rows ?? []).map((row) =>
           row.id === input.model && row.provider === input.provider
-            ? { ...row, enabled: input.enabled }
+            ? {
+                ...row,
+                ...(input.surface === "api"
+                  ? { api: input.enabled }
+                  : input.surface === "chat"
+                    ? { chat: input.enabled }
+                    : { api: input.enabled, chat: input.enabled }),
+                // `enabled` is the AND of the two, so it is recomputed rather than assigned.
+                enabled:
+                  (input.surface === "api" || input.surface === undefined
+                    ? input.enabled
+                    : row.api) &&
+                  (input.surface === "chat" || input.surface === undefined ? input.enabled : row.chat),
+              }
             : row,
         ),
       );

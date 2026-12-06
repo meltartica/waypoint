@@ -362,7 +362,7 @@ export function DataTable<TData extends RowData>({
             ) : (
               <TableRow>
                 <TableCell colSpan={table.getAllLeafColumns().length} className="h-24 p-0">
-                  <Empty className="border-0">
+                  <Empty className="w-full border">
                     <EmptyHeader>
                       <EmptyTitle>{emptyLabel}</EmptyTitle>
                     </EmptyHeader>

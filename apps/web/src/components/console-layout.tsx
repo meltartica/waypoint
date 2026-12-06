@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { AppSidebar } from "@/components/app-sidebar"
+import { AboutDialog } from "@/components/about-dialog"
 import { NotificationBell } from "@/components/notification-center"
 import { PageHeaderSlotProvider } from "@/components/page-header-actions"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -15,20 +16,18 @@ import { Outlet, useLocation } from "react-router-dom"
 import { providerLabels } from "@/pages/Providers"
 
 const routeNames: Record<string, string> = {
-  "/console": "Dashboard",
-  "/console/providers": "Providers",
-  "/console/quota": "Quota",
-  "/console/personalization": "Personalization",
-  "/console/skills": "Skills",
-  "/console/tasks": "Scheduled tasks",
-  "/console/models": "Models",
-  "/console/mcp": "MCP Servers",
-  "/console/users": "Users",
-  "/console/webhooks": "Webhooks",
-  "/console/audit": "Audit log",
-  "/console/settings": "Settings",
-  "/console/settings/keys": "API Keys",
-  "/console/account": "Account",
+  "/": "Dashboard",
+  "/providers": "Providers",
+  "/quota": "Quota",
+  "/personalization": "Personalization",
+  "/models": "Models",
+  "/mcp": "MCP Servers",
+  "/users": "Users",
+  "/webhooks": "Webhooks",
+  "/audit": "Audit log",
+  "/settings": "Settings",
+  "/settings/keys": "API Keys",
+  "/account": "Account",
 }
 
 /**
@@ -38,7 +37,7 @@ const routeNames: Record<string, string> = {
  * on the page wrapper below, where the difference between a floor and a definite
  * height is spelled out. Every console page today wants the default (grow past
  * the viewport and let the ScrollArea do the scrolling), so this set is empty:
- * `/chat` was its only member and it now has a shell of its own, where the
+ * `/` was its only member and it now has a shell of its own, where the
  * bounded height is hard-coded. Add a route here only when a page genuinely
  * owns its own scrolling.
  */
@@ -50,7 +49,7 @@ const BOUNDED_ROUTES = new Set<string>()
  */
 function getPageName(pathname: string): string {
   if (routeNames[pathname]) return routeNames[pathname]
-  const providerMatch = pathname.match(/^\/console\/providers\/(.+)$/)
+  const providerMatch = pathname.match(/^\/providers\/(.+)$/)
   if (providerMatch) return providerLabels[providerMatch[1]] ?? providerMatch[1]
   return "Waypoint"
 }
@@ -58,7 +57,7 @@ function getPageName(pathname: string): string {
 /*
  * The console: the one layout every management page shares.
  *
- * It was called `Layout` when the console WAS the app. `/chat` left for its own
+ * It was called `Layout` when the console WAS the app. `/` left for its own
  * top-level route with its own sidebar, so this is no longer the shell of the
  * whole app — it is the shell of the console specifically, and the name now says
  * which area it belongs to. Everything about the chrome is unchanged: the app
@@ -69,8 +68,8 @@ function getPageName(pathname: string): string {
 export default function ConsoleLayout() {
   const location = useLocation()
   /*
-   * Trailing slashes matter to a `Set` lookup but not to the router: `/chat/`
-   * resolves to the same route as `/chat` and the route still matches, yet the
+   * Trailing slashes matter to a `Set` lookup but not to the router: `/`
+   * resolves to the same route as `/` and the route still matches, yet the
    * raw `pathname` differs. Normalizing once here means a hand-typed trailing
    * slash cannot quietly cost Chat its bounded height.
    */
@@ -91,6 +90,15 @@ export default function ConsoleLayout() {
   }, [pageName])
   // Right-hand header slot for page-owned controls; see page-header-actions.tsx.
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null)
+  /*
+   * About lives HERE, not in the sidebar.
+   *
+   * On a phone the sidebar is a sheet that unmounts when it closes, so a dialog
+   * rendered inside it dies with the sheet - and closing the sheet is exactly what
+   * opening About has to do, to reveal the page behind it. Owning the state above
+   * both makes the dialog outlive its trigger.
+   */
+  const [aboutOpen, setAboutOpen] = useState(false)
 
   /*
    * Restore the sidebar's open/closed state.
@@ -116,7 +124,7 @@ export default function ConsoleLayout() {
         } as React.CSSProperties
       }
     >
-      <AppSidebar variant="inset" />
+      <AppSidebar variant="inset" onOpenAbout={() => setAboutOpen(true)} />
       <SidebarInset className="h-[calc(100svh-1rem)] overflow-hidden">
         <header className="flex h-(--header-height) shrink-0 items-center gap-2 overflow-hidden border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
           {/*
@@ -204,6 +212,7 @@ export default function ConsoleLayout() {
           </div>
         </PageHeaderSlotProvider>
       </SidebarInset>
+      <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
     </SidebarProvider>
   )
 }

@@ -96,7 +96,7 @@ export default function Audit() {
         />
 
         {isError ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <AlertTriangle />
@@ -112,7 +112,7 @@ export default function Audit() {
             <Skeleton className="h-20 w-full" />
           </div>
         ) : rows.length === 0 ? (
-          <Empty className="border py-12">
+          <Empty className="w-full border py-12">
             <EmptyHeader>
               <EmptyMedia variant="icon">
                 <ScrollText />

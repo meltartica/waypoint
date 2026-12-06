@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSearchParams } from "react-router-dom"
 import { hasPermission } from "@waypoint/types"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -224,15 +224,6 @@ export default function Settings() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <h2 className="text-lg font-semibold">Instance settings</h2>
-        <p className="text-sm text-muted-foreground">
-          Operational values stored in the database and applied without a redeploy. A setting
-          showing its default has no stored row; saving writes one, and Reset removes it.
-          {canManage ? "" : " Your account can read these but not change them."}
-        </p>
-      </div>
-
       {isLoading ? (
         <div className="space-y-3">
           <Skeleton className="h-9 w-80" />
@@ -264,32 +255,13 @@ export default function Settings() {
               return (
                 <TabsContent key={name} value={name} className="space-y-4">
                   {name === "Routing" ? (
-                    <div className="space-y-4">
-                      <div className="space-y-1">
-                        <h3 className="text-sm font-medium">Routing</h3>
-                        <p className="text-xs text-muted-foreground">
-                          Which account pays for a request. Providers that cannot serve the
-                          requested model are already excluded before this ordering applies.
-                        </p>
-                      </div>
-                      <RoutingCard />
-                    </div>
+                    <RoutingCard />
                   ) : null}
 
                   {name === LEGAL_TAB ? <LegalSection canManage={canManage} /> : null}
 
                   {name === BUDGETS_TAB ? (
-                    <div className="space-y-4">
-                      <div className="space-y-1">
-                        <h3 className="text-sm font-medium">Budgets</h3>
-                        <p className="text-xs text-muted-foreground">
-                          Every spend cap in force, on the instance, on your own account and on
-                          individual keys. The instance and account caps are set here; a key cap is
-                          set on the key itself.
-                        </p>
-                      </div>
-                      <BudgetsSection />
-                    </div>
+                    <BudgetsSection />
                   ) : null}
 
                   {items.map((row) => {
@@ -298,7 +270,13 @@ export default function Settings() {
                     return (
                       <Card key={row.key}>
                         <CardHeader className="pb-3">
-                          <CardTitle className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                          <CardTitle
+                            className="flex flex-wrap items-center gap-2 text-sm font-medium"
+                            /* The registry's description, on hover instead of as a paragraph
+                               under every label: it explains the setting rather than stating
+                               a value, and twenty of them turned the page into prose. */
+                            title={row.description}
+                          >
                             {row.label}
                             {row.source === "default" ? (
                               <Badge variant="secondary" className="text-[10px] font-normal">
@@ -310,7 +288,6 @@ export default function Settings() {
                               </Badge>
                             )}
                           </CardTitle>
-                          <CardDescription>{row.description}</CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-2">
                           <div className="flex items-center gap-2">

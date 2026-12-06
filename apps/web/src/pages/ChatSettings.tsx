@@ -15,38 +15,17 @@ import { cn } from "@/lib/utils"
  *
  * They were four tabs inside a dialog; a dialog is the wrong shell for surfaces
  * you edit at length (a memory list, a knowledge base), so each tab is its own
- * route under `/chat/settings/*`. On a desktop the chat shell swaps in the
+ * route under `/settings/*`. On a desktop the chat shell swaps in the
  * settings sidebar to list them; on a phone there is no sidebar at all, so the
  * page carries its own navigation: the header's back button and a row of
  * section chips above the content.
  */
 
 const SECTIONS = [
-  {
-    slug: "instructions",
-    title: "Instructions",
-    description:
-      "Applied from your next message.",
-    Panel: InstructionsPanel,
-  },
-  {
-    slug: "memory",
-    title: "Memory",
-    description: "Facts the assistant keeps about you between conversations.",
-    Panel: MemoryPanel,
-  },
-  {
-    slug: "quick-answers",
-    title: "Quick answers",
-    description: "Canned replies for questions you have already answered, served without a model call.",
-    Panel: QuickAnswersPanel,
-  },
-  {
-    slug: "knowledge",
-    title: "Knowledge",
-    description: "Documents the assistant can quote from, matched by keyword.",
-    Panel: KnowledgePanel,
-  },
+  { slug: "instructions", title: "Instructions", Panel: InstructionsPanel },
+  { slug: "memory", title: "Memory", Panel: MemoryPanel },
+  { slug: "quick-answers", title: "Quick answers", Panel: QuickAnswersPanel },
+  { slug: "knowledge", title: "Knowledge", Panel: KnowledgePanel },
 ] as const
 
 export default function ChatSettings() {
@@ -64,10 +43,15 @@ export default function ChatSettings() {
       {isMobile && (
         <div className="mb-3 shrink-0">
           <div className="flex gap-1 overflow-x-auto">
+            {/*
+              Archived is a chip like the sections but not one of them: it navigates to its
+              own page rather than swapping a panel, which is why it is rendered after the
+              map instead of inside it.
+            */}
             {SECTIONS.map((section) => (
               <Link
                 key={section.slug}
-                to={`/chat/settings/${section.slug}`}
+                to={`/settings/${section.slug}`}
                 className={cn(
                   "shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors",
                   section.slug === page.slug
@@ -78,14 +62,21 @@ export default function ChatSettings() {
                 {section.title}
               </Link>
             ))}
+            <Link
+              to="/archive"
+              className="shrink-0 rounded-full border border-border/60 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+            >
+              Archived
+            </Link>
           </div>
         </div>
       )}
 
-      <div className="mb-4 shrink-0">
-        <h1 className="text-lg font-semibold">{page.title}</h1>
-        <p className="text-sm text-muted-foreground">{page.description}</p>
-      </div>
+      {/*
+        No title and no lede: the app header names the section now ("Memory", "Quick
+        answers"), so printing it again inside the page was the same duplication the panels
+        used to carry.
+      */}
       {/*
         The page owns its scroller, like the chat page: the shell is bounded and
         only this column moves.

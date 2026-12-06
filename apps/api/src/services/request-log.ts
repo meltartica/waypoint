@@ -30,7 +30,6 @@ import type { TokenUsage } from "@waypoint/types";
 import { logger } from "@waypoint/utils";
 import { prisma } from "./prisma.js";
 import { computeCost, priceFor } from "./pricing.js";
-import { storeRequestBody, type ReplayBody } from "./request-replay.js";
 import { notify } from "./webhooks.js";
 
 export interface RequestLogEntry {
@@ -66,14 +65,6 @@ export interface RequestLogEntry {
   gatewayKeyPrefix?: string | null;
   clientIp?: string | null;
   userAgent?: string | null;
-  /**
-   * The replayable projection of this request (T3-1), when the caller wants it stored.
-   *
-   * Built by the caller rather than here: only the code holding the `ChatRequest` knows
-   * which fields describe the request rather than this transport, and a log writer that
-   * guessed would store an abort signal or an MCP opt-in and invite a replay of either.
-   */
-  replayBody?: ReplayBody | null;
 }
 
 /** How many jobs may be waiting. Past this, logging is dropped, not queued. */
@@ -216,7 +207,6 @@ export function logRequest(entry: RequestLogEntry): void {
        * account was disabled, run it again") as the ones with nothing stored. The
        * original test caught it by failing to find a body for a 502.
        */
-      if (entry.replayBody) await storeRequestBody(failedRow.id, entry.replayBody);
       return;
     }
 
@@ -253,12 +243,6 @@ export function logRequest(entry: RequestLogEntry): void {
       select: { id: true },
     });
 
-    /*
-     * The replay body (T3-1), written in its own table so this one stays the shape every
-     * reader already expects. Only for a call that can BE replayed: a cache hit has no
-     * `ChatRequest` behind it, and `replayableBody` returns null for it naturally.
-     */
-    if (entry.replayBody) await storeRequestBody(created.id, entry.replayBody);
 
     if (entry.accountId) {
       /*

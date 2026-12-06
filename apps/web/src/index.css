@@ -5,6 +5,50 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * Incognito, as a theme rather than a flag.
+ *
+ * One attribute on `<html>` (set by `lib/incognito-mode.ts`) retints the shell purple: the browser's
+ * own private mode makes the window unmistakably different, and a mode you can forget you are in is
+ * the one that leaks. Only the accent family changes - surfaces, text and borders keep their contrast,
+ * so the chat is as readable in private mode as out of it.
+ *
+ * The view-transition rules are what make the expanding circle work: the default is a cross-fade of
+ * two full screenshots, and the new one has to be painted whole (not faded) for its clip path to read
+ * as a reveal.
+ */
+html[data-incognito] {
+  --primary: oklch(0.55 0.24 300);
+  --primary-foreground: oklch(0.985 0 0);
+  --accent: oklch(0.95 0.03 300);
+  --accent-foreground: oklch(0.35 0.15 300);
+  --ring: oklch(0.65 0.2 300);
+  --sidebar-primary: oklch(0.55 0.24 300);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.95 0.03 300);
+  --sidebar-accent-foreground: oklch(0.35 0.15 300);
+  --sidebar-ring: oklch(0.65 0.2 300);
+  --sidebar-background: oklch(0.975 0.02 300);
+}
+
+html.dark[data-incognito] {
+  --primary: oklch(0.7 0.2 300);
+  --primary-foreground: oklch(0.15 0.04 300);
+  --accent: oklch(0.32 0.08 300);
+  --accent-foreground: oklch(0.95 0.03 300);
+  --sidebar-primary: oklch(0.7 0.2 300);
+  --sidebar-primary-foreground: oklch(0.15 0.04 300);
+  --sidebar-accent: oklch(0.32 0.08 300);
+  --sidebar-accent-foreground: oklch(0.95 0.03 300);
+  --sidebar-background: oklch(0.19 0.03 300);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
