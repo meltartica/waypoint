@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react"
  * Which tab the assistant panel opens on, in Chat and in the console.
  *
  * Four tabs, and only four: Scheduled tasks and Skills are their own pages
- * (`/chat/tasks`, `/chat/skills`) now, so neither surface has a tab for them and
+ * (`/tasks`, `/skills`) now, so neither surface has a tab for them and
  * a caller cannot ask for one.
  *
  * A plain `useState` inside `Personalization` cannot be reached from another

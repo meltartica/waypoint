@@ -159,9 +159,7 @@ function DocumentCard({
               )}
             </CardTitle>
             <CardDescription>
-              {isDraft
-                ? "A document the login footer can link to. The key becomes its marker in the footer sentence."
-                : "Shown when someone follows this document's marker on the sign-in page."}
+              {isDraft ? "Not in the footer until it is added." : "Linked from the sign-in page."}
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-1">
@@ -286,9 +284,6 @@ function DocumentCard({
             aria-invalid={errors.title ? true : undefined}
             onChange={(event) => setTitle(event.target.value)}
           />
-          <p className="text-xs text-muted-foreground">
-            The link text in the footer and the heading of the popup.
-          </p>
           {errors.title ? <p className="text-xs text-destructive">{errors.title}</p> : null}
         </div>
 
@@ -451,8 +446,7 @@ function FooterCard({
               </Badge>
             </CardTitle>
             <CardDescription>
-              The sentence under the sign-in form. Put a marker where each document's link
-              belongs; every document needs one, or it cannot be opened from the login page.
+              The sign-in sentence. Every document needs its marker here, or it cannot be opened.
             </CardDescription>
           </div>
           <Button
@@ -588,15 +582,6 @@ export function LegalSection({ canManage }: { canManage: boolean }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h3 className="text-sm font-medium">Legal</h3>
-          <p className="text-xs text-muted-foreground">
-            The documents linked from the sign-in page, and the sentence that links them. Each
-            one can be text, a link to a page elsewhere, a logo, or any combination. What is
-            stored here is what visitors read; the template is the text this build ships with,
-            and Reset returns a shipped document to it.
-          </p>
-        </div>
         <Button
           size="sm"
           disabled={!canManage || atLimit || adding}

@@ -83,10 +83,11 @@ export function BudgetsSection() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Spend caps in force</CardTitle>
+          {/* The accuracy ceiling, in one line: the TTL is what a reader needs to judge the
+              figure, and it is the only part of the old paragraph that a number depends on. */}
           <CardDescription>
-            A cap is checked before every request. The spend figure is cached for{" "}
-            {Math.round(overshoot / 1000)}s, so a cap can overshoot by that much traffic and never
-            undershoots.
+            Spend is cached for {Math.round(overshoot / 1000)}s: a cap can overshoot slightly, never
+            undershoot.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -95,10 +96,7 @@ export function BudgetsSection() {
           ) : isLoading ? (
             <Skeleton className="h-16 w-full" />
           ) : rows.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              None. Nothing bounds spending right now. Set an instance cap below, a per-key cap on a
-              key, or a cap on your own account.
-            </p>
+            <p className="text-sm text-muted-foreground">No caps set.</p>
           ) : (
             <div className="space-y-3">
               {rows.map((b) => (
@@ -369,7 +367,7 @@ function BudgetEditor({ scope, current }: { scope: "instance" | "user"; current:
             </Select>
           </div>
           <p className="self-end pb-2 text-xs text-muted-foreground">
-            Applies to every key you hold, so a new key does not reset it.
+            Applies across all your keys.
           </p>
         </div>
       ) : null}

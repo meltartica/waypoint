@@ -3,13 +3,13 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { useUpdateConversation, type ConversationDetail } from "@/hooks/useConversations"
 
 /**
@@ -84,16 +84,16 @@ export function ConversationSettings({
     tokensNum !== null && (Number.isNaN(tokensNum) || !Number.isInteger(tokensNum) || tokensNum <= 0)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Conversation settings</DialogTitle>
-          <DialogDescription>
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
+      <ResponsiveDialogContent className="sm:max-w-md">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>Conversation settings</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
             {conversationId
               ? "These apply to this conversation only. Leave a field empty to use the default."
               : "Send a message first. Settings attach to a conversation, and this one has not started yet."}
-          </DialogDescription>
-        </DialogHeader>
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
 
         {/*
           `@container/settings` makes the two numeric fields stack when the dialog
@@ -101,7 +101,7 @@ export function ConversationSettings({
           full-width minus a small gutter on a phone, and two inputs plus their
           labels do not fit side by side below ~24rem of dialog width.
         */}
-        <div className="@container/settings space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 @container/settings space-y-4 sm:px-0 sm:pt-0 sm:pb-0">
           <div className="space-y-2">
             <Label htmlFor="setting-system">Custom instructions</Label>
             <textarea
@@ -158,7 +158,7 @@ export function ConversationSettings({
           )}
         </div>
 
-        <DialogFooter>
+        <ResponsiveDialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
@@ -168,8 +168,8 @@ export function ConversationSettings({
           >
             {update.isPending ? "Saving…" : "Save"}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   )
 }

@@ -245,7 +245,7 @@ export function RoutingCard() {
           </CardHeader>
           <CardContent className="space-y-3">
             {data.accounts.length === 0 ? (
-              <Empty className="border-0 p-4">
+              <Empty className="w-full border p-4">
                 <EmptyHeader>
                   <EmptyTitle>No active accounts</EmptyTitle>
                   <EmptyDescription>

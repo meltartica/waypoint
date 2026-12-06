@@ -34,6 +34,8 @@ export interface Personalization {
   moreInfo: string | null
   tone: string
   enabled: boolean
+  /** "Learn from my conversations": an extraction call after each turn. Opt-in, costs money. */
+  autoCapture: boolean
   updatedAt: string | null
   encryptionAvailable: boolean
 }
@@ -52,6 +54,7 @@ export interface PersonalizationInput {
   moreInfo?: string | null
   tone?: string
   enabled?: boolean
+  autoCapture?: boolean
 }
 
 export function usePersonalization() {
@@ -90,7 +93,8 @@ export function useUpdatePersonalization() {
 export interface Memory {
   id: string
   content: string
-  source: "manual" | "chat"
+  /** "auto" is the extraction pass; "chat" a model calling `remember`; "manual" typed by hand. */
+  source: "manual" | "chat" | "auto"
   conversationId: string | null
   active: boolean
   createdAt: string

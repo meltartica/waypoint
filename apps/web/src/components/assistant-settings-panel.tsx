@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import {
   BadgeCheckIcon,
   BanIcon,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -32,7 +33,6 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { Tabs, TabsContent } from "@/components/ui/tabs"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { SectionNote } from "@/components/section"
 import {
   EmptySurface,
   EncryptionNotice,
@@ -162,7 +162,6 @@ export function InstructionsPanel() {
       <div className="grid gap-4 @md/section:grid-cols-2">
         <Field
           label="Nickname"
-          hint="What the assistant should call you."
           value={shown.nickname ?? ""}
           placeholder="Win"
           disabled={locked}
@@ -170,7 +169,6 @@ export function InstructionsPanel() {
         />
         <Field
           label="Occupation"
-          hint="A few words. It sets the register more than the content."
           value={shown.occupation ?? ""}
           placeholder="Software engineer"
           disabled={locked}
@@ -182,9 +180,8 @@ export function InstructionsPanel() {
         label="More about you"
         multiline
         rows={3}
-        hint="Anything that changes how an answer should be pitched: where you are, what you already know, what you are working on."
         value={shown.moreInfo ?? ""}
-        placeholder="Based in the UK. Comfortable with TypeScript and Postgres; new to Kubernetes."
+        placeholder="Comfortable with TypeScript and Postgres; new to Kubernetes."
         disabled={locked}
         onChange={(v) => set({ moreInfo: v })}
       />
@@ -192,7 +189,6 @@ export function InstructionsPanel() {
         label="Custom instructions"
         multiline
         rows={5}
-        hint="Standing instructions, in your own words. Kept word for word."
         value={shown.customInstructions ?? ""}
         placeholder="Keep answers short unless I ask for depth. Show the command before explaining it."
         disabled={locked}
@@ -252,12 +248,16 @@ export function InstructionsPanel() {
 
 export function MemoryPanel() {
   const { data, isLoading } = useMemories()
+  const { data: personalization } = usePersonalization()
+  const savePersonalization = useUpdatePersonalization()
   const add = useCreateMemory()
   const update = useUpdateMemory()
   const remove = useDeleteMemory()
   const forgetAll = useForgetAllMemories()
   const [text, setText] = useState("")
   const [confirming, setConfirming] = useState(false)
+  /** The empty state's button puts the caret where the work starts. */
+  const inputRef = useRef<HTMLInputElement | null>(null)
 
   const rows = data?.memories ?? []
   const locked = !!data && !data.encryptionAvailable
@@ -279,22 +279,24 @@ export function MemoryPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <SectionNote>
-          Facts worth carrying between conversations. The assistant adds here only when asked to.
-        </SectionNote>
-        {rows.length > 0 ? (
+      {/*
+        The page header above already says what memory is for, so this row carries actions
+        only: a second sentence under a heading is the duplication that made these three
+        panels read as forms with commentary rather than surfaces.
+      */}
+      {rows.length > 0 ? (
+        <div className="flex justify-end">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
-            className="shrink-0"
+            className="text-muted-foreground"
             onClick={() => setConfirming(true)}
             disabled={forgetAll.isPending}
           >
             <Trash2Icon size={14} /> Delete all
           </Button>
-        ) : null}
-      </div>
+          </div>
+      ) : null}
 
       {locked ? (
         <EncryptionNotice>
@@ -304,6 +306,7 @@ export function MemoryPanel() {
 
       <div className="flex items-center gap-2">
         <Input
+          ref={inputRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -322,44 +325,96 @@ export function MemoryPanel() {
         </Button>
       </div>
 
+      {/*
+        "Learn from my conversations": one extraction call after each turn, which may save a
+        durable fact with `source: "auto"`. Off by default - it costs money per turn, and that is
+        the person's decision, not the gateway's. The switch is here rather than in the profile
+        section because this is the list it writes to: a toggle three tabs away from its own
+        output is how a setting becomes invisible.
+      */}
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5">
+        <div className="min-w-0">
+          <Label htmlFor="auto-capture" className="text-sm font-normal">
+            Learn from my conversations
+          </Label>
+          <p className="text-[11px] text-muted-foreground">
+            One extra model call per reply. Facts are added below and can be switched off.
+          </p>
+        </div>
+        <Switch
+          id="auto-capture"
+          checked={Boolean(personalization?.autoCapture)}
+          disabled={savePersonalization.isPending || !personalization}
+          onCheckedChange={(checked) =>
+            savePersonalization.mutate(
+              { autoCapture: checked },
+              {
+                onSuccess: () =>
+                  toast.success(checked ? "Memories will be saved automatically" : "Automatic capture is off"),
+                onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
+              },
+            )
+          }
+        />
+      </div>
+
       {isLoading ? <Loading rows={2} /> : null}
 
       {!isLoading && rows.length === 0 ? (
-        <EmptySurface icon={BrainIcon} title="Nothing remembered yet">
-          Anything here can be switched off instead of deleted, so a fact that stops being true does
-          not have to be rewritten.
+        <EmptySurface
+          icon={BrainIcon}
+          title="Nothing remembered yet"
+          action={
+            <Button size="sm" onClick={() => inputRef.current?.focus()} disabled={locked}>
+              <PlusIcon size={14} /> Add a memory
+            </Button>
+          }
+        >
+          Switch one off later instead of deleting it, so a fact that stops being true is one click away.
         </EmptySurface>
       ) : null}
 
-      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-        {rows.map((row) => (
-          <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-sm/relaxed text-pretty">{row.content}</p>
-              <p className="text-[11px] text-muted-foreground">
-                {row.source === "chat" ? "Saved from a chat" : "Added by you"} · {when(row.createdAt)}
-                {row.active ? "" : " · switched off"}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Switch
-                checked={row.active}
-                aria-label={row.active ? "Switch this memory off" : "Switch this memory on"}
-                onCheckedChange={(checked) => update.mutate({ id: row.id, active: checked })}
-              />
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                title="Delete this memory"
-                onClick={() => remove.mutate(row.id)}
-                disabled={remove.isPending}
-              >
-                <Trash2Icon size={14} />
-              </Button>
-            </div>
-          </li>
-        ))}
-      </ul>
+      {/*
+        Rendered only when there is something in it. An empty `<ul>` still draws its own
+        border, so the list drew a second box - and a divider - directly under the empty
+        state that had just said the list was empty.
+      */}
+      {rows.length > 0 ? (
+        <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+          {rows.map((row) => (
+            <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-sm/relaxed text-pretty">{row.content}</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {row.source === "auto"
+                    ? "Learned from a conversation"
+                    : row.source === "chat"
+                      ? "Saved from a chat"
+                      : "Added by you"}{" "}
+                  · {when(row.createdAt)}
+                  {row.active ? "" : " · switched off"}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Switch
+                  checked={row.active}
+                  aria-label={row.active ? "Switch this memory off" : "Switch this memory on"}
+                  onCheckedChange={(checked) => update.mutate({ id: row.id, active: checked })}
+                />
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  title="Delete this memory"
+                  onClick={() => remove.mutate(row.id)}
+                  disabled={remove.isPending}
+                >
+                  <Trash2Icon size={14} />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <Dialog open={confirming} onOpenChange={setConfirming}>
         <DialogContent>
@@ -452,12 +507,8 @@ export function QuickAnswersPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <SectionNote>
-          A question whose wording matches the triggers is answered from here instead of from a
-          model, which costs nothing and cannot drift.
-        </SectionNote>
-        <Button size="sm" className="shrink-0" onClick={startNew} disabled={locked}>
+      <div className="flex justify-end">
+        <Button size="sm" onClick={startNew} disabled={locked}>
           <PlusIcon size={14} /> New
         </Button>
       </div>
@@ -471,61 +522,71 @@ export function QuickAnswersPanel() {
       {isLoading ? <Loading rows={2} /> : null}
 
       {!isLoading && rows.length === 0 ? (
-        <EmptySurface icon={ZapIcon} title="Nothing saved yet">
-          Write the trigger phrase exactly as you would type it. A single common word will catch more
+        <EmptySurface
+          icon={ZapIcon}
+          title="Nothing saved yet"
+          action={
+            <Button size="sm" onClick={startNew} disabled={locked}>
+              <PlusIcon size={14} /> New quick answer
+            </Button>
+          }
+        >
+          Write the trigger phrase exactly as you would type it. A single common word catches more
           than you meant.
         </EmptySurface>
       ) : null}
 
-      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-        {rows.map((row) => (
-          <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                <span className="truncate">{row.title}</span>
-                {row.command ? (
-                  <Badge variant="secondary" className="font-mono text-[10px] font-normal">
-                    /{row.command}
-                  </Badge>
-                ) : null}
-                <Badge variant="outline" className="text-[10px] font-normal">
-                  {row.direct ? "answers directly" : "as context"}
-                </Badge>
-                {row.active ? null : (
+      {rows.length > 0 ? (
+        <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+          {rows.map((row) => (
+            <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  <span className="truncate">{row.title}</span>
+                  {row.command ? (
+                    <Badge variant="secondary" className="font-mono text-[10px] font-normal">
+                      /{row.command}
+                    </Badge>
+                  ) : null}
                   <Badge variant="outline" className="text-[10px] font-normal">
-                    off
+                    {row.direct ? "answers directly" : "as context"}
                   </Badge>
-                )}
-              </p>
-              <p className="line-clamp-2 text-xs/relaxed text-muted-foreground text-pretty">
-                {row.body}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => startEdit(row)}>
-                <PencilIcon size={14} />
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                title={row.active ? "Switch off" : "Switch on"}
-                onClick={() => update.mutate({ id: row.id, active: !row.active })}
-              >
-                {row.active ? <BanIcon size={14} /> : <BadgeCheckIcon size={14} />}
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                title="Delete"
-                onClick={() => remove.mutate(row.id)}
-                disabled={remove.isPending}
-              >
-                <Trash2Icon size={14} />
-              </Button>
-            </div>
-          </li>
-        ))}
-      </ul>
+                  {row.active ? null : (
+                    <Badge variant="outline" className="text-[10px] font-normal">
+                      off
+                    </Badge>
+                  )}
+                </p>
+                <p className="line-clamp-2 text-xs/relaxed text-muted-foreground text-pretty">
+                  {row.body}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => startEdit(row)}>
+                  <PencilIcon size={14} />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  title={row.active ? "Switch off" : "Switch on"}
+                  onClick={() => update.mutate({ id: row.id, active: !row.active })}
+                >
+                  {row.active ? <BanIcon size={14} /> : <BadgeCheckIcon size={14} />}
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  title="Delete"
+                  onClick={() => remove.mutate(row.id)}
+                  disabled={remove.isPending}
+                >
+                  <Trash2Icon size={14} />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
@@ -651,12 +712,8 @@ export function KnowledgePanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <SectionNote>
-          Answers already settled, given to the model as facts. Keywords are matched as whole words
-          against the question.
-        </SectionNote>
-        <Button size="sm" className="shrink-0" onClick={startNew} disabled={locked}>
+      <div className="flex justify-end">
+        <Button size="sm" onClick={startNew} disabled={locked}>
           <PlusIcon size={14} /> New
         </Button>
       </div>
@@ -670,79 +727,88 @@ export function KnowledgePanel() {
       {isLoading ? <Loading rows={2} /> : null}
 
       {!isLoading && rows.length === 0 ? (
-        <EmptySurface icon={BookOpenIcon} title="Nothing filed yet">
-          Write the keyword you would actually type. Up to three entries are used per request, so
-          several small ones beat one long one.
+        <EmptySurface
+          icon={BookOpenIcon}
+          title="Nothing filed yet"
+          action={
+            <Button size="sm" onClick={startNew} disabled={locked}>
+              <PlusIcon size={14} /> Add an entry
+            </Button>
+          }
+        >
+          Use the keywords you would actually type. Up to three entries are used per request.
         </EmptySurface>
       ) : null}
 
-      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-        {rows.map((row) => (
-          <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                <span className="truncate">{row.title}</span>
-                {row.scope === "shared" ? (
-                  <Badge variant="secondary" className="gap-1 text-[10px] font-normal">
-                    <GlobeIcon size={10} /> shared
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="gap-1 text-[10px] font-normal">
-                    <LockIcon size={10} /> private
-                  </Badge>
-                )}
-                {row.mine ? null : (
-                  <Badge variant="outline" className="text-[10px] font-normal">
-                    someone else's
-                  </Badge>
-                )}
-              </p>
-              <p className="line-clamp-3 text-xs/relaxed text-muted-foreground text-pretty">
-                {row.body}
-              </p>
-              <span className="flex flex-wrap items-center gap-1">
-                {row.keywords
-                  .split(/[,\n]/)
-                  .map((word) => word.trim())
-                  .filter(Boolean)
-                  .map((word) => (
-                    <Badge
-                      key={word}
-                      variant="outline"
-                      className="font-mono text-[10px] font-normal text-muted-foreground"
-                    >
-                      {word}
+      {rows.length > 0 ? (
+        <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+          {rows.map((row) => (
+            <li key={row.id} className="flex items-start gap-3 px-3.5 py-3">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  <span className="truncate">{row.title}</span>
+                  {row.scope === "shared" ? (
+                    <Badge variant="secondary" className="gap-1 text-[10px] font-normal">
+                      <GlobeIcon size={10} /> shared
                     </Badge>
-                  ))}
-              </span>
-            </div>
-            {row.mine ? (
-              <div className="flex shrink-0 items-center gap-1">
-                <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => startEdit(row)}>
-                  <PencilIcon size={14} />
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  title={row.active ? "Switch off" : "Switch on"}
-                  onClick={() => update.mutate({ id: row.id, active: !row.active })}
-                >
-                  {row.active ? <BanIcon size={14} /> : <BadgeCheckIcon size={14} />}
-                </Button>
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  title="Delete"
-                  onClick={() => remove.mutate(row.id)}
-                  disabled={remove.isPending}
-                >
-                  <Trash2Icon size={14} />
-                </Button>
+                  ) : (
+                    <Badge variant="outline" className="gap-1 text-[10px] font-normal">
+                      <LockIcon size={10} /> private
+                    </Badge>
+                  )}
+                  {row.mine ? null : (
+                    <Badge variant="outline" className="text-[10px] font-normal">
+                      someone else's
+                    </Badge>
+                  )}
+                </p>
+                <p className="line-clamp-3 text-xs/relaxed text-muted-foreground text-pretty">
+                  {row.body}
+                </p>
+                <span className="flex flex-wrap items-center gap-1">
+                  {row.keywords
+                    .split(/[,\n]/)
+                    .map((word) => word.trim())
+                    .filter(Boolean)
+                    .map((word) => (
+                      <Badge
+                        key={word}
+                        variant="outline"
+                        className="font-mono text-[10px] font-normal text-muted-foreground"
+                      >
+                        {word}
+                      </Badge>
+                    ))}
+                </span>
               </div>
-            ) : null}
-          </li>
-        ))}
-      </ul>
+              {row.mine ? (
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => startEdit(row)}>
+                    <PencilIcon size={14} />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    title={row.active ? "Switch off" : "Switch on"}
+                    onClick={() => update.mutate({ id: row.id, active: !row.active })}
+                  >
+                    {row.active ? <BanIcon size={14} /> : <BadgeCheckIcon size={14} />}
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    title="Delete"
+                    onClick={() => remove.mutate(row.id)}
+                    disabled={remove.isPending}
+                  >
+                    <Trash2Icon size={14} />
+                  </Button>
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">

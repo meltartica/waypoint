@@ -1,113 +1,110 @@
-import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Plus, Tag, Trash2 } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
+/**
+ * Model aliases: a stable name a client can send instead of a real model id.
+ *
+ * Rows are READ-ONLY here and editing happens in a responsive sheet - a drawer on a
+ * phone, a dialog on a desktop. The previous layout was a grid of live inputs per row,
+ * which on a phone became four fields stacked per alias and no visible boundary
+ * between one alias and the next.
+ *
+ * The list is still saved as a whole (`PUT /system/aliases`), so an edit cannot
+ * half-apply: the sheet edits a DRAFT row, and the section's Save writes the array.
+ * That is also why the section carries an "Unsaved changes" badge rather than saving
+ * on every keystroke.
+ */
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Pencil, Plus, Tag, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Switch } from "@/components/ui/switch"
-import { Section, SectionHeader, SectionNote } from "@/components/section"
-import api from "@/lib/api"
-import { toast } from "@/lib/notify"
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Section, SectionHeader } from "@/components/section";
+import api from "@/lib/api";
+import { toast } from "@/lib/notify";
 
 interface Alias {
-  alias: string
-  target: string
-  provider: string | null
-  description: string | null
-  enabled: boolean
+  alias: string;
+  target: string;
+  provider: string | null;
+  description: string | null;
+  enabled: boolean;
 }
 
 interface AliasPayload {
-  aliases: Alias[]
-  models: { id: string; name: string; provider: string }[]
-  providers: string[]
+  aliases: Alias[];
+  models: { id: string; name: string; provider: string }[];
+  providers: string[];
 }
 
 /** A `null` provider means "any capable provider"; a Select cannot carry `null` as a value. */
-const ANY_PROVIDER = "any"
+const ANY_PROVIDER = "any";
 
-/**
- * Model aliases: a stable name a client can send instead of a real model id.
- *
- * The list is saved as a whole, so an edit cannot half-apply - and both failure modes
- * are stated on the section rather than discovered at request time: an alias cannot
- * shadow a real model id, and it cannot point at another alias (a chain would need
- * following, and a cycle between two would deadlock routing).
- *
- * It is a Section rather than a Card because it sits below the catalogue on the Models
- * page: one frame per section, and the page's own heading already says "Models".
- */
+/** What the sheet is editing: a new row, or the row at `index`. */
+type Editing = { index: number | null };
+
 export function AliasesSection({ className }: { className?: string }) {
-  const qc = useQueryClient()
+  const qc = useQueryClient();
   const { data, isLoading, isError } = useQuery({
     queryKey: ["aliases"],
     queryFn: () => api.get("/system/aliases").then((r) => r.data.data as AliasPayload),
-  })
-  const [draft, setDraft] = useState<Alias[] | null>(null)
+  });
+  const [draft, setDraft] = useState<Alias[] | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
 
-  const rows = draft ?? data?.aliases ?? []
+  const rows = draft ?? data?.aliases ?? [];
+  const dirty = draft !== null;
 
   const save = useMutation({
     mutationFn: (aliases: Alias[]) => api.put("/system/aliases", { aliases }).then((r) => r.data),
     onSuccess: (result: any) => {
-      const unknown = result?.data?.unknownTargets ?? []
+      const unknown = result?.data?.unknownTargets ?? [];
       if (unknown.length > 0) {
         // Saved, but flagged: the catalog is a snapshot that lags, and refusing the
-        // save would make the feature useless for a new model.
-        toast.warning(`Saved. The catalog has no price for: ${unknown.join(", ")}`)
+        // save would make the feature useless for a model added this morning.
+        toast.warning(`Saved. The catalog has no price for: ${unknown.join(", ")}`);
       } else {
-        toast.success("Aliases saved")
+        toast.success("Aliases saved");
       }
-      setDraft(null)
-      qc.invalidateQueries({ queryKey: ["aliases"] })
+      setDraft(null);
+      qc.invalidateQueries({ queryKey: ["aliases"] });
     },
     onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-  })
+  });
 
   const update = (index: number, patch: Partial<Alias>) => {
-    const next = [...rows]
-    next[index] = { ...next[index], ...patch }
-    setDraft(next)
-  }
+    const next = [...rows];
+    next[index] = { ...next[index], ...patch };
+    setDraft(next);
+  };
 
-  const add = () => {
-    setDraft([...rows, { alias: "", target: "", provider: null, description: null, enabled: true }])
-  }
-
-  const remove = (index: number) => setDraft(rows.filter((_, i) => i !== index))
-
-  const dirty = draft !== null
-  const providerItems = [
-    { value: ANY_PROVIDER, label: "Any capable provider" },
-    ...(data?.providers ?? []).map((p) => ({ value: p, label: p })),
-  ]
+  const apply = (index: number | null, value: Alias) =>
+    setDraft(index === null ? [...rows, value] : rows.map((row, i) => (i === index ? value : row)));
 
   return (
     <Section className={className}>
       <SectionHeader
         title="Model aliases"
-        description="A stable name for a model, so a client survives an id or provider change."
         meta={dirty ? <Badge variant="secondary">Unsaved changes</Badge> : null}
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={add}>
+            <Button variant="outline" size="sm" onClick={() => setEditing({ index: null })}>
               <Plus className="size-3.5" />
               Add alias
             </Button>
@@ -135,105 +132,201 @@ export function AliasesSection({ className }: { className?: string }) {
       ) : isLoading ? (
         <Skeleton className="h-20 w-full" />
       ) : rows.length === 0 ? (
-        <Empty className="border py-12">
+        /*
+         * No second "Add alias" button here: the header already has one, two buttons
+         * for the same action 200px apart is what made this page look unplanned.
+         */
+        <Empty className="w-full border py-12">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <Tag className="size-4" />
             </EmptyMedia>
             <EmptyTitle>No aliases yet</EmptyTitle>
             <EmptyDescription>
-              Add one and a client can send "model": "fast" instead of a provider's id.
+              A client can then send "model": "fast" instead of a provider's id.
             </EmptyDescription>
           </EmptyHeader>
-          <EmptyContent>
-            <Button variant="outline" size="sm" onClick={add}>
-              <Plus className="size-3.5" />
-              Add alias
-            </Button>
-          </EmptyContent>
         </Empty>
       ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+        <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
           {rows.map((row, i) => (
-            <div key={i} className="grid gap-3 p-3 sm:grid-cols-12 sm:items-end">
-              <div className="space-y-1.5 sm:col-span-3">
-                <Label className="text-xs" htmlFor={`alias-name-${i}`}>
-                  Alias
-                </Label>
-                <Input
-                  id={`alias-name-${i}`}
-                  value={row.alias}
-                  placeholder="fast"
-                  onChange={(e) => update(i, { alias: e.target.value })}
-                />
+            <div key={i} className="flex items-center gap-2 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="font-mono text-sm font-medium">{row.alias || "unnamed"}</span>
+                  <span aria-hidden className="text-xs text-muted-foreground">
+                    →
+                  </span>
+                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                    {row.target || "no target"}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline" className="text-[11px]">
+                    {row.provider ?? "Any provider"}
+                  </Badge>
+                </div>
               </div>
-              <div className="space-y-1.5 sm:col-span-4">
-                <Label className="text-xs" htmlFor={`alias-target-${i}`}>
-                  Target model
-                </Label>
-                <Input
-                  id={`alias-target-${i}`}
-                  value={row.target}
-                  placeholder="qwen3.8-flash"
-                  list={`alias-models-${i}`}
-                  onChange={(e) => update(i, { target: e.target.value })}
-                />
-                <datalist id={`alias-models-${i}`}>
-                  {(data?.models ?? []).map((m) => (
-                    <option key={`${m.provider}:${m.id}`} value={m.id}>
-                      {m.provider} · {m.name}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-              <div className="space-y-1.5 sm:col-span-3">
-                <Label className="text-xs">Pin to provider</Label>
-                <Select
-                  items={providerItems}
-                  value={row.provider ?? ANY_PROVIDER}
-                  onValueChange={(value) =>
-                    update(i, { provider: value == null || value === ANY_PROVIDER ? null : value })
-                  }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Any capable provider" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ANY_PROVIDER}>Any capable provider</SelectItem>
-                    {(data?.providers ?? []).map((p) => (
-                      <SelectItem key={p} value={p}>
-                        {p}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex items-center justify-end gap-2 pb-1 sm:col-span-2">
-                <Switch
-                  checked={row.enabled}
-                  onCheckedChange={(checked) => update(i, { enabled: checked })}
-                  aria-label={`Enable alias ${row.alias || i + 1}`}
-                />
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={() => remove(i)}
-                  aria-label={`Delete alias ${row.alias || i + 1}`}
-                >
-                  <Trash2 className="size-3.5" />
-                </Button>
-              </div>
+              <Switch
+                checked={row.enabled}
+                onCheckedChange={(checked) => update(i, { enabled: checked })}
+                aria-label={`Enable alias ${row.alias || i + 1}`}
+              />
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setEditing({ index: i })}
+                aria-label={`Edit alias ${row.alias || i + 1}`}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setDraft(rows.filter((_, index) => index !== i))}
+                aria-label={`Delete alias ${row.alias || i + 1}`}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
             </div>
           ))}
         </div>
       )}
 
-      <SectionNote>
-        An alias cannot shadow a real model id, and it cannot point at another alias: a chain
-        would need following, and a cycle between two would deadlock routing. Every alias needs a
-        name and a target.
-      </SectionNote>
+      {editing ? (
+        <AliasEditor
+          key={editing.index ?? "new"}
+          initial={editing.index === null ? null : rows[editing.index]}
+          models={data?.models ?? []}
+          providers={data?.providers ?? []}
+          onCancel={() => setEditing(null)}
+          onApply={(value) => {
+            apply(editing.index, value);
+            setEditing(null);
+          }}
+        />
+      ) : null}
     </Section>
-  )
+  );
 }
 
+const EMPTY_ALIAS: Alias = { alias: "", target: "", provider: null, description: null, enabled: true };
+
+/**
+ * The alias form, in a responsive sheet.
+ *
+ * No snap points: three fields are shorter than half a screen, so the sheet opens at
+ * its content height and stops where it is. A stop at 60% would be a second place for
+ * the same form to sit, with nothing gained by dragging between them.
+ *
+ * The form is seeded on mount and the component is keyed by the row index, so opening
+ * a different alias can never show the previous one's values.
+ */
+function AliasEditor({
+  initial,
+  models,
+  providers,
+  onCancel,
+  onApply,
+}: {
+  initial: Alias | null;
+  models: AliasPayload["models"];
+  providers: string[];
+  onCancel: () => void;
+  onApply: (value: Alias) => void;
+}) {
+  const [form, setForm] = useState<Alias>(initial ?? EMPTY_ALIAS);
+  const set = (patch: Partial<Alias>) => setForm((prev) => ({ ...prev, ...patch }));
+  const listId = "alias-model-suggestions";
+
+  const submit = () => {
+    if (!form.alias.trim() || !form.target.trim()) {
+      toast.error("An alias needs a name and a target");
+      return;
+    }
+    onApply({
+      ...form,
+      alias: form.alias.trim(),
+      target: form.target.trim(),
+      provider: form.provider === ANY_PROVIDER ? null : form.provider,
+    });
+  };
+
+  return (
+    <ResponsiveDialog open onOpenChange={(open) => !open && onCancel()}>
+      <ResponsiveDialogContent className="sm:max-w-md">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>{initial ? "Edit alias" : "Add alias"}</ResponsiveDialogTitle>
+        </ResponsiveDialogHeader>
+
+        {/* The body pads for the drawer and not for the dialog, which already does. */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <div className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="alias-name">Alias</Label>
+              <Input
+                id="alias-name"
+                value={form.alias}
+                placeholder="fast"
+                onChange={(e) => set({ alias: e.target.value })}
+                className="font-mono"
+              />
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="alias-target">Target model</Label>
+              <Input
+                id="alias-target"
+                value={form.target}
+                placeholder="qwen3.8-flash"
+                list={listId}
+                onChange={(e) => set({ target: e.target.value })}
+                className="font-mono"
+              />
+              <datalist id={listId}>
+                {models.map((model) => (
+                  <option key={`${model.provider}:${model.id}`} value={model.id}>
+                    {model.provider} · {model.name}
+                  </option>
+                ))}
+              </datalist>
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label>Pin to provider</Label>
+              <Select
+                items={[
+                  { value: ANY_PROVIDER, label: "Any capable provider" },
+                  ...providers.map((p) => ({ value: p, label: p })),
+                ]}
+                value={form.provider ?? ANY_PROVIDER}
+                onValueChange={(value) =>
+                  set({ provider: value == null || value === ANY_PROVIDER ? null : value })
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Any capable provider" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ANY_PROVIDER}>Any capable provider</SelectItem>
+                  {providers.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+
+        <ResponsiveDialogFooter>
+          <Button variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button onClick={submit}>{initial ? "Apply" : "Add"}</Button>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  );
+}
