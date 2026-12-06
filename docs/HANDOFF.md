@@ -31,8 +31,9 @@ the invariants, `FEATURES.md` holds the dated proof, this file holds *where the 
 
 **Two origins, which is the round that just finished.** `console` on 3000 and `chat` on 3100, one image
 (`waypoint-web`), two nginx main configs, one sign-in each. `apps/web/nginx/console.conf` serves
-`index.html` and has no `/chat` proxy at all; `apps/web/nginx/chat.conf` serves `chat.html`, answers
-`location = /` with a 301 to `/chat`, and never serves `index.html`. Both include
+`index.html` at `/` and has no `/chat` proxy at all; `apps/web/nginx/chat.conf` serves `chat.html`
+at `/` and never serves `index.html`. Neither origin has a path prefix: they are two hostnames, so
+each shell owns its root. Both include
 `apps/web/nginx/proxies.conf` (`/api`, `/v1`, `/v1beta`, `/cap`, `/mcp/*`) because both need them.
 `docker-entrypoint.d/40-document-origins.sh` writes `origins.js` from `CONSOLE_ORIGIN` / `CHAT_ORIGIN`
 at container start, and `apps/web/src/lib/origins.ts` reads it before the bundle runs
@@ -47,11 +48,13 @@ renders it as a `Select` generated from the registry. Live: `{"provider":"cap","
 
 **The datastores are two containers, not three.** `cap-redis` is gone: Cap points at `redis://redis:6379/1`, the gateway's leases and pub/sub stay in db 0, and the single `redis` service now runs `--appendonly yes` with a `redis_data` volume. The old `cap_redis_data` volume was migrated key by key (`MIGRATE … COPY REPLACE`), then deleted after a full `--force-recreate` of `redis` proved the 16 keys and the site key survived. AGENTS.md section 7 and trap 31 carry the reasoning; FEATURES.md carries the dated evidence.
 
+**The MCP page is a list, not a table.** Console `/mcp` shows one row per server: transport tile, name with a `Local`/`Remote` badge, the endpoint as a click-to-copy line, tool count plus reachability dot, one `enabled` switch, and an options menu (Settings, Copy endpoint, Check now, Remove). The app header carries `Connect` and a bulk check button. Model access moved from a table column to a switch in the dialog, with a `Model` badge left in the row so the flag stays visible. The dialog takes arguments and environment variables as repeated rows (env masked until revealed) instead of two text mini-languages, and a remote server carries credentials: bearer token, basic auth, custom prefix, as-entered, or a header map, stored in `McpServer.auth` and never returned to the dashboard (the API sends an `authInfo` summary). OAuth for remote servers is built as a redirect flow into DB-backed single-use state (`mcp_oauth_states`): discovery via RFC 9728 + RFC 8414, dynamic client registration, PKCE S256 as a hard gate, RFC 8707 `resource` on both requests, and a lazy refresh at the transport's single outbound choke point. The callback is unauthenticated by design (the state row is what authenticates it) and always redirects into `/mcp?oauth=…` on the console origin. The callback URL follows the request's own origin (`Host` + `X-Forwarded-Proto` through nginx), falling back to `CONSOLE_ORIGIN` and then to `MCP_OAUTH_REDIRECT_URI` when set explicitly, so a deployment on a real hostname no longer registers a localhost callback. No live provider has been contacted yet. The row's tool count opens a `ResponsiveDialog` (Drawer with snap points `[0.5, 0.92]` on mobile, Dialog on desktop) listing the server's tools with `name: type` parameter chips, fetched on open from `GET /mcp/:id/tools`. The server form itself is a `ResponsiveDialog` (drawer with a 0.92 snap point on mobile, dialog on desktop) with a scrollable body and a fixed footer. The per-server page is not built yet.
+
 **SSO survives the split.** `OIDC_REDIRECT_URI` is a comma-separated list and
 `redirectUriFor(config, origin)` in `apps/api/src/services/oidc-config.ts` picks the callback for the
 origin the flow started on, so a chat login no longer completes on the console origin.
 
-**The request path, agent loop, python sandbox, web search, prompt cache, aliases, budgets, webhooks,
+**The request path, agent loop, python sandbox, web search, aliases, budgets, webhooks,
 audit and scheduled tasks are unchanged and were green before this round** (`AGENTS.md` sections 6 and 9
 describe the invariants; `FEATURES.md` carries the dated evidence for each).
 
@@ -81,12 +84,12 @@ Ran 226 tests across 20 files. [2.88s]
 
 Hand-checked, not automated:
 
-- `:3000/console` → `<title>Waypoint</title>` + `assets/index-kx8eaix0.js`; `:3000/chat` → the **console** document; `:3100/chat` → `<title>Waypoint Chat</title>` + `assets/chat-Cy3_07JA.js`; `:3100/console` → the **chat** document; `:3100/` → 301.
+- `:3000/` → `<title>Waypoint</title>`; `:3000/providers`, `:3000/mcp`, `:3000/console` → 200 (the SPA redirects `/console/*` to the bare path client-side); `:3100/` → `<title>Waypoint Chat</title>` with **no** `Location` header; `:3100/chat` → 200 (the SPA redirects it).
 - Both documents answer `Cache-Control: no-store`; `/origins.js` on both containers names
   `http://localhost:3000` and `http://localhost:3100`; no built bundle contains either literal.
 - `/api/health` reports `api: ok`, `database: ok`, `console: ok`, `chat: ok`, the last two on their own
-  origins (`WEB_ORIGIN=http://console:80`, `CHAT_WEB_ORIGIN=http://chat:80/chat`).
-- In Chrome at `http://127.0.0.1:3100/chat`: the chat origin redirects to its own `/login`, sets
+  origins (`WEB_ORIGIN=http://console:80`, `CHAT_WEB_ORIGIN=http://chat:80`), both probed at `/`.
+- In Chrome at `http://127.0.0.1:3100/`: the chat origin redirects to its own `/login`, sets
   `document.documentElement.dataset.document === "chat"`, and holds an empty `persist:waypoint-auth`
   (it cannot see the `127.0.0.1:3000` session). No console errors on load.
 - Cloudflare siteverify round trip was checked earlier with Cloudflare's public test keys

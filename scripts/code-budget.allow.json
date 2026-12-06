@@ -148,8 +148,8 @@
     },
     {
       "file": "apps/api/src/services/provider.ts",
-      "lines": 1163,
-      "reason": "→ provider/{stream-once,routing-policy,capable-accounts,alias-resolve,gateway-guards,usage-normalize}.ts"
+      "lines": 1072,
+      "reason": "→ provider/{stream-once,routing-policy,alias-resolve,gateway-guards,usage-normalize}.ts"
     },
     {
       "file": "apps/api/src/services/quota.ts",

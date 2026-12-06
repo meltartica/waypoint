@@ -39,7 +39,7 @@ controls shipped in the first place.
 | T2-3 | Streaming for gemini, xiaomi_mimo, deepseek_web | 2 | done | n/a (adapters) | DONE |
 | T2-4 | Codex tool calls | 2 | done | n/a (adapter) | DONE |
 | T2-5 | Batch API | 2 | removed | removed | CUT - see "Scope cut" at the end |
-| T2-6 | Prompt cache (exact match only) | 2 | done | done | DONE - the semantic layer was cut, see "Scope cut" at the end |
+| T2-6 | Prompt cache (exact match only) | 2 | removed | removed | CUT - both layers, see the 2026-12-05 round and "Scope cut" at the end |
 | T3-1 | Request replay / retry with another model | 3 | done | done | DONE |
 | T3-2 | Usage export (the invoice view was cut) | 3 | done | done | DONE - see "Scope cut" at the end |
 | T3-3 | Key rotation with grace window + per-key usage | 3 | done | done | DONE |
@@ -552,7 +552,7 @@ gateway changed.
 | Embeddings (T2-1) | `POST /v1/embeddings`, `GET /v1/embeddings/models`, the Embeddings page, `Adapter.embed` on the OpenAI, Mistral and Gemini adapters, `EmbedRequest`/`EmbedResponse`, `embeddings-compat.ts`, `providerService.embed()` | The provider capability filter (`isChatModel`) still keeps embedding-only models out of the routable list, so a catalogue full of `mistral-embed-*` is unaffected |
 | Batch API (T2-5) | `/v1/files`, `/v1/batches*`, the boot worker, the `BatchFile`/`BatchJob`/`BatchItem` tables, the `batch.completed`/`batch.failed` webhook events, the Batches page | The `requests` row shape and the routing path are untouched, so nothing that reads usage had to change |
 | Invoice (T3-2, half) | `buildInvoice()` and `GET /tokens/invoice`, `GET /tokens/invoice/months`, the Invoice page | `GET /tokens/export` (CSV and JSON, streamed, keyset-paginated) is KEPT: same service, and it is the reason `services/billing.ts` still exists |
-| Semantic prompt cache (T2-6, half) | `CACHE_SEMANTIC_THRESHOLD`, `CACHE_EMBED_MODEL`, `cosineSimilarity()` and the semantic scan, `PromptCacheEntry.embedding` and `.semanticHits`, the semantic counters on the dashboard card | Exact-match caching is KEPT and unchanged: the `sha256` of the normalised request, `temperature: 0` only. `PromptCacheEntry` is now one row per request hash and one indexed read |
+| Semantic prompt cache (T2-6, half) | `CACHE_SEMANTIC_THRESHOLD`, `CACHE_EMBED_MODEL`, `cosineSimilarity()` and the semantic scan, `PromptCacheEntry.embedding` and `.semanticHits`, the semantic counters on the dashboard card | Exact-match caching survived this cut for a while - one row per `sha256` of the normalised request, `temperature: 0` only - and was then removed too: it fired zero times in a month (see the 2026-12-05 round) |
 
 Two consequences worth recording:
 
@@ -2913,3 +2913,3274 @@ Verified:
 What is still true and unchanged: Cap keeps its site keys forever, so the **`docker compose down -v`
 that drops `redis_data` still breaks the login page** with the same message. A site key is
 configuration, not request state.
+
+## Round: the MCP page is a list of servers, not a table of columns - 2026-12-05
+
+The page rendered seven sortable columns (`Name`, `Transport`, `Endpoint`, `Status`, `Enabled`,
+`Model access`, `Actions`) for a thing that has four facts worth scanning: what it is, whether it is
+local or remote, its address, and whether it may be used. Sorting a list of two servers was never the
+job.
+
+The new shape, one row per server: a transport tile (terminal for local, globe for remote), the name
+with its badge, the description under it, the endpoint as a click-to-copy mono line, then the tool
+count with its reachability dot, then one switch, then the options menu.
+
+- **Local / Remote, never stdio / http.** Those are the wire protocols. They had already been
+  relabelled in the create dialog but the table still printed the stored value, so the same server
+  read as "Local" while being added and "stdio" while listed.
+- **Arguments and environment variables are repeated rows**, not a space-separated string and a
+  `KEY=value` textarea. The old fields made the operator learn two mini-languages to configure one
+  server, and both failed silently: a stray space inside a path became two arguments, and a line
+  without `=` became nothing. A row can only be wrong in a way the field shows. Environment values
+  are masked until the eye is clicked, because they are usually credentials.
+- **One switch in the row means `enabled`** (external clients may reach `/mcp/<slug>`). Model access
+  is now a switch in the dialog, and the row keeps a `Model` badge so the one security-relevant flag
+  stays visible without a column. Two switches side by side was the reason the old table read as a
+  settings dump.
+- `GET /mcp/check-all` survives as an icon button in the page header; "Check now" moved into each
+  row's menu. The app header already prints "MCP Servers", so the page does not repeat it in an
+  `<h1>` and the header slot carries Connect.
+- `apps/api/src/routes/mcp-schema.ts` is new: `slugSchema`, `serverSchema` and `toRecord` moved out
+  of `routes/mcp.ts`, whose allowlist entry records exactly that direction. The move is what keeps
+  `check:budget` green while the description rules are added (the file is allowlisted at 381
+  non-blank lines and debt may only shrink).
+- `apps/api/tests/mcp-schema.test.ts` (5 checks) pins the two decisions that are not mechanics:
+  `invocable` defaults to **false** (a model's choice must not spawn a process nobody opted into)
+  while `enabled` defaults to true, and a description over 280 characters is rejected.
+
+Verified live after `docker compose up -d --build api console chat`:
+
+- `waypoint-migrate-1` applied the column: "Your database is now in sync with your Prisma schema.
+  Done in 135ms"; `information_schema.columns` reports `description | text | YES`.
+- The dialog lost every explanatory line it had (the served-at hint, the slug-rename warning, the
+  argument and env format notes), and Type now shares a row with Command/URL. Nothing in it explains
+  the row UI, because the row UI explains itself.
+- Both existing rows kept their status and counts (Filesystem 16 tools, shadcn/ui 7 tools, both
+  `ok`, both `invocable`), so the list renders real rows that predate this page.
+- The served document loads a fresh `assets/index-*.js` that contains the new copy: "Add argument",
+  "Environment variables", "Let models call this server".
+- `GET /api/mcp` answers 401 unauthenticated and the API logs no errors on boot.
+- `bun run verify`: 231 pass / 0 fail across 21 files; `check:budget` 168 files, 0 fail, 21 warn.
+
+**Not verified: a signed-in visual pass.** The layout was checked as built code and as markup in the
+bundle, not in a browser session with credentials; the row at narrow widths and the dialog's
+description field have not been seen rendered.
+
+## Round: remote MCP servers can hold credentials, and the dashboard never sees them - 2026-12-05
+
+A remote MCP server behind an API key had exactly one way in: none. The transport sent `Content-Type`,
+`Accept`, `MCP-Protocol-Version` and a session id, so every authenticated endpoint answered 401 and the
+server read as broken.
+
+**Five shapes, because five is what servers ask for**: bearer token, HTTP basic, a token under a custom
+scheme (`Token <value>`), a value sent exactly as typed, and an arbitrary header map. Stored as one
+nullable `auth` JSON column, shaped by a zod discriminated union so `basic` cannot be saved without a
+password and `bearer` cannot be saved without a token.
+
+**The secret never leaves the server.** `publicServer()` replaces `auth` with an `AuthSummary` (mode,
+plus the username or scheme, plus header NAMES) before any response, and the raw row is spread into a
+response nowhere. `GET /mcp`, `POST /mcp`, `PATCH /mcp/:id` and `POST /mcp/:id/probe` all go through it.
+Without that, `mcp.view` was a credential reader for every remote server, which is the same class of bug
+as a secret in a list endpoint.
+
+**The edit form works by difference, not by round-trip.** Because the browser never receives the secret,
+the form seeds the non-secret parts and leaves secrets blank; `touched` (a change to any auth control)
+decides whether an `auth` field is sent at all, so "save" without touching credentials keeps them, and
+`auth: null` is the explicit "forget it" (`Prisma.DbNull`, because a plain `null` is JSON null and leaves
+the token in force).
+
+**Precedence is a rule, not a call site.** `mcpRequestHeaders()` spreads credentials FIRST, so a custom
+header map cannot override `Content-Type`, `Accept`, `MCP-Protocol-Version` or the session id. An override
+breaks streamable HTTP in a way that reads as a broken server.
+
+**Header injection is refused on write.** A header name must be an RFC 7230 token and no value may contain
+CR or LF; a violation is a 400 with the offending name, not an escaped header.
+
+**Credentials are validated on both write paths through one function** (`authProblem`), and rejected on a
+stdio server (400): a local server receives its secrets through `env`, so an `auth` there would be a
+stored token nothing sends.
+
+Verified: `apps/api/tests/mcp-auth.test.ts` (9 checks: per-mode headers, UTF-8 basic auth through Buffer
+rather than btoa, garbage-column tolerance, protocol-header precedence, no secret in any summary, CRLF
+rejection); `bun run test` 239 pass / 0 fail across 22 files; `check:budget` 171 files, 0 fail, 21 warn;
+`cargo test -p wp-db --offline` 104 pass with `auth JSONB` added to the init migration. Live:
+`docker compose up -d --build api console chat`, `migrate` reports "in sync", `information_schema`
+shows `mcp_servers.auth | jsonb`, `/api/mcp` answers 401 unauthenticated, and the served bundle contains
+every new label ("Authentication", "Bearer token", "Basic auth", "Custom prefix", "As entered",
+"Headers (JSON)", "Stored. Leave blank to keep.").
+
+**OAuth was deliberately NOT built**, and the reason is the spec, not the effort. Per MCP 2025-11-25
+authorization: a client MUST discover the authorization server via `WWW-Authenticate: Bearer
+resource_metadata="…"` (or the RFC 9728 well-known URIs), MUST register dynamically, MUST implement PKCE
+with `S256` and MUST refuse to proceed when `code_challenge_methods_supported` is absent, MUST send
+`resource` (RFC 8707) on both the authorization and token requests, and MUST send
+`Authorization: Bearer <token>` on every request with the token never in the query string. That is a
+redirect flow with per-origin callback URLs and token refresh, not a field in a dialog. A "Sign in" button
+without it would be a control with no reader, and there is no OAuth-protected MCP server here to verify
+against. It is the next slice, and it needs a decision on the callback origin.
+
+**Not verified: a signed-in visual pass**, and no live remote server with credentials was called: the two
+registered servers are local stdio ones. The header build is proven by unit test, not by a 200 from a
+third party.
+
+## Round: OAuth for remote MCP servers, which is a flow and not a field - 2026-12-05
+
+The previous round gave a remote server credentials. OAuth is the case those five modes cannot express: the
+token is not something an operator has, it is something a provider issues after a redirect.
+
+Built against MCP 2025-11-25 `basic/authorization` (read through Context7 rather than from memory), which
+defers to RFC 9728 (protected resource metadata), RFC 8414 (authorization server metadata), RFC 7591
+(dynamic client registration) and RFC 8707 (resource indicators). What that turned into:
+
+- **Discovery is two documents, in a fixed order.** The 401's `WWW-Authenticate: Bearer
+  resource_metadata="…"` names the protected-resource document; when it is absent the client must fall back
+  to the well-known URI derived from the MCP endpoint's PATH first, then the origin root. Both are
+  implemented (`protectedResourceCandidates`), and the header parser is hand-written because a URL can
+  contain a comma and a naive split truncates exactly the value being looked for.
+- **PKCE S256 is a gate, not a preference.** A provider whose metadata omits
+  `code_challenge_methods_supported`, or lists only `plain`, is refused with a message saying so. Continuing
+  would look like it worked.
+- **`resource` is sent on both requests.** Canonical form (scheme, host, path; no query, no fragment) per
+  RFC 8707, on the authorization request and again on the code exchange and the refresh.
+- **The client is registered, not assumed.** `registration_endpoint` → RFC 7591 POST with
+  `token_endpoint_auth_method` chosen from what the provider advertises (`client_secret_post` when allowed,
+  otherwise `none`).
+- **The pending flow is a database row** (`mcp_oauth_states`), like `OidcState`, because the callback can
+  land on another replica. It is deleted on first use whether or not the exchange succeeds, so a replayed
+  state finds nothing to redeem.
+- **Refresh is lazy.** `outboundHeaders()` is the single outbound choke point, so that is where an expiring
+  OAuth token is refreshed (60s leeway, absolute `expiresAt` in epoch ms). A failed refresh returns the
+  expired token rather than throwing, so the failure is a visible 401, not a broken chat turn.
+- **The callback is unauthenticated by design.** The browser arrives with no dashboard session; what
+  authenticates it is the single-use state row. It always answers with a redirect into the dashboard and
+  carries a short reason CODE, never the provider's message, because that lands in a URL.
+- **The token still never reaches the browser.** `describeAuth` reports mode `oauth` plus the authorization
+  server's host.
+
+Verified live (no external provider exists here, so this is the paths, not a real grant):
+
+- `migrate` applied the new table; `\d mcp_oauth_states` shows the 14 columns including `code_verifier`,
+  `resource`, `token_endpoint`, `client_id`, `client_secret`.
+- `GET /api/mcp/oauth/callback?state=abc` → 302 `…/console/mcp?oauth=error&reason=missing_code`.
+- `GET …/callback?state=nope&code=x` → 302 `…?oauth=error&reason=bad_state` (the state row is the check, not
+  the code).
+- `GET …/callback?error=access_denied&state=nope` → 302 `…?oauth=denied`.
+- `POST /api/mcp/x/oauth/start` unauthenticated → 401; route order is proven by the callback reaching the
+  OAuth router rather than the public `/:slug` proxy (which would have answered 406).
+- `CONSOLE_ORIGIN=http://localhost:3000` inside the api container, so the callback URL is the operator's
+  origin and not the container's.
+- Served bundle contains "OAuth sign-in", "Save and sign in", "Reconnect", "MCP server connected",
+  "Sign-in was cancelled", "That sign-in expired. Start it again.".
+- `apps/api/tests/mcp-oauth.test.ts` (11 checks: canonical resource, both well-known orders, the comma in a
+  URL, PKCE refusal, endpoint presence, registration nullability, challenge = sha256(verifier)).
+- `bun run test` 250 pass / 0 fail across 23 files; `check:budget` 175 files, 0 fail; `cargo test -p wp-db
+  --offline` 104 pass after adding the table to the port's snapshot (31 tables, 52 indexes).
+
+**Not verified: a real authorization server.** Discovery, registration and the code exchange are exercised by
+unit test on their pure parts and by the callback's error paths, but no provider was contacted. The first
+real integration will be the first time the DCR request and the token response are read from a live server.
+Also not verified: a signed-in visual pass of the dialog's OAuth mode.
+
+## Round: the tool count opens a sheet, a drawer on a phone - 2026-12-05
+
+The list row said "16 tools" as text. The number was the single most interesting fact on the row and it
+was unclickable, and what those tools ARE lived nowhere: the count came from the health check and the
+definitions were only ever assembled for the model, prefixed with `mcp__<slug>__` and stripped of anything
+a human would read.
+
+- **New route `GET /mcp/:id/tools`** (`mcp.view`) does the real `initialize` + `tools/list` round trip and
+  passes `inputSchema` through untouched. It is a separate call from the list because listing tools can
+  spawn a process, and the list must stay fast; the count in the row remains the cached health result. The
+  three failure shapes are distinct 502s (`HANDSHAKE_FAILED`, `TOOLS_FAILED`, `UNREACHABLE`) rather than an
+  empty array, because an empty sheet reads as "this server has no tools".
+- **The sheet is the project's existing `ResponsiveDialog`**, which is Base UI `Drawer` below 768px and
+  `Dialog` above it. Snap points are `[0.5, 0.92]`: half height to scan tool names, near-full to read a
+  long description. No new primitive was written and nothing was forked - the drawer's swipe handle, its
+  backdrop-dismiss gesture and its snap points are exactly the parts a hand-rolled "panel" would have lost.
+- **Parameter chips are summarised, not dumped.** `toolParams()` reads `properties` + `required` and
+  renders `name: type`, with arrays as `string[]`, enums as `"read" | "write"`, required ones as secondary
+  badges. It is depth-limited: a schema is untrusted input from a remote server, and a 40-deep `items`
+  chain must not reach the renderer.
+- **The count is the trigger.** On an `ok` row the counter is a button; an unreachable server keeps a plain
+  label, because there is nothing to open and a dead button is worse than no button.
+- Tool rows are fetched only when the sheet opens (`enabled: open`, `retry: false`), so a page full of rows
+  spawns nothing until asked, and a failing server reports its message instead of retrying a ladder.
+
+Verified live, inside the `api` container so the real spawn path runs (the host cannot: the Filesystem
+server's argument is a container path, `docker exec` of a host-run script failed with "None of the
+specified directories are accessible", which is the correct failure and not a bug):
+
+```
+filesystem: init=ok list=16 tools
+  read_file        path: string, tail: integer, head: integer
+  read_text_file   path: string, tail: integer, head: integer
+shadcn-ui:  init=ok list=7 tools
+  list_items_in_registries   registries: array, types: array, limit: number, offset: number
+```
+
+Also: `GET /api/mcp/x/tools` unauthenticated → 401; the OAuth callback still 302s after the router moved to
+`routes/mcp-detail.ts`; the console bundle carries "Asking the server what it can do", "Could not list
+tools", "This server advertises no tools." and "no arguments"; the drawer itself ships in the shared chunk
+(`Login-*.js` has `drawer-swipe-handle`/`drawer-viewport`, the CSS has `--drawer-swipe-progress` and
+`--drawer-snap-point-offset`). `apps/web/tests/mcp-tools.test.ts` (6 checks) pins the summariser.
+`bun run verify` 256 pass / 0 fail across 24 files; `check:budget` 175 files, 0 fail.
+
+**Not verified: a visual pass at a phone width**, so the snap points are proven wired, not proven pleasant.
+Also noticed and left alone: `hooks/use-mobile.ts` and `use-mobile.tsx` are byte-identical duplicates;
+`.ts` wins resolution, so the drawer's branch is correct either way.
+
+## Round: the phone row gave the name back, and the refresh moved beside the bell - 2026-12-05
+
+Two things the first screenshot of the real MCP page showed that the markup review had not.
+
+- **The name was cut to "F..." at phone width.** The badges are `shrink-0` and inline, so at ~360px of
+  row they won over the only thing that identifies the row. They now sit in a group with
+  `basis-full @[26rem]/row:basis-auto`: their own line below 26rem of ROW width, inline above it. No
+  duplication and no conditional rendering, so the DOM still reads name, badges, endpoint.
+- **The tool count drops the word "tools" below 22rem**, keeping the dot and the number, which is what
+  buys the name its last ~30px. The suffix uses `hidden @[22rem]/row:inline`, so it is a CSS decision
+  rather than a second render path.
+- **The refresh moved to the right of Connect**, i.e. immediately left of the notification bell, where
+  the header's always-present controls live. The slot already sits there, so this is a reorder, not a
+  second slot.
+
+Both breakpoints are CONTAINER queries, not viewport ones: the same row is in a narrow pane with the
+sidebar open and a wide one with it collapsed at the same window size, which is the rule `section.tsx`
+already sets for this app.
+
+Verified as built: the served bundle carries `@container/row`, `@[22rem]/row:inline` and
+`@[26rem]/row:basis-auto`, and the compiled CSS contains
+`@container row (min-width:26rem){…flex-basis:auto}` and
+`@container row (min-width:22rem){…display:inline}` - a variant that silently failed to compile would
+render as "badges always inline", which is the bug being fixed.
+
+**Not verified: pixels on a phone.** The rules are proven present and correct; whether 26rem is the right
+stop is a judgement that needs the device.
+
+## Round: the MCP form became a drawer, and quota became cards - 2026-12-05
+
+**The MCP server form is a responsive shell.** It was a `Dialog` at every width, which on a phone floated
+a card over a screen it could fill and put the Connect button in a thumb-hostile corner. It is now
+`ResponsiveDialog` - Base UI `Drawer` below `md`, `Dialog` above - with `snapPoints={[0.92]}`: a form this
+long opens near-full, scrolls its own body, and keeps its footer reachable. One padding rule makes the two
+shells agree: the scroller is `px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0`, because the drawer's content has no
+padding while the dialog's has `p-4`, and `DialogFooter` bleeds to the content edge (`-mx-4`) while
+`DrawerFooter` does not.
+
+**The tools drawer title is centred**, matching its already-centred count. `justify-center md:justify-start`
+rather than a second copy of the shell rule: the shell switch IS the `md` breakpoint.
+
+**Quota lost its second headline and its table.** Three separate complaints, one cause: the page said the
+same thing twice and then made the reader assemble the answer from a row.
+
+- The in-page `Subscription Quota` heading and its lede are gone. The app header already prints "Quota".
+- Refresh is now an icon-only ghost button in the header slot, immediately left of the notification bell,
+  exactly as on the MCP page (where it is the rightmost control in that slot).
+- `Copy quota snapshot` is removed from every quota card.
+- The usage table is cards. Cost, requests and the token split are four facts about ONE provider, so a
+  seven-column table asked the reader to hold a row in their head to answer "what did this one cost".
+  Each card has the provider's logo (`ProviderTile`), the cost as the figure, `N requests` under the name,
+  and a divided block of input/output/cache-read/cache-write - the same anatomy as the quota cards beside
+  it, so the page has one card language instead of a grid and a table.
+- Sortable headers went with the table; cards are ordered by cost, descending, which is the only ordering
+  this page ever needed (the expensive one first).
+- The `All time · 1,094 requests · $2.23 · 42 unpriced` line is gone, and its two surviving facts moved
+  onto the card where the number they qualify is: `N requests` under the name, `N unpriced` (or
+  `all priced`) under the cost.
+
+Verified as built (`assets/index-B4KdqLgt.js`): present - `Refresh quota`, `all priced`, `Cache read`,
+`justify-center gap-2 md:justify-start`; absent - `Copy quota snapshot`, `Subscription Quota`, `All time ·`,
+`Quota JSON copied`, `publish no remaining-allowance API`. `bun run lint` clean in six workspaces,
+`bun run test` 256 pass / 0 fail, `check:budget` 176 files 0 fail. Console and chat rebuilt.
+
+**Not verified: a signed-in visual pass** of the drawer form or the quota cards. The claim is that the
+pieces are wired and the removed copy is gone from the served bundle, not that the result looks right.
+
+## Round: the catalogue fits a phone, and aliases moved into a sheet - 2026-12-05
+
+**The catalogue page had a table that only worked on a desktop.** Eight columns behind a 900px floor: on a
+phone you saw the model and the provider, and price in, price out, the cache rates and every capability icon
+scrolled off the side - i.e. everything that differs between two models. It is now one row per model, two
+lines, no horizontal scroll:
+
+```
+[logo] Beam Contributor                      [switch]
+       beam-contributor · OpenCode Go · in $0.00 out $0.00 · 🧠 🛠
+```
+
+- The provider joins the identity line only at `@[26rem]/model` of ROW width; below that it moves to the
+  facts line. Cache rates appear at `@[32rem]/model`. Container queries, because the same row is narrow
+  beside an open sidebar and wide beside a collapsed one at the same window size.
+- The id is a copy button rather than text with a hover-only icon: on a touch screen there is no hover, so
+  the copy affordance was unreachable.
+- Pagination moved into the list (25 per page, prev/next, "Page 1 of 10") because the catalogue is 230
+  models and rendering all of them buried the aliases below.
+- **Sorting was dropped with the table.** The useful order is "the one I am looking for", which the search
+  box and the provider filter already answer; two sortable headers were doing less than they cost.
+
+**The page header was crushed on a phone.** The search box plus the provider select were wider than the
+header, and the flexbox resolved that by shrinking the page name to "M...". Both controls now live in the
+BODY below `sm` and portal into the header above it: same component, same state, two mounts. The section
+description ("Every model this gateway can route...") is gone - three lines above the list it describes.
+
+**Aliases are rows plus a sheet.** The old layout was a grid of live inputs per alias, four fields stacked
+per row on a phone with no visible boundary between records. Now each row is read-only (alias → target,
+provider badge, enabled switch, edit, delete) and the editor is a `ResponsiveDialog`: a drawer at its own
+content height on a phone (three fields are shorter than half a screen, so snap points would only be a second
+place for the same form to sit), a dialog on a desktop, seeded on mount and keyed by row index so opening a
+different alias cannot show the previous one's values. The whole-array PUT is unchanged, so the sheet edits
+a draft and the section still says "Unsaved changes" until Save.
+
+Verified as built (`assets/index-CUxuRaWX.js`): present `Search models`, `Add alias`, `Unsaved changes`,
+`no target`, `Pin to provider`, `Apply`, `cache`; absent `A stable name for a model`, `An alias cannot
+shadow`, `Every model this gateway can route`, `Copy model ID`. `bun run lint` clean in six workspaces,
+`bun run test` 256 pass / 0 fail, `check:budget` 176 files 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass**, and note that `apps/web/src` is outside `check:budget`'s scan roots (only
+`apps/web/tests` is scanned), so the file budgets say nothing about these files.
+
+## Round: quota and usage cards lost their empty space - 2026-12-05
+
+The usage card stacked four `label ....... value` rows to say four numbers, two of which were usually "-",
+so a provider that reports no cache figures still reserved a third of the card for them. The quota card
+carried the component's default spacing plus its own, and the gap between the account name and the first bar
+was the largest thing on it.
+
+- **Usage is one line, built from the data.** `in 12.4K · out 3.2K · cache r 1.2K · cache w 640` wraps as
+  needed in a single bordered strip. `cache r` / `cache w` are only rendered when the provider reported
+  non-zero values, so the card's height follows its content instead of the worst case. Cost stays the
+  figure in the corner with `N requests` under the name and `N unpriced` / `all priced` under the cost.
+- **Quota cards use the component's own compact size** (`<Card size="sm">`, i.e. 12px spacing instead of
+  16) rather than hand-padding a `p-0` content box, the window block went from `px-4 py-3` to
+  `px-3 py-2.5`, the label-to-bar gap from `mb-3` to `mb-2`, and the amounts line from `mt-2` to `mt-1.5`.
+- **Both cards are `pb-0`**: their content block is the last thing in them, so the card's own bottom padding
+  left an empty strip under the divider that read as a missing row.
+
+Net effect per quota card: roughly 25px shorter at two windows; per usage card: one ~28px line instead of
+four ~36px rows.
+
+Verified as built (`assets/index-AzJ5ezHZ.js`): `cache r`, `cache w`, `all priced` and `requests` present, so
+the new line and its conditional stats compiled. `bun run lint` clean in six workspaces, `bun run test`
+256 pass / 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass.** These are spacing numbers; whether 2.5 and 2 are the right gaps is a
+judgement that needs the screen.
+
+## Round: the catalogue's figures became chips, and thinking levels came back - 2026-12-05
+
+The row's second line was `beam-contributor ⧉ · OpenCode Go in Free out Free`: four facts and three separators,
+all in the same muted 12px, so a rate and a provider name read as one sentence and the eye had nowhere to
+land. Cache rates were hidden entirely under 32rem - the width where they were least discoverable - and
+`reasoning: true` was the only trace of thinking, which says a model thinks but not what a caller may ask
+for.
+
+- **Every rate is its own chip**: muted uppercase label, foreground `tabular-nums` value, same shape for
+  `in`, `out` and `cache read / write`. Comparing two models is now comparing the same positions instead
+  of re-reading a string, and the chips wrap rather than being cut.
+- **All four rates show at every width**, including the cache pair that used to be `hidden @[32rem]`.
+- **Thinking levels are back, from the catalog and filtered to what works.** `POST /v1/chat/completions`
+  accepts `reasoning_effort: low|medium|high|max`; models.dev advertises a wider set (`none`, `xhigh`,
+  `default`) plus two mechanisms that carry no levels at all (`toggle`, `budget_tokens`). The new
+  `services/model-thinking.ts` reads `reasoning_options`, keeps only `effort` values the gateway forwards,
+  dedupes and orders them weakest-first. The row renders `THINKING low · medium · high`.
+- A model that reasons WITHOUT levels keeps the plain brain icon: all three cases (toggle, budget-only,
+  every level filtered out) answer `[]`, and the `reasoning` flag is what distinguishes them from a model
+  that does not reason at all.
+
+Verified against the real catalog inside the `api` container:
+
+```
+catalog entries: 230 | with usable levels: 151
+  gpt-5.6-luna      levels=["low","medium","high","max"]
+  openai/gpt-oss-120b levels=["low","medium","high"]  pricing={"prompt":"0.33",...}
+reasoning models with NO levels: 58  e.g. hungerg-free, iceman-contributor-free, longcat-2.0
+```
+
+`apps/api/tests/model-thinking.test.ts` (7 checks) pins the filter: `xhigh`/`none`/`default` dropped, order
+weakest-first, duplicates collapsed, toggle/budget/garbage yielding `[]`, and the forwarding list matching
+the chat route's enum. The browser bundle carries `thinking`, `Accepts reasoning_effort` and the cache chip's
+tooltip. `bun run test` 263 pass / 0 fail across 25 files, `check:budget` 178 files 0 fail; api, console and
+chat rebuilt.
+
+**Not verified: a visual pass.** The chips are proven present and the data is proven correct; whether 10px
+uppercase labels read as intended at arm's length is a judgement for the screen.
+
+## Round: the shells answer at their own root, with no path prefix - 2026-12-05
+
+`/console/...` and `/chat/...` were a way to share ONE origin. They are two hostnames now, so a prefix is a
+segment with nothing to disambiguate: each shell owns `/` of its own origin and every page moved up a level
+(`/providers`, `/models`, `/mcp`, `/tasks`, `/settings/instructions`, ...).
+
+- **`/console/*` and `/chat/*` survive as client-side redirects**, not as second live addresses. Two URLs
+  for one page is how a link gets shared, cached and bookmarked and then outlives the decision to move.
+- **The dev server is the one place the prefix still exists.** `bun run dev:web` serves both documents from
+  one port, where only one of them can own `/`, so the chat bundle mounts with `basename="/chat"`.
+  `devBasename()` in `lib/origins.ts` is that constant and `documentUrl()` applies it to cross-shell links,
+  so the router and the links cannot disagree; production passes no basename at all.
+- **The health probe asks each origin for `/`** (`WEB_ORIGIN` / `CHAT_WEB_ORIGIN`), which is why the
+  document `<title>` markers are now the only thing telling the two apart over HTTP - a swapped port would
+  read as healthy otherwise.
+- **The MCP OAuth callback returns to `/mcp?oauth=…`**, not `/console/mcp`.
+- **`chat.conf` no longer redirects `/` to `/chat`.** That 301 existed because `/` was not a chat route; it
+  is now the chat route, and a redirect there would bounce once per load.
+
+Verified on the running stack after `docker compose up -d --build api console chat`:
+
+```
+:3000/            <title>Waypoint</title>        :3100/    <title>Waypoint Chat</title>, no Location
+:3000/providers   200                            :3100/chat 200 (SPA redirects)
+:3000/mcp         200    :3000/console 200
+/api/health       console ok · chat ok (both probed at /)
+/api/mcp/oauth/callback → Location: http://localhost:3000/mcp?oauth=error&reason=missing_code
+```
+
+`apps/web/tests/page-documents.test.ts` updated with two guards that would have caught the obvious
+mistakes: neither nginx conf may `return 301 /chat` or declare `location = /`, and the console mounts at
+`/` with `/console/*` as the only `/console` route. `bun run lint` clean in six workspaces, `bun run test`
+264 pass / 0 fail across 25 files, `check:budget` 178 files 0 fail.
+
+**Not verified: a signed-in click-through.** The redirects are client-side, so `curl` proves the documents
+answer and the route table contains the redirect; it does not prove a click from `/console/settings` lands
+on `/settings`.
+
+## Round: a theme control in the account menu, and About stops the sidebar - 2026-12-05
+
+- **`next-themes` is mounted at the root of BOTH documents**, with `attribute="class"`,
+  `defaultTheme="dark"` and `enableSystem`. The class it toggles is the one `index.css` matches
+  (`@custom-variant dark (&:is(.dark *))`), and both documents already carry `class="dark"` on `<html>`,
+  so the first paint is dark and the provider only has to keep it right afterwards - no light flash for
+  someone who chose dark. It sits OUTSIDE `PersistGate`: the theme is not redux state, and waiting for a
+  store rehydration to decide a colour is a flash for nothing.
+- **Three buttons under Notifications in the account menu**: a monitor (System), a sun (Light), a moon
+  (Dark), as a segmented group with `aria-pressed` on the active one. Buttons rather than menu items
+  because a menu item closes the menu, and choosing a theme is the one setting you want to try twice.
+  A plain `<div>` rather than a `DropdownMenuLabel` - that component throws outside a group, and this row
+  is inside one already.
+- **Opening About Waypoint closes the mobile sidebar - and the dialog now survives that.** The sidebar is a
+  full-screen sheet below `md`, so leaving it open put the dialog on top of the menu that opened it. The
+  first attempt closed the sheet and broke the dialog with it: the `AboutDialog` and its `open` state lived
+  INSIDE `AppSidebar`, and on a phone the whole sidebar unmounts when the sheet closes, so the click that
+  opened the dialog also destroyed it. It then reappeared as soon as the sidebar did, because the state came
+  back with it. The state and the dialog moved UP into `ConsoleLayout`, and `AppSidebar` takes an
+  `onOpenAbout` callback; `setOpenMobile(false)` stays where the click happens. The dialog's lifetime is now
+  independent of the sheet it was opened from.
+
+Verified as built: the shared chunk (`Login-*.js`, loaded by both origins) carries `System theme`,
+`setTheme` and `next-themes`; `<html lang="en" class="dark">` is still the document default. `bun run lint`
+clean in six workspaces, `bun run test` 264 pass / 0 fail; console and chat rebuilt.
+
+**One consequence worth knowing:** the theme is stored in `localStorage`, which is per ORIGIN, so console and
+chat keep separate choices - the same reason they keep separate sessions.
+
+**Not verified: a visual pass.** In particular, whether Base UI's menu stays open while the three buttons are
+clicked (it should - they are not menu items) is something only a browser can confirm.
+
+## Round: the console link follows the domain, and stops appearing for chat-only roles - 2026-12-05
+
+Four things, all of them the same shape: something was hardcoded for the developer's machine or for a
+full-access account, and the deployed case is neither.
+
+- **The theme row's icon was muted.** `text-muted-foreground` on the `SunMoon` icon made the row read as a
+  disabled item next to five normal ones; the other rows' icons inherit the item's foreground, so this one
+  does now too.
+- **"Back to Console" is hidden for an account that cannot use the console.** There is no single console
+  permission - the dashboard, providers, models, quota, MCP and users pages are gated separately - so the
+  link is shown when the role holds ANY of `usage.view`, `accounts.view`, `models.view`, `quota.view`,
+  `mcp.view`, `users.view` (or `*`). A chat-only role used to be offered a link to a dashboard whose every
+  request would answer 403.
+- **Cross-shell links derive the sibling subdomain instead of trusting the compose default.**
+  `CONSOLE_ORIGIN` / `CHAT_ORIGIN` default to `http://localhost:3000` / `:3100`; a deployment on
+  `console.wincs.dev` + `chat.wincs.dev` that never overrode them sent every cross-shell link to the
+  visitor's own loopback. `siblingOrigin()` swaps the first label of the hostname - only when that label is one this app
+  uses (`waypoint`, `console`, `chat`) and there are at least three labels - and `originOf()` prefers a
+  configured origin only when it belongs to the same world as the page (both loopback, or both not). A
+  custom domain has no derivable sibling and still comes from configuration.
+
+  **`waypoint` is the console's label, not `console`.** This deployment serves the dashboard on
+  `waypoint.wincs.dev` and chat on `chat.wincs.dev`, so deriving `console.<domain>` from `chat.<domain>`
+  produced a hostname that answers nothing. `console` is still accepted as an INCOMING label (a
+  `console./chat.` deployment derives its chat host correctly), it is just not what the console is called
+  by default; a deployment that keeps `console.` for the dashboard sets `CONSOLE_ORIGIN`, because from
+  `chat.example.com` there is no way to tell which of the two the other host is.
+- **The MCP OAuth callback follows the request's origin, not a placeholder.** `addressUrl` is now
+  `callbackUrl(env, requestOrigin)` in `services/mcp-oauth-urls.ts`: explicit `MCP_OAUTH_REDIRECT_URI`, then
+  the request's `Host` + `X-Forwarded-Proto`, then `CONSOLE_ORIGIN`, then localhost. The same origin is used
+  for the post-callback redirect into `/mcp?oauth=…`.
+- **nginx now preserves the scheme chain.** TLS is usually terminated in front of these containers, where
+  `proxy_set_header X-Forwarded-Proto $scheme` reports `http`; `common.conf` maps
+  `$http_x_forwarded_proto → $waypoint_proto` with `$scheme` as the fallback, and every proxy block forwards
+  that. Without it the derived callback was `http://console.wincs.dev/...`, which most authorization servers
+  refuse.
+
+Verified on the running stack:
+
+```
+curl -H "Host: console.wincs.dev" -H "X-Forwarded-Proto: https" /api/mcp/oauth/callback?state=x
+  → Location: https://console.wincs.dev/mcp?oauth=error&reason=missing_code
+curl (no forwarded proto, Host: localhost)
+  → Location: http://localhost/mcp?oauth=error&reason=missing_code
+```
+
+`apps/web/tests/document-origins.test.ts` gained four `siblingOrigin` cases (label swap, port kept,
+localhost/IP/bare-domain refused, first label must be one of the two);
+`apps/api/tests/mcp-oauth-urls.test.ts` (9 checks) pins the callback precedence and the redirect target.
+`bun run lint` clean in six workspaces, `bun run test` 277 pass / 0 fail across 26 files, `check:budget`
+180 files 0 fail; api, console and chat rebuilt.
+
+## Round: logos without a tile, prices that say what they are, and no "unknown" provider - 2026-12-05
+
+- **`ProviderTile` gained a `bare` mode**: the mark at one size up, with no tinted square
+  behind it. The tile exists to give mono artwork a hue so a long list is scannable by colour; on a card
+  that already has its own surface it was a second background behind a logo, reading as a badge nobody
+  asked for. The quota cards and the usage cards use it; lists keep the tile.
+- **The price chips spell their labels out.** The first version fitted four rates on one line by
+  abbreviating - `IN`, `OUT`, `CACHE $0.02 / $0.25` - which failed twice: `IN`/`OUT` mean nothing alone,
+  and one `CACHE` chip holding two rates asked the reader to remember the order. Now
+  `Input $0.15 · Output $0.75 · Cache read $0.003 · Cache write $0.019`, wrapping to a second line when the
+  row is narrow, which is cheaper than a misread rate. The thinking chip lost its uppercase tracking at
+  the same time, so every chip on the row is typeset the same way.
+- **The usage card's figures are a two-column grid**, label over number
+  (`Input 12.4K`, `Output 3.2K`, `Cache read …`, `Cache write …`), instead of one run of
+  `in 12.4K · out 3.2K` with dots between them. A labelled column is read at a glance and compared down the
+  grid, and the figure is what the eye lands on first. A provider that reports no cache fills two cells
+  instead of four, so cards in a row keep the same shape.
+- **The Providers page lost its heading, lede and "5 of 11 connected" tally.** The app header already
+  says "Providers", the grid is the page, and a filled dot needs no sentence to explain it - the count
+  restated what the grid already shows.
+- **The Models page's pricing note is gone** - "Prices come from models.dev, USD per 1M tokens. Switching a
+  model off removes it from `/v1/models` and every listing surface...". It restated what the `-` in a price
+  chip and the switch beside each row already say, and a permanent paragraph at the foot of a page reads as
+  something to act on. `SectionNote` is no longer imported there.
+- **Two "import from the provider API" strings left the Models card** - the empty-state card
+  description and the Empty block's "Click import to fetch from <provider> API." They described half the
+  pipeline: a sync reads the provider's `/models`, then resolves each id against the models.dev snapshot
+  (exact row -> an alias of the id -> the provider's own metadata, the last two writing a `ModelPrice` row
+  with `source: provider` / `models.dev:alias`). `N models available` still shows once there are models.
+- **The provider page's "N models skipped" panel is gone** - the count, the two-reason
+  explanation, the named ids, the snapshot date and the in-panel "Refresh prices" button. It reported a
+  sync's leftovers on a page whose job is the models that ARE routable: `whisper-large-v3` and the three
+  `canopylabs/*` speech models were listed there with "no catalog entry, and the provider gives no display
+  name", which is the gateway correctly refusing them rather than a fault to act on. The sync endpoint still
+  returns `skippedModels` / `priceSnapshot` in its response (useful from `curl`, and the panel was the only
+  reader); only the dashboard surface is removed. `useSyncPrices` is no longer imported here.
+- **`provider: "unknown"` is not a provider, and no longer appears as one.** It is what `recordRequest`
+  writes when nothing resolved a provider - an aborted request that never reached one (two rows in this
+  database, from a `client_abort` in September). It was becoming a **usage card on the quota page** and a
+  row in the recent-requests table, i.e. a claim that the gateway serves that provider, when the gateway
+  would answer the same request with "invalid provider" today.
+  - The quota route filters it out of `getProviderUsage` (`routes/quota.ts`), so no card appears for it.
+  - The recent-requests table filters it client-side. The row is NOT deleted: `requests` is the evidence
+    log, and the filter is about a column that names a provider.
+  - The catalogue never had the problem - its providers come from account rows, which are registry ids -
+    but the definition now lives in a comment where the next reader will look.
+
+Verified on the running stack:
+
+```
+getProviderUsage(["unknown","groq","mistral"]) → opencode_zen, opencode_go, groq, codex, mistral, unknown
+route filter (what the page receives)         → opencode_zen, opencode_go, groq, codex, mistral
+bundle: "Cache read" ×2, "Cache write" ×2, `bare` prop present
+```
+
+`bun run lint` clean in six workspaces, `bun run test` 278 pass / 0 fail, `check:budget` 180 files 0 fail;
+api, console and chat rebuilt. The budget ratchet forced the quota filter into the ROUTE rather than the
+service (both `services/quota.ts` and `services/analytics.ts` are allowlisted at their current size).
+
+**Not verified: a visual pass.** Whether four spelled-out chips wrap acceptably at 390px is the one thing
+this round asks the screen.
+
+## Round: the prompt cache is gone, and it never fired once - 2026-12-05
+
+The question was "is this necessary or can it be removed", so the first thing checked was whether it had
+ever been used.
+
+```
+prompt_cache_entries:            0 rows · 0 hits · $0.00 saved · last hit: never
+requests outcome = 'cache_hit':  0
+request_bodies with "temperature":0:  0
+```
+
+Zero. Not "low" - zero, across ~1,100 requests. The trigger is deliberately narrow (an **explicit**
+`temperature: 0` with a byte-identical body, never the agent loop, never web search) and streaming chat
+almost never sends it, so the feature was correct and unused at the same time. That made it a surface to
+maintain with no return: 321 lines of service, a `/cache` route, a 138-line Dashboard card that read
+"0 hits · $0.00 saved" on every visit, a table, and an invariant set (empty answers never stored, `hits` not
+reset on re-store, the store write not awaited) that had to stay correct for a feature nobody exercised.
+
+**Removed, in full:**
+
+- `apps/api/src/services/prompt-cache.ts` (321 lines: `cacheKeyFor`, `lookupCache`, `storeCache`,
+  `promptTextFor`, the counters, the sweep, the overview).
+- `apps/api/src/routes/cache.ts` and its `/cache` mount; `cacheEntries` / `cacheHits` left `/healthz`.
+- The lookup and store on both request paths in `services/provider.ts`, the `cache_hit` outcome, and the
+  `replayCached` generator that rebuilt a stream from a stored answer.
+- `apps/web/src/components/prompt-cache-card.tsx` and its slot on the Dashboard.
+- `PromptCacheEntry` from `schema.prisma` and `prompt_cache_entries` + its four indexes from the Rust
+  port's snapshot (now 30 tables, 48 indexes).
+- The four `cacheKeyFor` / `promptTextFor` tests (278 -> 274 passing).
+
+**What was kept on purpose:** the words "prompt cache" still appear in `provider.ts` and `packages/types`
+for **OpenCode's own session keyed per caller** - that is the provider's server-side cache, not ours, and
+removing the comment would invite deleting the field that makes it work.
+
+Verified: `cargo test -p wp-db --offline` 104 pass with the table removed from the snapshot; `bun run lint`
+clean in six workspaces; `bun run test` 274 pass / 0 fail across 26 files; `check:budget` unchanged at
+0 fail (both `services/provider.ts` and `apps/api/src/index.ts` shrank). After the rebuild,
+`information_schema.tables` has no `prompt_cache_entries`: `db push` drops it on container start.
+
+**The honest note:** this removes the only mechanism that turned a repeated deterministic call into a
+database read. If an eval or classifier workload at `temperature: 0` ever appears, the savings it would
+have produced is upstream money and latency - and the code, if wanted back, is a `git revert` away rather
+than a rewrite.
+
+## Round: Settings stopped explaining itself - 2026-12-05
+
+The page had a heading nobody needed, a lede above the tabs, a duplicate heading and paragraph inside two of
+the four tabs, and a description string under every one of the twenty-odd settings. Same pass as Quota,
+Providers, Models and the MCP page: the app header names the page, the tab names the group, and the field
+label names the setting.
+
+| removed | why |
+|---|---|
+| `<h2>Instance settings</h2>` + its paragraph | the app header says "Settings"; the paragraph explained the registry's own mechanics (a default has no stored row) to someone who is not editing the registry |
+| `Routing` heading + "Which account pays for a request…" | the tab is called Routing, and the card below says it again |
+| `Budgets` heading + "Every spend cap in force…" | same |
+| `CardDescription>{row.description}` on every setting card | twenty explanations turned a form into prose. The registry string is now the card title's `title` attribute - still in the DOM, not in the reading path |
+| `Legal` heading + its six-line paragraph | the tab is called Legal |
+| "The link text in the footer and the heading of the popup." | the field is called Title |
+| "None. Nothing bounds spending right now. Set an instance cap below…" | empty states get one line: "No caps set." |
+
+**Kept on purpose**, because removing them would remove a fact rather than a sentence:
+
+- `Spend is cached for 10s: a cap can overshoot slightly, never undershoot.` - the accuracy ceiling AGENTS
+  requires the UI to state, cut down from three lines to one.
+- `accepts 30s, 15m, 24h, 7d` and the bounds line under every duration field - the input's grammar, not prose.
+- The legal editor's format hints (`##` headings, blank line between paragraphs, lowercase key) - a wrong
+  `##` produces a broken document, so the rule is the control's help text.
+- `Applies across all your keys.` - the one consequence of choosing an account cap over a key cap.
+- `Every document needs its marker here, or it cannot be opened.` - the rule that makes the footer valid.
+
+Verified in the served bundle: `Instance settings`, `Operational values stored in the database`,
+`Which account pays for a request`, `Every spend cap in force`, `Nothing bounds spending`,
+`The documents linked from the sign-in page` and `The link text in the footer` all read **0**; the five kept
+lines above each read **1**. `bun run lint` clean in six workspaces, `bun run test` 274 pass / 0 fail;
+console and chat rebuilt.
+
+**Trade-off worth knowing:** the per-setting description is now a hover tooltip, so it is not reachable on a
+touch screen. That is the point of the change - the description was rarely read and always in the way - but
+it is a real loss on a phone rather than a free one.
+
+## Round: `fetch_url`, so a search result can be read instead of guessed at - 2026-12-05
+
+Search returned snippets; answering from them meant working from `[1] title / url / snippet`. `fetch_url` is
+the second half: one public URL in, the readable article out, no headless browser and no raw HTML.
+
+- **`linkedom` + `@mozilla/readability`** (the reference article extractor, pure JS) with a visible-text
+  fallback for the pages Readability declines - a JSON endpoint, a document with no `<p>`, a one-line page.
+- **The guard is the feature.** This is the only gateway tool that requests an address the MODEL chose from
+  inside the cluster, so `services/web-fetch-guard.ts` refuses: non-http(s); any **single-label hostname**
+  (which is every container service - `redis`, `postgres`, `api`, `cap`, `searxng`); loopback, private,
+  link-local, CGNAT and multicast literals in both families including IPv4-mapped `::ffff:10.0.0.1`; the
+  `.local` / `.internal` / `.localhost` suffixes. The hostname is then **resolved and every address checked**,
+  so a public name pointing at `10.0.0.5` is refused too.
+- **Redirects are followed by hand**, three at most, re-validating each hop. `redirect: "follow"` would let a
+  public URL 302 the next request straight into the cluster, which is the whole attack the guard exists for.
+- **Bounded everywhere**: 12s total from `webSearch.timeoutMs`, 2 MB body read while streaming (the reader is
+  cancelled at the cap, not after buffering), 24k characters of text with an `[Excerpt cut here]` marker,
+  and non-textual content types refused before the body is touched (`Not a text page (application/json)`).
+- **It rides with `webSearch: true`** rather than adding a `fetch` flag to five protocol surfaces: reading a
+  result is the step that search implies, and both are the same "may reach the public web" decision.
+- Classified as a gateway built-in in `partitionToolCalls` and counted in `hasGatewayTools` - the failure
+  this repo already had once, where `web_search` was treated as the client's tool and the turn ended with
+  `finish_reason: tool_calls` and an empty reply.
+
+Verified live, inside the `api` container (real network, real pages):
+
+```
+https://example.com                                  ok=true   59ms  156 chars
+https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization
+                                                     ok=true  350ms  23993 chars, title "Authorization - Model Context Protocol"
+https://api.github.com/repos/mozilla/readability     ok=false        "Not a text page (application/json)"
+http://redis:6379                                    ok=false   0ms  "redis is not a public host"
+https://postgres:5432                                ok=false   0ms  "postgres is not a public host"
+http://169.254.169.254/latest/meta-data/             ok=false   0ms  "169.254.169.254 is not a public host"
+file:///etc/passwd                                   ok=false   0ms  "Only http and https can be fetched, not file"
+```
+
+`apps/api/tests/web-fetch.test.ts` (15 checks) covers the guard (both families, mapped addresses, suffixes,
+single labels, and that `172.15`/`172.32` are *not* blocked), extraction (chrome stripped, fallback taken, an
+empty document yielding empty text instead of throwing) and three structural assertions that the agent loop
+classifies and dispatches it as a gateway call. `bun run lint` clean, `bun run test` 286 pass / 0 fail across
+27 files, `check:budget` 181 files 0 fail (the file was 320 lines and was split into `web-fetch.ts` +
+`web-fetch-guard.ts` rather than allowlisted); api rebuilt.
+
+**Not verified: a model actually calling it.** The tool is advertised, classified and dispatched, and the
+function works from the container, but no request has yet gone to a model with `web_search: true` and come
+back with a `fetch_url` call.
+
+## Round: accounts for other people, and a role that is only chat - 2026-12-05
+
+Two gaps, one of them a hole in the product rather than a rough edge.
+
+- **There was no way to create an account for someone else.** `POST /auth/register` is first-run
+  only (403 once any user exists), so a deployment had exactly one member and no path to a second. `POST
+  /users` (`users.manage`) now does it: email, optional name, a password the admin hands over, and a
+  **required** role - an account created without a deliberate role would land on whatever the schema
+  default happens to be.
+- **"Chat only" is a role you can pick.** New permission `console.access` ("Use the console"), and a seeded
+  `chat` template that grants **nothing at all**: the chat shell needs no permission, and what this role
+  lacks is console access.
+- **One predicate, three consumers.** `canUseConsole(permissions)` in `packages/types` answers "may this
+  account open the dashboard shell": wildcard, OR `console.access`, OR any of the older page-level console
+  keys. That last clause is the migration: a permission added later is not granted to a custom role unless
+  it holds `*`, so requiring the new key alone would have locked every hand-built role out of the console on
+  the day it shipped. Used by `RequireConsole` (the console route redirects a chat-only account to the chat
+  document, which is a different origin and therefore a real navigation), by the chat sidebar's "Back to
+  Console" link, and by the new account form's role picker.
+- The Users page's Members section gained an **Add user** action next to New role; both live in the section
+  header they belong to. The form is the same `ResponsiveDialog` the MCP and alias forms use - a drawer on a
+  phone, a dialog on a desktop, four fields, no snap points.
+
+Verified end to end against the running api container (a signed JWT for the real admin, `app.fetch` into the
+built router):
+
+```
+POST /users { email, name, password, roleId: <chat role> }   → 201
+  { "role": { "name": "chat", "label": "Chat only" } }       permissions: []
+POST /users (same email again)                               → 409  EMAIL_TAKEN
+POST /users (password "short")                               → 400  VALIDATION_ERROR
+roles table: chat | Chat only | {} | system=true   (seeded beside viewer/operator/admin)
+GET /api/users unauthenticated                               → 401
+```
+
+`apps/api/tests/console-access.test.ts` (8 checks) pins the predicate (wildcard, explicit key, every legacy
+page key, `mcp.invoke` granting nothing), that the chat template grants nothing, that every other seeded role
+still opens the console, and that `SYSTEM_ROLE_IDS` and `ROLE_TEMPLATES` cannot drift apart.
+`bun run lint` clean, `bun run test` 297 pass / 0 fail across 28 files, `check:budget` 183 files 0 fail (the
+create route moved to `routes/user-create.ts` because `users-admin.ts` is at its line budget, and the two dead
+re-exports it needed room for came out of `packages/types/src/index.ts`); api, console and chat rebuilt.
+
+**Not verified: a browser pass.** The redirect path (a chat-only account opening `/` on the console origin
+and landing in the chat shell) is client-side, so it needs a real session: create an account with the Chat
+only role, sign in on the console origin, and it should end up on the chat origin with its own login.
+
+## Round: the conversation rows are one line, and the tile is gone - 2026-12-05
+
+The reference was a ChatGPT sidebar: a dense list where the title is the row, the menu appears on hover, and
+nothing else competes with it.
+
+- **The leading tile is gone.** It was a rounded square in front of every conversation - the same shape for a
+  chat, a pinned chat and an empty one - and at this density it was the widest thing in the row while carrying
+  nothing the title did not. The row is now `ps-2`, the title, a pin glyph when it has one, and the `⋯`.
+- **One line instead of two.** The date and message count moved to the row's `title` tooltip: they answer
+  "which one was this" only occasionally, and they were costing every row a second line. 44px rows became
+  ~32px, which is roughly a third more conversations per screen.
+- **The pin is a glyph at the right, not a filled tile at the left.** It stays visible without hover, so a
+  pinned row still says so when the pointer is elsewhere, and it no longer changes the row's whole silhouette.
+- **The menu opens with Pin, then Rename, then Move to folder, then Delete** - and the delete confirmation is
+  unchanged, because it takes the transcript with it and there is no undo.
+
+Not implemented from the reference, deliberately: **Share** (no share links exist), **Lock** (no per-chat
+lock), **Archive** (no archive flag - folders are the only grouping), "Sort by: manual order" (there is no
+manual-order column; the API orders by `updatedAt`) and "Show: project chats" (no project concept in the
+sidebar filter). Each would be a control with no reader, which is the bug class this repo keeps finding. The
+one reference feature that IS implementable is "Organize sidebar: by folder / in one list" - the sidebar
+already knows both shapes - so say the word and it is a preference plus one render branch.
+
+Verified as built: the chat chunk carries `Conversation options`, `Move to folder` and `Unpin`; `bun run lint`
+clean in six workspaces, `bun run test` 297 pass / 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass.** Whether 32px rows read as dense or as cramped is the one thing a screenshot
+of the phone would settle.
+
+## Round: a model badge showed an id whenever the OTHER provider was selected - 2026-12-05
+
+Reported as: "if I have codex selected the badge in chat becomes model id for groq, then if I select groq, the
+badge for gpt becomes model id and not name". Exactly right, and the cause was one line.
+
+`QuickChat`'s `applyModels(payload)` **replaced** its model-name map with whatever provider had just been
+loaded. The picker only ever shows the selected provider's list, so replacing is correct for the models array
+and for the limits/thinking/modalities maps. But a transcript spans providers: after a switch, every message
+from the other provider fell back to `modelNames[id] ?? id` and printed `openai/gpt-oss-120b` instead of
+"GPT OSS 120B" - and one switch later the Codex turn printed `gpt-5.6-luna`. Which row showed an id depended
+on what was selected, which is the reported symptom.
+
+Three changes, all in `pages/QuickChat.tsx`:
+
+- **Names merge instead of replacing** (`setModelNames((prev) => ({ ...prev, ...payload.names }))`). A name
+  learned once stays learned; the other maps still replace, because they describe the model being chosen
+  right now. An id shared by two providers keeps the last name seen - a stale label at worst, and the header
+  names the provider beside it.
+- **The prefetch merges names too.** `prefetchModels` cached each provider's payload for the picker but never
+  merged its names, so a provider that had only been prefetched still showed ids in the transcript.
+- **Names are learned on mount**, not only when the model menu opens: an old conversation can hold turns from
+  providers nobody has selected this session, so the same prefetch now runs once the accounts are known
+  (idempotent - it skips anything cached). The two `setModelNames({})` resets on a provider switch or a
+  failed fetch are gone, since they cleared exactly the accumulated map that makes other providers' turns
+  readable.
+
+`bun run lint` clean in six workspaces, `bun run test` 297 pass / 0 fail, console and chat rebuilt.
+
+**Not verified in a browser.** The fix is a data-flow change with no UI surface of its own: the check is to
+open a conversation holding a Groq turn and a Codex turn, select each provider in turn, and confirm both
+badges keep their names. A provider whose list was never fetched (no active account, or no `models.view`)
+still falls back to the id, which is the honest answer when nothing knows the name.
+
+## Round: the chat list lost its date buckets and gained an organize menu - 2026-12-05
+
+Four changes to the conversation column, all of them about the fact that it had two axes of
+organisation where one would do.
+
+- **The row keeps its time and message count.** The previous round demoted them to a tooltip; they are the
+  two things that separate two chats with similar titles, so they are back as the second line. The leading
+  tile stayed gone - that was the expensive part.
+- **Today / Yesterday / Previous 7 days / Older are gone**, and so is `groupConversations()`. With folder
+  sections on top, the sidebar read as four headings before the first chat, and every row already carries
+  its own time while the list is ordered by that time - the headers were restating the sort.
+- **"Recents" is the section that holds the conversations**: a larger, semibold label, the chevron moved
+  AFTER the label instead of in front of it (it no longer indents the one heading that matters most), and
+  the organize control beside it.
+- **Projects sits above Recents, with the same heading treatment** (the `prominent` variant: larger,
+  semibold, chevron AFTER the label). Folders ARE the projects, so this is one heading over the folder
+  sections rather than a top-level subsection per folder; empty, it says "No projects yet." Its `+` opens
+  the same name input as "New folder" in the toolbar, because one way to create a project is enough.
+- **The list options menu has `Sort by` (Last updated / Title A-Z) and `Show` (Timestamps / Message
+  counts)**. There is deliberately no Organize toggle: creating a folder already says where a chat lives, so
+  a mode switch that hid the folder list would be a second way to say the same thing. Both preferences are
+  `useLocalStorage`, like the collapsed folders, because they describe the window you are in rather than the
+  account.
+- **The list scrolls through the shared `ScrollArea`**, not the browser's own bar, so it matches every other
+  scroller in the app (the sidebar previously used `overflow-y-auto`).
+
+Deliberately NOT offered, though the reference had them: **manual order** (there is no manual-order column;
+the API orders by `updatedAt`), **archive** (no flag), and **share links** (none exist). Each would be a
+control with no reader.
+
+Verified as built: the chat chunk contains `Organize this list`, `In one list`, `By project`, `Last updated`,
+`Title (A-Z)`, `Timestamps`, `Message counts`, and **zero** occurrences of `Today` / `Older`;
+`bun run lint` clean in six workspaces, `bun run test` 297 pass / 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass.** Whether "Recents" at `text-sm font-semibold` reads as the heading of the
+column, and whether the chevron after the count looks right, is a judgement for the screen.
+
+## Round: saved prompts stopped being a box, and the model list scrolls - 2026-12-05
+
+**Saved prompts were a card inside a card.** The `+` popover is a grid of three attach tiles; under it sat a
+bordered, tinted panel with an all-caps label, a "None saved yet." line and a full-width bordered button -
+a nested frame for what is three more rows of the same kind of thing. Now:
+
+- the section is separated by a `border-t` and a small heading with a bookmark glyph, not by a second box;
+- each prompt is an ordinary list row (icon, title, hover) instead of bare text, and the list caps at 10rem
+  and scrolls if someone has many;
+- "Nothing saved yet." is one muted line, and **Save current text as a prompt** is a row of the same weight
+  as the prompts above it - it is the fourth thing in a list, not the primary action of a popover.
+
+**The model picker runs off the bottom of a desktop window.** The popover was as tall as the provider's model
+list, so a provider with 30 models (Mistral, in the screenshot) simply continued past the viewport with no
+way to reach the last cards. The GRID is now the scroller (`ScrollArea`, capped at `min(55vh, 30rem)`), which
+keeps the provider row and the thinking control in place while the models scroll - and makes a provider
+switch read as a list changing rather than a panel resizing.
+
+The cap is **desktop-only**: on a phone the drawer already scrolls the whole body, and a second scroller
+inside it traps the pan - a finger starting on the grid moves the grid and cannot reach the thinking control
+below it.
+
+Verified as built (`chat-BxyQb97d.js`): `min(55vh, 30rem)`, `Nothing saved yet.` and the bookmark-headed
+`Saved prompts` all present; `None saved yet.` gone. `bun run lint` clean in six workspaces, `bun run test`
+297 pass / 0 fail; console and chat rebuilt, chat answering 200.
+
+**Not verified: a visual pass.** Whether the 10rem prompt cap is enough before scrolling, and whether the
+desktop grid cap leaves enough rows visible at 1080p, are judgement calls for the screen.
+
+## Round: a working spinner, controls on your own prompt, and an unclipped header - 2026-12-05
+
+- **A working indicator on the answer's own card.** While a turn streams, the last assistant message's header
+  shows a `Loader2` at the far right (`ms-auto`) with `aria-live="polite"`. It sits where the answer is
+  arriving rather than in the composer, so the eye does not have to travel to see that something is happening.
+- **Copy and Share on the USER's message.** The assistant's footer had five controls; the prompt above it had
+  none. Copy re-copies the text, Share uses the Web Share API where it exists and falls back to the clipboard -
+  the same two behaviours the assistant footer already uses.
+- **Edit is deliberately NOT shipped yet, and the reason is not cosmetic.** The transcript is append-only on
+  the server (`POST /conversations/:id/messages` inserts; there is no update or delete), and the client
+  generates its own id for a user turn before the server ever sees it. An inline editor would therefore write
+  nowhere: the text would change on screen and come back as the old text on the next load - precisely the
+  "control with no reader" class this repo keeps finding. Doing it properly is two changes: a
+  `PATCH /conversations/:id/messages/:messageId` that rewrites that message and removes everything after it,
+  and adopting the server's ids in `persistTurn` so a just-sent prompt can be addressed at all.
+- **The sticky section header is no longer clipped.** `ScrollArea`'s viewport carries `rounded-[inherit]`, so at
+  the top of a scroll a `top-0` header lost its upper pixels to the corner radius while every header below it
+  looked right. The list's viewport is now `rounded-none`.
+
+Verified as built (`chat-CkueI9X6.js`): `Copy prompt`, `Share prompt`, `Generating` and `rounded-none` all
+present; `bun run lint` clean in six workspaces, `bun run test` 297 pass / 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass** of the spinner position or the user-message controls.
+
+## Round: an Archive, so "not now" is not the same as "delete" - 2026-12-05
+
+The chat menu could only pin, rename, move or **delete**. Between "this is in my way" and "destroy the
+transcript" there was nothing, so the only way to tidy the sidebar was to lose chats.
+
+- **`Conversation.archivedAt`** (nullable timestamp, not a boolean: "archived 3 days ago" is answerable later
+  and the archive list can order by it) plus `@@index([userId, archivedAt])`. Archiving is **metadata**: it
+  pins `updatedAt` like pinning and filing do, so a chat restored tomorrow goes back to its old position
+  rather than jumping to the top of Recents.
+- **The list query moved into `services/conversation-query.ts`.** The sidebar and the Archive page differ by
+  one `archivedAt` clause, and that clause is exactly the kind of thing that gets written twice and then
+  fixed once. `conversationQuery()` owns the archived filter, the title-or-message search, the project filter
+  (`none` = unfiled) and the three sorts, and 11 unit tests pin each rule without a database.
+- **`?archived=1` on `GET /conversations`**, plus `?sort=updated|created|title` and `?folder=<id>|none`. The
+  default view now **excludes** archived chats: with a 200-row cap, an archived chat returned and hidden in
+  the browser would still be taking a slot from an active one.
+- **The Archive page** (`/archive` in the chat shell, reachable from the sidebar under Skills): a search
+  field, a sort select (Updated / Created / A-Z) and a project filter (All projects / Unfiled / each folder),
+  then rows with the project badge, Restore and Delete. Delete asks once - the page is already a list of
+  things the user decided not to see.
+- **The row menu gained Archive / Restore**, labelled from `archivedAt` so no component has to know which page
+  it is on.
+
+Verified end to end against the running api container (signed JWT, `app.fetch` into the built router):
+
+```
+PATCH /conversations/:id { archived: true }  → gone from the sidebar, present in ?archived=1, archivedAt set
+?archived=1&search=hydrogen                   → 1 hit (matched a MESSAGE, not the title)
+?archived=1&sort=title                        → 200
+PATCH { archived: false }                     → back in the active list
+updated_at                                    → unchanged by either call
+information_schema                            → conversations.archived_at exists
+```
+
+Bundle: `Archived`, `Search archived chats`, `Restore to the sidebar`, `Nothing archived` all present.
+`bun run lint` clean in six workspaces, `bun run test` 308 pass / 0 fail across 29 files, `check:budget` 185
+files 0 fail (the route's growth was paid for inside its own allowlisted budget rather than raised);
+api, console and chat rebuilt.
+
+**Not verified: a visual pass** of the Archive page. Also not done, from the same request: background runs,
+browser notifications, the client cache, the settings pass, automatic memory capture, smarter quick answers
+and knowledge retrieval. They are planned in that order in the round notes; this round shipped the one that
+was self-contained.
+
+## Round: a turn is now owned by the server, not by the tab that asked for it - 2026-12-05
+
+First half of "keep generating after a refresh": the API can start and own a generation, write it into the
+transcript as it arrives, and answer any client that asks what happened.
+
+- **`ConversationRun`** (conversation, user, `messageId`, `status`, `provider`/`model`, timestamps) plus the
+  index on `[conversationId, status]`. The assistant message row is created **with the run**, before the first
+  token, so a client that opens the conversation mid-answer sees the turn and its spinner rather than an empty
+  transcript that fills in later.
+- **`services/conversation-run.ts`** iterates `providerService.chatStream` and folds `StreamEvent`s into the
+  client's segment shape (text, thought, tool call fragments concatenated by index, tool results matched by
+  call id). It flushes every 750 ms and on completion, then stamps `Conversation.updatedAt` - appending is
+  activity, which is what moves a chat up the history list.
+- **`POST /conversations/:id/runs`** appends the user's message AND starts the answer in one call, so a reload
+  between "send" and "thinking" cannot leave a prompt with no reply pending. `GET …/runs/active` is what a
+  reloading client asks first, `GET …/runs/:id` is the poll, `POST …/runs/:id/cancel` stops it.
+- **A restart does not leave a stuck run.** `failOrphanedRuns()` runs once at boot and marks anything still
+  `running` as failed: it is a promise in the process that started it, so a restart loses the work, and a
+  client polling a run nobody owns would spin forever.
+- No queue, no worker, no Redis. That was the deliberate trade: it buys "survives a refresh" for one table row,
+  and an at-least-once queue would need a lease, a reaper and an idempotency key for a job that is one HTTP
+  request long.
+
+Verified end to end against the running api container (signed JWT, `app.fetch` into the built router, real
+provider):
+
+```
+POST /conversations/:id/runs        → 202 { runId, messageId, userMessageId }
+GET  …/runs/active   mid-flight     → "running"
+GET  …/runs/:id      final          → "done"  model="meta-llama/llama-prompt-guard-2-22m"
+                                      text="0.000672478461638093"  segments=["text"]
+GET  /conversations/:id             → messages: user, assistant
+a reasoning model                   → segments [{"kind":"thought", …}] captured, `live` cleared on done
+information_schema                  → conversation_runs exists
+```
+
+`bun run lint` clean in six workspaces, `bun run test` 308 pass / 0 fail, `check:budget` 187 files 0 fail.
+
+**And the chat shell now uses them.** `runTurn` posts the turn and polls the run every 500 ms, rendering
+whatever the server has written; the 200 lines that parsed SSE, accumulated segments and decided when the turn
+ended are gone, along with `persistTurn` (the transcript is no longer written by the browser after the fact).
+The client still renders the user's prompt immediately and keeps an optimistic assistant card, whose local id
+is replaced by the server's as soon as the run answers.
+
+Verified after the switch:
+
+```
+POST /conversations/:id/runs → 202 · poll → done · text "The sea glows golden in the sunrise…"
+segments thought,text · transcript user, assistant · latencyMs 599 · ttftMs 578 persisted on the row
+DB sampling every 150ms during a run → 0/0 → 0/1 (thought) → 1216/2 (text)
+```
+
+The last line is worth reading twice: with groq the reasoning arrives early and the ANSWER arrives in one burst,
+so the 750 ms flush landed once. The cadence is what a slower provider (Anthropic, OpenAI) will use to make the
+answer readable mid-run; nothing in the client depends on it.
+
+**Not verified: a browser pass.** The transport is proven end to end against the running API, but no real
+session has loaded a conversation mid-run to watch it fill in, and that is the behaviour the whole change is
+for.
+
+## Round: the answer follows you, and the device remembers - 2026-12-05
+
+**Resume after a reload (the rest of A).** The poll loop moved out of `runTurn` into `watchRun`, which a
+reloading page also calls: on open, `GET /conversations/:id/runs/active` is asked once, and if a run is in
+flight the transcript (already showing whatever the server has written) keeps filling in instead of freezing
+mid-sentence. Guarded on `isStreaming` so the tab that started the run does not start a second watcher on the
+same message.
+
+**Desktop alerts (B, the part that works without a server).** `lib/desktop-alerts.ts` raises a system
+notification when a run finishes while the user is elsewhere (`document.hidden || !document.hasFocus()`), and
+clicking it focuses the tab. Chrome and Firefox both implement the page-level `Notification` API, which covers
+"the tab is open but I am in another window". It does **not** cover "the tab is closed" - that needs a service
+worker, Web Push and a VAPID pair, which is a different feature with its own server side, not a bigger version
+of this one.
+
+- The permission is requested **from a click**, in the account menu (`Desktop alerts`), and only when turning
+  it on. Asking on load trains people to block the prompt, and a blocked prompt cannot be re-asked by the app.
+- The switch follows the browser's answer, not the click: a stored "on" with no permission is a setting that
+  silently does nothing.
+- One notification per conversation (`tag`), auto-closed after 15s: a phone with yesterday's answer still on
+  the lock screen is worse than losing it.
+
+**A device-local cache (C).** `lib/conversation-cache.ts` stores the last 40 transcripts in **IndexedDB** -
+localStorage is 5 MB and a single turn with segments and attachments is kilobytes, so five transcripts would
+evict the auth storage with it. `useConversation` writes through on every fetch; opening a conversation paints
+from the device first and the server copy replaces it when it arrives. There is no merge and no offline
+editing: the server stays the only source of truth, because a chat that diverges from its own transcript is
+worse than one that loads 200 ms later. `navigator.storage.persist()` is requested once at boot so the browser
+keeps the cache instead of evicting it under pressure.
+
+Verified: `runs/active` returns `{"success":true,"data":null}` for an idle conversation and the client requests
+it on load (chat chunk carries `runs/active` and `/runs/`); the bundle carries `Desktop alerts`, the blocked
+permission message, `waypoint-chat` (the IndexedDB name) and `persist`. `bun run lint` clean in six
+workspaces, `bun run test` 308 pass / 0 fail, `check:budget` 187 files 0 fail; console and chat rebuilt.
+
+**Not verified: a browser pass.** Nothing here has been exercised by a real session: the alert has not been
+raised on a phone, the cache has not been measured on a cold reload, and a mid-run refresh has not been
+watched. Those are the three checks this round exists for, and they need a browser rather than `app.fetch`.
+
+## Round: the assistant settings stopped explaining themselves, and Archive moved - 2026-12-05
+
+**Memory, Quick answers and Knowledge each had two headers.** The page already prints a title and a one-line
+description, and then the panel repeated itself: a `SectionNote` paragraph ("Facts worth carrying between
+conversations…", "A question whose wording matches the triggers…") above the actual control. Three surfaces,
+three paragraphs, none of which said anything the page had not.
+
+- The prose is gone; each panel now starts with its action (`New`, or `Delete all` on Memory, right-aligned).
+- The empty states are one line each ("Add one above, or switch any memory off later instead of deleting it.")
+  instead of a two-sentence explanation.
+- What stayed: the encryption warning. A gateway with no `PERSONALIZATION_KEY` cannot save any of this, and
+  that is a fact the form must state.
+
+**Archived left the conversation column.** It sat under Skills in the chat sidebar, where every other row is a
+place to work; an archive is somewhere you go to look for something you put away. It is now a row in the
+**settings sidebar** (and a chip in the phone's settings navigation), still on its own page at `/archive`.
+
+Verified as built (`chat-WdG93KdG.js`): the three `SectionNote` strings read **0**; `Add one above`, `Use the
+keywords you would actually type` and `Nothing remembered yet` are present; `Archived` appears exactly twice -
+the settings sidebar row and the phone chip. `bun run lint` clean in six workspaces, `bun run test` 308 pass /
+0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass** of the three panels or the phone's settings chips.
+
+## Fix: Archive rendered inside the conversation column - 2026-12-05
+
+Reported as "when I press archive, it's putting me back to chat page not sidebar with settings". Exactly what
+it did: `/archive` is its own route under the chat layout, and the layout decides WHICH sidebar wraps it from
+`pathname.startsWith("/settings")`. `/archive` did not match, so the page rendered with the conversation list
+beside it - the settings column the entry lives in disappeared on arrival, which reads as having been sent
+back to chat.
+
+Two lines: `isSettings` in `Layout.tsx` now counts `/archive` (the route stays its own page, only which column
+wraps it changes), and `routeNames` gained `/archive` → "Archived" so the header stops saying "Chat" on it
+(`/tasks` and `/skills` had the same wrong title and were fixed in the same map).
+
+Verified as built (`chat-BlMdlpj8.js`): `:3100/archive` answers 200, and the bundle carries both `/archive`
+references (the settings row and the phone chip). `bun run lint` clean in six workspaces, `bun run test` 308
+pass / 0 fail; console and chat rebuilt.
+
+## Fix: the empty states on Memory, Quick answers and Knowledge - 2026-12-05
+
+The three panels' empty states were the worst-looking thing on the page: a dashed rectangle spanning the
+column, holding a loose 16px glyph above a centred paragraph. On a page whose entire content is that one
+sentence, the dashed border was the loudest object in it.
+
+`EmptySurface` (shared by these panels and the console's Personalization page) is now:
+
+- a **plain card** at the same weight as the rows that will replace it - no dashed border, so the empty list
+  and the full list are the same shape;
+- the icon in a **tile**, not floating: a glyph needs something to sit on;
+- **actionable** - an optional `action` slot, and each panel passes the button it already offers in its
+  header: Memory focuses the input ("Add a memory"), Quick answers and Knowledge open their forms ("New quick
+  answer" / "Add an entry"). An empty state that only explains is a dead end.
+
+The Memory input gained a ref for exactly that focus, so the button puts the caret where the work starts
+rather than scrolling the user to a field they then have to click.
+
+Verified as built (`chat-BDcV6Joj.js`): `Add a memory`, `New quick answer` and `Add an entry` present; the
+panel's own empty-state box no longer carries `border-dashed` (the two remaining dashed borders in the bundle
+are the MCP page's and the Archive page's, which are separate surfaces). `bun run lint` clean in six
+workspaces, `bun run test` 308 pass / 0 fail, `check:budget` 187 files 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass.** Whether the 9rem-tall card reads as calm or as another box is a judgement for
+the screen.
+
+## Fix: the Archive filters used a third idiom - 2026-12-05
+
+The page had invented its own filter row: a `rounded-full` input with a hand-positioned icon in an absolutely
+positioned wrapper, and two `SelectTrigger`s that carried a glyph before the value. Neither is what the rest of
+the app does, and a `Select` is a label plus a chevron - putting an icon inside the trigger made the closed
+control read as three parts where every other select shows one.
+
+Now it is the Models page's row, verbatim: `relative min-w-0 flex-1` search with a `ps-8` input and a
+`start-2.5` icon, `h-8` controls, `SelectTrigger` with only `SelectValue`, widths `w-36`/`w-40`. One idiom for
+"search plus filters" in the whole app, which is what "standard shadcn components" means here - the components
+are the same ones, at the same sizes, with the same anatomy.
+
+Verified as built (`chat-qHB0vMuW.js`): the archive row renders `h-8 w-40 shrink-0`, and `rounded-full` no
+longer appears in the page's source at all (the six remaining occurrences in the bundle belong to the composer
+and its chips). `bun run lint` clean in six workspaces, `bun run test` 308 pass / 0 fail; console and chat
+rebuilt.
+
+## Fix: one empty state, real settings headers, and a search field that uses its row - 2026-12-05
+
+- **Every empty state is now the app's own `Empty` primitive.** `EmptySurface` had been a hand-built card
+  (`border bg-card` + a centred paragraph), which is why an empty Memory page looked like a different app: the
+  primitive's treatment is a **dashed border and no background** (or, most often, no visible border at all -
+  `border-dashed` sets the style, not the width). It now renders `Empty/EmptyHeader/EmptyMedia/EmptyTitle/
+  EmptyDescription`, plus an `EmptyContent` slot for the action. The Archive page's empty state dropped its
+  `border border-dashed` for the same reason.
+- **No divider under an empty state.** The three panels rendered their `<ul>` unconditionally, and an empty
+  `<ul>` still draws its own border - so the list drew a second box, and a rule, directly under the sentence
+  saying the list was empty. The list is now rendered only when it has rows.
+- **The settings header names the section.** `/settings/*` used to title every page "Settings", which said
+  nothing the sidebar had not; the map in `Layout.tsx` now returns Instructions, Memory, Quick answers,
+  Knowledge (and Archived for `/archive`).
+- **The in-page title and lede are gone** from the settings pages, and with them the four `description` strings
+  in `SECTIONS` - copy that existed only to be rendered twice, once by the header and once by the page.
+- **The archive search uses its row.** A `sm:max-w-72` cap left a third of a wide window empty; it is
+  `flex-1` now, taking whatever the two fixed selects leave.
+
+Verified as built (`chat-D9uQk5FJ.js`): the four section descriptions read 0, while `Instructions` and
+`Quick answers` still appear (the sidebar and the header map); `Nothing remembered yet` present. `bun run lint`
+clean in six workspaces, `bun run test` 308 pass / 0 fail; console and chat rebuilt.
+
+## Round: every empty state is the same outlined box - 2026-12-05
+
+The app had three treatments for the same thing: 11 call sites passed `border`, 8 passed `border-0`
+(because the empty state sat inside a Card or a table frame), one passed nothing, and one re-declared
+`rounded-xl border border-dashed` itself. Same component, four looks - which is what "why is the background
+different" was pointing at.
+
+- **The outline is now the primitive's default.** `Empty`'s base class carries `border` alongside
+  `border-dashed`; the style alone draws nothing, which is why every call site had to opt in and the ones that
+  forgot looked like a different component. A new empty state is now correct without remembering anything.
+- **`w-full border` on all 28 call sites**, paddings kept as they were (`py-12` for a page-level state,
+  `p-4` for one inside a small card). The `border-0` variants are gone: shadcn's own examples put a dashed
+  Empty inside cards, and two frames read better than one that changes shape page to page.
+- `EmptySurface` (the shared wrapper the Memory / Quick answers / Knowledge panels use) no longer invents a
+  card: it is the primitive plus an `EmptyContent` action slot.
+
+Verified as built: the chat bundle carries `w-full border` and **zero** `border-0`; the console bundle carries
+`border border-dashed` (the primitive) and six `w-full border` call sites. `bun run lint` clean in six
+workspaces, `bun run test` 308 pass / 0 fail; console and chat rebuilt.
+
+**Not verified: a visual pass** of a dashed box inside a Card (Quota, Provider detail, the request table) - if
+that reads as doubled framing rather than as an inset, those are the four to reconsider individually.
+
+## Round: the model can remember, and the instructions stopped narrating themselves - 2026-12-05
+
+**`remember` is new, and its description is the feature.** Memories were already read into every prompt, but
+nothing could WRITE one from a conversation - `source: "chat"` existed in the schema with no producer, so the
+model could act on a memory it could never record. The tool carries the guidance as three tests and three
+exclusions:
+
+> Call it ONLY when the fact passes all three tests: (1) it will still be true next month, (2) it changes how a
+> later answer should be written, and (3) the person told you rather than you inferring it. Good: a lasting
+> preference, a fixed constraint, an ongoing project. Bad: a summary of this conversation, anything transient,
+> anything you guessed. NEVER save secrets, credentials, keys, addresses, or health and financial details.
+
+- Persistence, dedupe (case- and whitespace-insensitive, over decrypted rows of the caller's own memories), a
+  1000-character cap and **20 per conversation** all live in `services/memory-tool.ts`.
+- Advertised only when the caller's personalization is ON, because that is the switch that decides whether the
+  person block (the reading half) is built at all - a write tool whose output nothing reads is the
+  control-with-no-reader this repo keeps finding.
+- Wired like `web_search` / `fetch_url` / `python`: partitioned as a gateway call, dispatched before
+  `executeMcpTool`, and the exchange shape collapsed into one `done(ok, content)` helper on the way (which is
+  what kept `mcp-agent.ts` inside its 300-line budget after the new built-in).
+
+Verified against the running container:
+
+```
+tool        : remember | guidance chars: 934
+new         : true   "Remembered. It is listed under Settings,"
+duplicate   : true   "Already remembered. Nothing was added."      (same row, different case/spacing)
+too long    : false  | empty: false
+rows stored : 1      | source: chat
+```
+
+**Instructions lost its narration.** Every field carried a `hint` that restated its label - "Nickname / What the
+assistant should call you.", "Occupation / A few words. It sets the register…", "More about you / Anything that
+changes how an answer should be pitched…", "Custom instructions / Standing instructions, in your own words."
+Removed in both copies (the chat panel and the console's Personalization page), and the country-specific
+placeholder "Based in the UK…" is now "Comfortable with TypeScript and Postgres; new to Kubernetes."
+
+Bundle check: `What the assistant should call you`, `Based in the UK` and `Tone and background that change` all
+read **0** on both origins. `bun run lint` clean in six workspaces, `bun run test` 308 pass / 0 fail,
+`check:budget` 188 files 0 fail; api, console and chat rebuilt.
+
+## Round: pin, share and download on the row itself - 2026-12-05
+
+The conversation row had one hover control (the `⋯`) and everything else behind it. Pin - the one action people
+use constantly - was two clicks, and sharing or keeping a chat had no path at all.
+
+- **Three controls at the row's leading edge**, revealed on hover or keyboard focus: pin/unpin, share, download.
+  The cluster is `absolute` in the row's own padding and the content translates `5rem` right to make room -
+  animating a translate, not a flex size, because a reflow on hover makes a column of rows twitch as the pointer
+  moves down it.
+- **`GET /conversations/:id/export`** (`format=md|json`, own router so `/:id/export` is not read as an id):
+  Markdown with `## You` / `## <model>` sections and reasoning and tool rows marked as such, or the raw JSON
+  including segments. `Content-Disposition` names the file from the title, `Cache-Control: no-store`.
+- **Share is the content, not a link.** There is no public URL to hand out (a gateway is not a chat service), so
+  it uses the OS share sheet where one exists and the clipboard otherwise, built by the same
+  `transcriptToText` that flattens segments the way the server's Markdown export does.
+- **Both new actions are also in the `⋯` menu**, because a touch screen has no hover: the leading cluster is
+  desktop-only by construction, and leaving share/download unreachable on a phone would have been the whole
+  feature missing where it matters most.
+
+Verified against the running API:
+
+```
+GET /conversations/:id/export          200  text/markdown; charset=utf-8
+                                       Content-Disposition: attachment; filename="how-do-baking-soda-and-peroxide-react.md"
+GET …/export?format=json               200  2 messages, segments kept
+no auth header / bad bearer / list     401  (the export route is behind the same middleware as the rest)
+```
+
+Bundle check (`chat-Cfa8jmRO.js`): `Share as text`, `Download` and `/export` present, and the compiled CSS
+carries `group-hover\/row:translate-x-[5rem]` for both the hover and focus-within variants.
+
+`bun run lint` clean in six workspaces, `bun run test` 308 pass / 0 fail, `check:budget` 189 files 0 fail (the
+export lives in its own router, so the allowlisted `conversations.ts` did not grow); api, console and chat
+rebuilt.
+
+**Not verified: the animation itself.** The classes compile and the row structure is in place, but whether the
+5rem slide and the fade read as smooth rather than as a jump is a judgement for the screen.
+
+## Round: the users page as rows, tenants as a section, and the form dialogs that were still dialogs - 2026-12-05
+
+- **Members is a row list, not a nine-column table.** The table had a 760px floor: on a phone it showed
+  the name and scrolled the role and the quota - the two things you actually change - off the side. Each row
+  now carries all four: name and email, the role select, this month's spend against its limit (and the request
+  limit under it), then Quota and Delete. `no spend limit` stays distinguishable from a limit of zero, which
+  the API refuses to store at all.
+- **Tenants became a `Section`.** It was a Card inside the page with its own heading, a four-sentence
+  description, the list, and three always-visible forms stacked underneath - a page inside a page. Now the
+  heading is the page's (`SectionHeader`, with the tenant and shared-account counts as its meta), the list is
+  one row per tenant, and the three writes live behind **one responsive sheet**: a drawer on a phone. The one
+  fact that makes the feature safe to switch on - an account with no tenant is shared by everyone - survives
+  as a single sentence in the empty state rather than four in a card header.
+- **Hierarchy also fixed in a detail:** deleting a tenant reports what happened to its members, because
+  "delete the tenant" reads like "delete everything in it" and the API does the opposite.
+- **Form dialogs are now responsive.** `conversation-settings`, `bulk-add-accounts` and `edit-account` were
+  still plain `Dialog`s; all three use `ResponsiveDialog` (drawer below `md`), with the form body as the
+  scroller and the footer pinned. Both trigger-based ones had to lose their `DialogTrigger`: the responsive
+  shell has no trigger because it renders two different primitives, so the button opens it through state.
+- **Removed** "Hand this over yourself. They can change it from Account after signing in." from the create-user
+  form - the password field says what it is.
+
+Audit of what remains: `add-account-dialog` (740 lines, its own nested layout - needs its own pass rather than
+a mechanical swap) and `about-dialog` (a read-only viewer) are the only dialogs left that are not responsive.
+Confirm dialogs stay `Dialog` on purpose: they are two buttons and a question.
+
+Verified as built: the console bundle carries `New tenant`, `Move an account`, `no spend limit`,
+`Conversation settings`, `Bulk Add`, `Edit Account`, and **zero** `Hand this over yourself` and
+`A tenant is a named pool of provider accounts`. `bun run lint` clean in six workspaces, `bun run test` 308
+pass / 0 fail, `check:budget` 189 files 0 fail; console and chat rebuilt.
+
+## Fix: the chat brand left the chat, the shells had no name, and the theme defaulted to dark - 2026-12-05
+
+- **The brand row in the chat sidebar linked to the CONSOLE.** Clicking the logo or "Waypoint" threw the
+  reader out of chat and onto the other origin, where a brand click usually means "start over HERE". It is a
+  `<Link to="/">` now - this shell's home - and crossing to the console still has its own labelled row at the
+  foot of the column.
+- **Each shell says which one it is.** The two documents look alike; the origin is the only difference, and
+  that is invisible on a phone. The brand row carries a `Chat` badge on the chat origin and a `Console` badge
+  on the console origin, both `text-[10px]` and `ms-auto` so they sit at the row's trailing edge.
+- **The theme default is `System`.** It was `dark`, so a person who had never chosen got dark regardless of
+  their OS. `ThemeProvider` now defaults to `system`; because `next-themes` can only set the class once React
+  mounts, both documents run a three-line script BEFORE first paint that applies the same rule (stored choice
+  wins, `system` or nothing follows `prefers-color-scheme`), so neither preference sees a flash. `class="dark"`
+  stays on `<html>` as the fallback if that script cannot run.
+
+Verified as built: both documents serve the pre-paint script (`curl … | grep -c prefers-color-scheme` → 1 on
+`:3000` and `:3100`), the chat chunk carries the new `Waypoint chat, back to your chats` label on the same
+button as the badge, and the console sidebar carries its own. `bun run lint` clean in six workspaces,
+`bun run test` 308 pass / 0 fail, `check:budget` 189 files 0 fail; console and chat rebuilt.
+
+## Fix: chat was unusable for anyone without console permissions, and the prompt menu's empty state - 2026-12-05
+
+**The picker had no models for the people chat is for.** The chat shell read its provider list from
+`GET /accounts` (`accounts.view`) and its models from `GET /providers/:provider/models` (`models.view`). The
+seeded **Chat only** role deliberately grants nothing, so both answered 403 and the picker was empty: no
+provider, no model, nothing to send. Measured with a real token for a user whose role has `permissions: []`:
+`/accounts` → **403**, `/providers/openai/models` → **403**, picker empty.
+
+Fixed with one read that belongs to the picker: `GET /chat/models`, behind `authMiddleware` and no permission
+(`apps/api/src/routes/chat-picker.ts`). It is not a second catalog - it is `buildModelCatalog()`, the same
+builder `/v1/models` and the Models page read, grouped by provider, with the provider list taken from accounts
+that are actually active. Nothing credential-shaped crosses it: ids, names, context limits, thinking options,
+input modalities, no endpoint and no key.
+
+The same measurement after the change: `/chat/models` → **200**, 5 providers, **230 models**, names and context
+windows included, for the same zero-permission user; the two old endpoints still 403, as they should.
+
+- **The Models page's per-model switch is therefore the setting that decides what anybody can use in chat.**
+  `buildModelCatalog` drops the disabled markers, so a model switched off is absent from the picker *and* from
+  `/v1/models`. A separate "visible in chat" switch would have been a control with no reader that could
+  disagree with the one beside it. The switch now carries the scope in its tooltip, because it was the page's
+  only unexplained control and its reach is not local.
+- **The picker also got faster for free:** it prefetched every provider as N requests, each of which needed a
+  management permission. It is one request now.
+
+**Saved prompts.** The menu's empty state was one grey sentence (`Nothing saved yet.`) where every other list in
+this app uses the `Empty` primitive; it is now a dashed frame, bookmark icon, `No saved prompts` and one line
+saying what the feature is for (no action inside the box - the save control is the row directly below, and a
+button there would duplicate it two lines later). "Save current text as a prompt" was a full-width row of
+running prose, read as help text rather than as something to press and wrapping at the popover's width; it is
+now a `Save as prompt` button with the same plus glyph.
+
+Verified as built: the chat bundle carries `Save as prompt`, `No saved prompts` and `/chat/models`, and **zero**
+`Save current text as a prompt`. `bun run lint` clean in six workspaces, `bun run test` 308 pass / 0 fail,
+`check:budget` 190 files 0 fail; api, console and chat rebuilt.
+
+## Feature: one sign-in for both shells, through a shared refresh cookie - 2026-12-05
+
+The console and chat are two origins on purpose, so `localStorage` is per origin and "one sign-in per shell" was
+the documented cost. Signing in to `chat.wincs.dev` now signs you in to `waypoint.wincs.dev` and the reverse.
+
+**The session moves to a cookie, the access token does not.** `wp_refresh` holds the refresh token:
+`HttpOnly; SameSite=Lax; Path=/api/auth; Domain` from `AUTH_COOKIE_DOMAIN` (empty = host-only, which is right
+for a single-origin deployment and is still shared across ports, so the local `:3000`/`:3100` stack exercises
+the same path). `SameSite=Lax` and not `Strict` because arriving from the other shell or a bookmark is the whole
+feature; `Lax` still refuses to attach it to a cross-site POST, and those are the only two verbs the path
+accepts. `Secure` is decided by `X-Forwarded-Proto`, not `$scheme`: TLS commonly terminates in front of this
+stack, and a `Secure` cookie over a plain socket is dropped by the browser with no error - "single sign-on does
+nothing" with a 200 in the log.
+
+- `POST /auth/refresh` takes the body token **or** the cookie, and resets the cookie on every renewal so the
+  value never ages out on one side.
+- `RequireAuth` runs `bootSession()` **before** deciding anybody is signed out. Without it the second shell
+  redirected to its own `/login` on the first render, before any request could carry the cookie - the feature
+  would have worked everywhere except the moment it exists for.
+- `POST /auth/logout` is new and is the reason this is coherent: sign-out revokes the session row and clears the
+  cookie. It used to be `dispatch(clearAuth())`, which is enough only while the token lives in one origin - with
+  a shared cookie it leaves the other shell signed in and signs the first one back in on the next load. The row
+  is the shared fact, because a refresh token is a stateless JWT and deleting the cookie leaves the other
+  origin's copy alive for seven days.
+- **`sessionForClaim` is read `{ fresh: true }` on the refresh path.** Its cache deliberately trades revocation
+  latency for read amplification (a stale positive costs one request) - right for the authenticated hot path,
+  wrong for "should this sign-in still exist". Before that, step 5 of the proof below returned 200 on a revoked
+  session for up to five minutes on a warm replica. Revocation also sets the negative in-process, so the very
+  next request on that replica is refused.
+- SSO signs the cookie too, or a person who used OIDC would be asked to repeat it on the other shell.
+
+**Proof, end to end, against the running API** (a temp admin user, `auth.humanCheck` off for the duration and
+restored; the login ran with `x-forwarded-proto: https`, as a browser behind TLS would):
+
+```
+1. POST /auth/login                          -> 200, Set-Cookie: wp_refresh=…; Path=/api/auth; HttpOnly; SameSite=Lax; Secure
+2. POST /auth/refresh  (cookie only, no body) -> 200, access token issued      <- this is the second shell
+3. GET  /auth/me with that token             -> 200, same user
+4. POST /auth/logout (cookie)                -> 200, Set-Cookie … Max-Age=0, session row revokedAt set
+5. the other shell's stored refresh token    -> 401 SESSION_REVOKED
+```
+
+Both origins answer `/api/auth/logout` with the same clearing cookie (`curl :3000` and `curl :3100`). Unit tests:
+`apps/api/tests/auth-cookie.test.ts` (8 cases - domain scope, host-only fallback, `Secure` from the header chain,
+the first entry of a proto list, and a cleared cookie that matches the setter's path and domain; a mismatch there
+leaves the original in place, i.e. a sign-out that signs back in). `bun run lint` clean in six workspaces,
+`bun run test` 317 pass / 0 fail (30 files), `check:budget` 193 files 0 fail; api, console and chat rebuilt.
+
+Deployment note: set `AUTH_COOKIE_DOMAIN=.wincs.dev` for the two hosted shells. Empty is correct for a
+single-origin install.
+
+## Round: the three retrieval leftovers - smarter matching (F), note search (H), automatic capture (E) - 2026-12-05
+
+### F - a trigger can be a question, and the most specific match wins
+
+`keyword-match.ts` gained a score beside the yes/no matcher, because "first match wins" is invisible
+while a library is small and wrong the moment it is not: an entry created earlier whose trigger is the
+single word `api` answered "where do we deploy the api" ahead of the `deploy api` entry written for it.
+
+- A trigger is now one term, several terms **in any order**, or `a | b | c` alternatives.
+- **Stopwords are dropped** from a multi-word trigger, so "where do we deploy" matches
+  `deploy api` the way a person expects; a trigger made *only* of stopwords keeps them, because
+  otherwise it would match everything.
+- **Only a full match qualifies** (unchanged, and the reason a canned answer stays trustworthy);
+  among full matches the more specific trigger wins, and ties keep the caller's order so the
+  routes' age ordering still decides.
+- Three readers, one scorer: quick answers, the knowledge block (now ranked, not "the newest
+  three that mention a word") and `knowledge_search`.
+
+### H - `knowledge_search`: the model asks its own question
+
+The knowledge block is a prefix match - the person's keywords have to appear in the message, and a
+question phrased differently finds nothing. The tool inverts it: the model reads what it is looking
+for and asks, the gateway returns the ranked few with full text (`services/knowledge-tool.ts`).
+
+- **Postgres cannot rank it**: every body is AES-256-GCM ciphertext, so a `tsvector` index would
+  cover nothing an attacker could not already read. The search decrypts up to 500 rows and ranks in
+  JS with the same scorer, which is the ceiling the prompt-side block already pays per turn.
+- Advertised **only when the caller has notes** (one `findFirst`), and only when personalization is
+  on - a search over notes the prompt is not allowed to use is a tool that cannot help.
+- Never throws: an empty library, an unreadable row and a query nothing matches are all tool RESULTS
+  the model can speak from, because a tool that returns an empty string teaches it to fill the gap.
+- Dispatched from `agent-builtins.ts` (split out of `mcp-agent.ts`), with `GATEWAY_BUILTIN_NAMES`
+  driving `partitionToolCalls` so partitioning and dispatch cannot drift again.
+
+### E - automatic memory capture, opt-in
+
+`remember` lets a model decide mid-turn; this is the after-the-fact half: one short call whose only
+job is extraction, with the prompt written as tests ("will still be true next month", "the person
+said it", "changes a later answer") and a long list of what NOT to save (`services/memory-capture.ts`).
+
+- **Off by default per user** (`UserPersonalization.autoCapture`, a switch in the chat memory panel),
+  because it is a model call per turn and that is the paying person's decision.
+- Runs fire-and-forget after the run is marked `done`, so the answer is never delayed; the caller is
+  the person, so tenant scope and attribution match the turn.
+- **Capped and deduped**: 2 facts per turn, 200 per user, 1000 chars each, and a candidate that
+  scores as a paraphrase of a stored memory is dropped - a model re-saving one fact three ways is
+  what an unbounded version looks like after a week.
+
+**Proof, against the running API** (temp user, real rows, then removed):
+
+```
+H1 no notes          -> hasKnowledge false | "This person has no saved notes..."
+H2 two notes saved   -> hasKnowledge true
+H3 "how do we deploy"-> ok | "The note this person saved that matches ..."   (via the term-overlap fallback)
+H4 body              -> decrypted text present in the result
+H5 "holiday policy"  -> ok=false | "No saved note matches ... Say you do not have a note on it"
+F1 "where do we deploy the api" -> Deploy API   (was: API, the older single-word entry)
+F2 "what is the api"            -> API
+E1 default           -> false
+E2 toggle on         -> true
+E3 toggle on, personalization off -> false
+```
+
+Tests: `keyword-scoring.test.ts` (14 cases), `knowledge-tool.test.ts` (6), `memory-capture.test.ts`
+(8), plus the re-pointed wiring assertions in `web-fetch.test.ts`. `bun run test` **344 pass / 0 fail
+/ 33 files**; `bun run lint` clean in six workspaces; `check:budget` 201 files 0 fail - the round
+grew five files past 300 lines and split them instead (`conversation-run-read.ts`,
+`agent-builtins.ts`, `quick-answer-match.ts`), which is why the allowlist count went **down** to 34.
+api, console and chat rebuilt; the api image carries `knowledge_search` in `provider.js` and the chat
+bundle carries `Learn from my conversations` and `Learned from a conversation`.
+
+## Feature: the request says who it is - client identity profiles - 2026-12-05
+
+A subscription is often gated on the CLIENT rather than the credential: the same token is accepted
+from the vendor's own app and refused from anything else, because the vendor checks the
+`User-Agent` before it looks at the token. A gateway that relays the token but announces itself gets
+a 401 that reads like a broken key. Two references in the wild do exactly this - `dsh-mistral-vibe`
+sends `mistral-client-python/Mistral-Vibe/<release>` for a Mistral account's ID-token grant, and the
+OpenCode CLI sends `opencode/<release>` for the Zen and Go endpoints.
+
+- **`packages/adapters/src/client-profiles.ts`** is the registry: `waypoint` (default, sends
+  nothing), `mistral-vibe` (`mistral-client-python/Mistral-Vibe/3.2.0`, Vibe's fallback release),
+  `opencode` (`opencode/2.4.5`). Versions are pinned to real releases, never "latest".
+- **`Account.clientProfile`** is per CREDENTIAL, not global: the same gateway legitimately needs to
+  look like OpenCode for one account and like nothing in particular for the next. The API validates
+  against the registry and stores `null` for anything it does not know, because the column is read
+  on every request.
+- **One seam.** `provider-headers.ts` (`withCustomHeaders` / `withCustomHeadersInline`) is what all
+  twelve adapters already call, so the profile cannot be honoured by eleven providers and forgotten
+  by the twelfth. Precedence: `custom headers < profile < the provider's own headers` - the
+  provider's own must win because they carry `Authorization` and the pinned protocol headers.
+- **The console** offers the select only for the providers a profile names (Mistral, OpenCode Zen /
+  Go) in both Add and Edit Account; for every other provider it would be a control with no reader.
+
+**Proof, end to end**, against an in-container echo server as the provider (temp account with the
+echo endpoint, then removed):
+
+```
+clientProfile = null            -> ua="OpenAI/JS 4.104.0"                      auth=present
+clientProfile = "opencode"      -> ua="opencode/2.4.5"                        auth=present
+clientProfile = "mistral-vibe"  -> ua="mistral-client-python/Mistral-Vibe/3.2.0"  auth=present
+```
+
+That is the whole feature: the default changes nothing, a chosen profile reaches the wire, and the
+credential still wins. Column verified in Postgres (`accounts.client_profile`), console bundle
+carries `Client identity` twice (add + edit) plus the profile labels and hints.
+
+Tests: `apps/api/tests/client-profiles.test.ts` (8 cases: resolution, unknown ids, the version
+placeholder never going out literally, and the three precedence rules). `bun run lint` clean in six
+workspaces, `bun run test` **352 pass / 0 fail / 34 files**, `check:budget` 204 files 0 fail (two
+allowlisted files grew and were paid for by moving the bulk-create schema and the profile validator
+into `services/account-profile.ts`); api and console rebuilt.
+
+**Not shipped from the same request: "log in using an account through OAuth"** (a Mistral account
+signed in via OIDC + PKCE on a loopback, then the ID token as bearer with
+`x-external-organization-id`). The flow shape is known and recorded - issuer
+`https://auth.mistral.ai`, public client `829da7e7-…`, audience `https://api.mistral.ai`, scope
+`openid offline_access email profile`, loopback `:8766`, workspaces from
+`GET https://api.mistral.ai/v1/users/me/workspaces` - but it cannot be verified without a Mistral
+account, and a sign-in that only works on paper is the bug class this repo keeps finding (a button
+with no working reader). It needs its own round with a real account to sign in with.
+
+## Fix: one hover control, and a menu button that could actually be clicked - 2026-12-05
+
+Two bugs in the conversation row, both CSS-layer rather than logic, which is why nothing caught them.
+
+- **The hover cluster held pin, share and download.** Share and Download are menu items two clicks
+  away on the same row, so the cluster was a second, unlabelled home for actions that were already
+  reachable - and it pushed the title 80px right to make room for them. It is the **pin only** now;
+  the title steps aside by one button (`translate-x-7`), and the menu keeps the rest.
+- **`opacity-0` is not `pointer-events-none`.** The invisible cluster was swallowing clicks on the
+  left of every row, so opening a chat by its title needed the pointer past 80px. The cluster is
+  `pointer-events-none` while hidden and `pointer-events-auto` once revealed.
+- **The hamburger could not be selected.** The title is `transform`ed on hover, and a transformed
+  element paints - and hit-tests - in the positioned layer, above a static sibling. The trigger was
+  a static `Button`, so the slid title covered it: the row highlighted and the menu never opened,
+  which reads as "the button is broken". The trigger carries `relative z-10` now, and its label is
+  a real `aria-label` rather than an `sr-only` span, because a 24px glyph with no accessible name
+  is a target neither a screen reader nor a click can find.
+
+Regression proof is source-shape (`apps/web/tests/chat-row-controls.test.ts`, 5 cases) because the
+contracts are class pairs, not return values: the cluster contains no `onShare`/`onDownload`, it is
+`pointer-events-none` until revealed, the title shift is one button, and the trigger is `relative
+z-10` with an accessible name. `bun run lint` clean in six workspaces, `bun run test` **357 pass /
+0 fail / 35 files**, `check:budget` 204 files 0 fail; chat rebuilt and the served bundle carries
+`translate-x-7`, the labelled trigger and the pointer-events pair.
+
+## Round: the catalogue grows filters and bulk actions, the switches split into api and chat, and groups reach the picker - 2026-12-05
+
+### One switch became two, and one row stays one row
+
+`DisabledModel` gained `scope` (`all` / `api` / `chat`). A model can now be offered to `/v1` clients
+and withheld from the chat picker - the cases are real (too expensive per conversational turn, or
+simply not what that audience should be choosing) and were impossible to express.
+
+- **The catalogue keeps ONE switch, and it is global** (writes `all`), because that is the operator's
+  "do we serve this at all". The **provider card** shows the two separately, because it is where one
+  credential's catalogue is inspected. `models-admin` returns `api` + `chat` per row and `enabled`
+  as their AND; `GET /providers/:provider/models` returns both too.
+- **Never more than one marker per model.** `services/model-visibility.ts` reads the current pair,
+  applies the change and rewrites the normalised form (both off -> `all`, one off -> that scope).
+  Two rows that disagree would be a second representation of one fact, and they would drift.
+  Flipping the chat switch therefore cannot silently re-enable the api one, which is exactly what
+  writing a single row would have done.
+- **Existing rows became `scope: "all"`** by column default, so every install keeps the behaviour it
+  had before the split.
+- `buildModelCatalog({ surface })` is cached **per surface** - one shared entry would let whichever
+  surface built first decide what the others see.
+
+### Catalogue: filters that decide the bulk actions
+
+- **State** (any / enabled / disabled) and **price** (any / free / paid). "Free" is zero on both
+  rates; an unpriced model is not free and appears in neither.
+- **Enable N / Disable N** act on the FILTERED set and say how many they will touch. "Enable all"
+  over a filtered view is the only form of it that is safe to press - the same control meant to fix
+  a mistake could otherwise make a much larger one. Server side: `POST /models/bulk-toggle`
+  (capped at 2,000, sequential by design).
+- **A detail drawer per model** (`ResponsiveDialog`: sheet on a phone, dialog on desktop) with the
+  context and output windows, all four rates per 1M, capabilities and thinking levels, and the two
+  surface switches with what each governs.
+
+### Groups in the chat picker
+
+An alias is already "a name for a model, optionally pinned to a provider", so a set of aliases IS a
+set of task groups - `fast` for a cheap model, `deep` for a reasoning one. `/chat/models` now
+returns them and the picker shows them under **Your groups**; picking one sends the alias, which the
+gateway resolves before routing, capability narrowing and pricing. No second mapping and no
+heuristic deciding what "complex" means; the groups stay editable in one place.
+
+**Proof, against the running API** (temp admin token, real rows, restored afterwards):
+
+```
+using groq openai/gpt-oss-20b
+baseline          api: true  chat: true
+chat off       -> {"api":true,"chat":false}      then api: true  chat: false
+global on      -> {"api":true,"chat":true}       then api: true  chat: true
+api off        -> {"api":false,"chat":true}      rows: [{"scope":"api"}]
+bulk enable    -> {"updated":1,"enabled":true}   then api: true  chat: true, rows: []
+catalogue row     api: true chat: true enabled: true
+picker             providers: 5 models: 230   aliases: (none configured)
+PUT /system/aliases {"alias":"deep", ...} -> 200
+picker aliases  -> [{"name":"deep","target":"openai/gpt-oss-20b","description":"Hard problems"}]
+```
+
+That also re-confirms the chat picker fix from the previous round: **5 providers, 230 models** for a
+signed-in user, with `/accounts` and `/providers/:p/models` still refused to anyone without console
+permissions.
+
+Files split rather than allowlisted: `services/provider-model-list.ts` (the join, out of
+`routes/providers.ts`) and `services/native-providers.ts` (the native-provider lookup, out of
+`services/model-catalog.ts`). `bun run lint` clean in six workspaces, `bun run test` **357 pass /
+0 fail / 35 files**, `check:budget` 208 files 0 fail; api, console and chat rebuilt, and both bundles
+carry `Any state` / `Any price` / `API clients` / `Your groups`.
+
+## Feature: sign in with a provider account - Mistral and OpenCode, one device grant - 2026-12-05
+
+A provider key and a provider ACCOUNT are different credentials: an account is what a subscription
+is spent through, and signing in with one has to happen in a browser, on the provider's site, with
+the operator's own password. `services/provider-oauth.ts` drives that for any provider a descriptor
+can describe.
+
+**Why a device grant and not a loopback.** This stack runs in Docker, where a browser on the host
+cannot reach a listener inside the container at `127.0.0.1:<port>` unless the port is published and
+the address the operator's browser actually uses is known - two deployment facts nobody has at the
+moment they click Sign in. The device flow needs neither: the browser goes to the provider, the
+gateway polls. Copilot in this repo already worked that way.
+
+- `POST /oauth/:provider/account/start` -> a user code, the verification URI, and the interval.
+- `POST /oauth/:provider/account/poll` -> `pending` until the operator approves (RFC 8628:
+  `authorization_pending` and `slow_down` are PROGRESS, and an omitted `interval` means five
+  seconds - polling faster is what makes a working sign-in look stuck), then the tokens are written
+  to an account and only an id comes back.
+- `POST /oauth/:provider/account/renew` -> the refresh grant. Mistral's ID token lives an hour; an
+  account with no key and no renewal path stops working after the first hour, which reads as the
+  provider having banned the gateway.
+
+**Mistral** is configured from published values: `auth.mistral.ai` (whose discovery document
+advertises the device endpoint), the public client id their own CLI ships, `offline_access`, the ID
+token as the bearer, and `x-external-organization-id` read from `GET /v1/users/me/workspaces` - the
+organization is not derivable from the token. A personal account has no organizations, which is a
+signed-in state, not a failure: the account is created and the header is simply not sent.
+
+**OpenCode publishes no authorization server** - their CLI asks their own API which connect methods
+an integration has, at runtime - so there is nothing to restate. Its flow is deployment
+configuration (`OPENCODE_OAUTH_DEVICE_URL`, `_TOKEN_URL`, `_CLIENT_ID`, optional `_SCOPE`), the same
+rule as SSO: an unset flow is a **missing button**, never a locked door. `GET /oauth/account-flows`
+is what the console renders from, so the button appears exactly where it can work.
+
+**One adapter, two credential kinds.** An account signed in this way stores no `apiKey`; the
+OpenAI-compatible adapter gained an `authToken` option (Mistral passes `apiKey ?? accessToken`) and
+an `x-external-organization-id` header from `orgId`. A keyed account keeps working untouched.
+
+**Proof against the real Mistral IdP**, through the built API (temp user, then removed):
+
+```
+GET  /oauth/account-flows       -> [{"provider":"mistral","label":"Mistral account","flow":"device"}]
+POST /oauth/mistral/account/start -> 200 {"userCode":"YD6eKp3n",
+                                          "verificationUri":"https://auth.mistral.ai/oauth2/device/verify",
+                                          "verificationUriComplete":true,"interval":5,"expiresIn":599}
+POST /oauth/mistral/account/poll  -> 200 {"status":"pending"}          (before approval, as it must be)
+POST /oauth/opencode/account/start -> 400 UNSUPPORTED                  (unconfigured flow: no button)
+```
+
+The human step is the only thing not executed: approving the code needs a Mistral account. Everything
+up to it - the grant request, the interval, the pending poll - ran against their server.
+
+Tests: `apps/api/tests/provider-oauth.test.ts` (12 cases: the published values, OpenCode appearing
+only when configured, the device-code GRANT TYPE, no empty `audience`, the interval default, an
+expiry becoming a timestamp, pending not being a parse failure, workspace parsing including "none",
+and the bearer following the flow's declaration with a fallback). `bun run lint` clean in six
+workspaces, `bun run test` **368 pass / 0 fail / 36 files**, `check:budget` 211 files 0 fail - the
+endpoints went into `routes/account-oauth.ts` rather than the allowlisted `routes/oauth.ts`, which
+may only shrink. api, console and chat rebuilt; the console bundle carries `Sign in with`, the code
+panel and `/oauth/account-flows`.
+
+## Feature: models.dev as the source of marks too, and the regex location that hid them - 2026-12-05
+
+Two things from the models.dev docs were not being used: the `?type=all` catalogue parameter, and
+the logos.
+
+### `?type=all`
+
+models.dev omits SPECIALISED model types from the default catalogue (embedding, rerank, image,
+audio) and offers the complete set behind `?type=all` - which is 329 providers and 6.8 MB instead of
+the default subset. A model this gateway routes but the snapshot has never heard of is exactly the
+"no catalog entry" state that reads as a code bug: it is unpriceable, so `syncPrices` skips it, so it
+never becomes routable. One line, same request, complete answer.
+
+### Logos: fetched once, cached in Postgres, served from our own origin
+
+The console had bundled SVGs for the twelve Waypoint providers and nothing for any other id - while
+the catalogue shows whatever an account syncs, and models.dev lists 329 providers.
+
+```
+browser → GET /api/logos/openai.svg → provider_logos → (miss) models.dev/logos/openai.svg
+```
+
+- **One row per provider** (`provider_logos`), filled on first request and again after a price sync
+  (`POST /prices/sync` warms every mapped provider, fire-and-forget). A console reload is a local
+  read, and the response carries `Cache-Control: public, max-age=86400` + an ETag, so a browser asks
+  once a day. The server table IS the cache - a second, client-side copy would be the same bytes
+  cached twice.
+- **A 200 that is not an SVG is refused, not stored.** An HTML error page or JSON refusal cached
+  under an image URL is unrecoverable: the row now exists, so nothing ever refetches it, and the
+  broken mark survives every later fix. Both the content-type and the body have to agree.
+- **Slugs are validated, not escaped** (`^[a-z0-9][a-z0-9._-]{0,63}$`): a slug reaches an upstream
+  path and a cache key, so traversal is refused rather than encoded.
+- **Public, like `/v1/models`.** An `<img>` cannot send a bearer token; gating it would mean
+  fetching every mark through axios and turning it into a blob URL for a vendor logo.
+- Web side: `providerLogos[slug] ?? remoteLogo(slug)` in the four places that render a mark, so the
+  bundled assets still win for the twelve (instant, offline) and models.dev covers the rest.
+- An unknown slug gets models.dev's own generic sparkle mark, which is the right answer: it is a
+  mark, just a generic one, and the initials fallback stays for when the API itself is unreachable.
+
+### The bug this uncovered
+
+`/api/logos/openai.svg` answered **404 from nginx** while the API answered **200** when called
+directly. Both confs carry `location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2)$` for the
+hashed asset files, and a REGEX location outranks a plain prefix - so `/api/` never proxied a path
+ending in `.svg`. Fixed with `^~` on the prefix (the same trap `/cap/` hit, §31 of AGENTS): every
+proxied path ending in a static-file extension was affected, not just logos.
+
+**Proof** (through the real stack, both origins):
+
+```
+curl :3000/api/logos/openai.svg     -> 404 (nginx)             before ^~
+curl :3000/api/logos/openai.svg     -> 200 image/svg+xml 3695B  after
+curl :3100/api/logos/anthropic.svg  -> 200 image/svg+xml  355B
+second hit                          -> 200, 5.6ms, ETag "1796481884580", max-age=86400
+provider_logos rows                 -> anthropic 355, openai 3695
+/models.dev/logos/unknown.svg       -> 200, generic sparkle mark (cached, not an error)
+```
+
+Tests: `apps/api/tests/provider-logos.test.ts` (7 cases: the documented URL, slug validation
+including traversal, and an SVG being required by BOTH content-type and body). `bun run lint` clean
+in six workspaces, `bun run test` **375 pass / 0 fail / 37 files**, `check:budget` 214 files 0 fail;
+api, console and chat rebuilt, and both bundles carry `/api/logos/`.
+
+**Not used: `models.json`.** Provider-agnostic canonical model metadata would be a grouping feature
+(canonical model → the providers serving it), and there is no reader for it here yet - the catalogue
+is deliberately one row per `(provider, model)`. Fetching it without a reader is the bug class this
+repo keeps finding.
+
+## Feature: the provider catalogue is everything models.dev knows, and it routes - 2026-12-05
+
+The Providers page listed twelve. The gateway could already reach a wider world - `account.endpoint`
+is a free field and most vendors speak the OpenAI chat protocol - but nothing said so, and an
+account added for an unknown id was skipped by `ProviderRouter` with `if (!adapter) continue`, whose
+symptom is "All providers in fallback chain exhausted", i.e. every provider looks down.
+
+- **`catalog_providers`** holds every provider models.dev describes (329 today): id, name, the
+  documented base URL when there is one, docs link, SDK package, env var names. Written by the SAME
+  sync that writes prices - a second fetch of that 6.8 MB document would be the expensive half of a
+  daily job done twice.
+- **`GET /providers`** answers the twelve configured specs first (`configured: true`, with their
+  capabilities) and then everything else (`configured: false`, with `defaultEndpoint` where
+  models.dev documents one). The page splits them: the supported grid, then a searchable
+  "Also available" list with a "show 50 more" step - and each row is a link, so adding an account for
+  one is the same form as any other provider.
+- **`generic-adapter.ts`** is the fallback the router now uses for any id without a spec: an
+  OpenAI-compatible endpoint with **no capabilities claimed** (tools, vision and `stream_options`
+  off - guessing yes turns an unsupported field into a 400 on the first request). A spec still wins,
+  because the registry is consulted first.
+- **Discovery** falls back to `${account.endpoint}/models` with a bearer for a provider with no
+  spec. Without it a catalogue account could be added and never synced: listed, routable in
+  principle, permanently empty.
+
+**Proof, against the running stack:**
+
+```
+POST /prices/sync            -> catalog rows: 329
+GET  /providers              -> 200 | configured: 12 | catalogue: 323 | 302 with a documented endpoint
+                                sample: {"name":"perplexity","label":"Perplexity","endpoint":null}
+```
+
+and a real request through the fallback (an account for `perplexity`, an id this build has no spec
+for, pointed at an echo server):
+
+```
+providerService.chat({model:"sonar"}) -> "pong from a catalogue provider"
+upstream saw                          -> [{"url":"/v1/chat/completions","auth":"Bearer pplx-test"}]
+```
+
+Tests: `apps/api/tests/catalog-providers.test.ts` (3 cases: the four facts kept and `models` dropped,
+a nameless provider still listed under its id, no base URL as `null` rather than `""` - an empty
+string pre-fills an input with nothing and passes a truthiness check). `page-documents.test.ts` was
+updated to assert `location ^~ /api/` rather than the old plain prefix.
+
+`pricing.ts` crossed 300 lines and was split: `services/catalog-providers.ts` owns the mapping and
+the write (and is where the provider-metadata concern belongs - prices are the other half). `bun run
+lint` clean in six workspaces, `bun run test` **378 pass / 0 fail / 38 files**, `check:budget` 217
+files 0 fail; api and console rebuilt, and the console bundle carries `Also available`,
+`Search providers` and `endpoint required`.
+
+## Fix: search never left the process, and a tool loop could end on an empty bubble - 2026-12-05
+
+Reported as "search stopped working", with a reply that said the model cannot search and a second
+turn that rendered as nothing.
+
+### The tool never reached the provider
+
+`web_search` was built into the request, then dropped by the adapter: `groq`'s spec carried
+`tools: false` for the WHOLE provider (its older models reject a `tools` array), so
+`OpenAICompatibleAdapter.toolFields()` returned `{}` for every model on it - including
+`openai/gpt-oss-120b`, which models.dev says has `tool_call: true`. The model never saw a tool, said
+"it cannot perform live web searches", and nothing in any log mentioned a drop.
+
+Tool support is a **model** capability. Fixed at the two layers that own the fact:
+
+- `services/model-capabilities.ts` - `modelTakesTools(model)` reads the catalogue's `tool_call`;
+  `false` narrows, unknown does **not** (a stale snapshot must not strip tools from every client).
+- `provider.ts` - `tools: effectiveTools`, **assigned, not conditionally merged**. The old
+  `...(effectiveTools?.length ? { tools } : {})` left the caller's own array in place whenever the
+  gateway added none, which is the opposite of the gate's purpose.
+- `groq`'s spec is `tools: true`: it means "this wire format accepts the field", and the per-model
+  gate carries the exceptions.
+
+### The loop could end with no text
+
+Reproduced against the real provider: `web_search` → `fetch_url` → `fetch_url` … until
+`MAX_MCP_ROUNDS`, then `done` with `finish_reason: stop` and **zero text** - the empty bubble in the
+report. The tools worked; nobody ever asked for a summary. The cap now runs **one final tool-free
+turn** ("Stop searching. Summarise what you already found…") and streams its prose. If even that
+says nothing, a sentence says so, because an empty bubble is indistinguishable from a broken gateway.
+
+### Proof (real provider, real requests)
+
+```
+before: [webSearch] text="I'm not able to perform live web searches…"  events=reasoning,usage,done
+        (tools array captured upstream: [] - the adapter dropped it)
+
+after:  events: reasoning, tool_call:web_search, tool_result, tool_call:fetch_url, done
+        text: "The search results highlight three prominent technology stories from today…"
+```
+
+The first two turns of that reproduction also confirm the second bug: before the closing turn the
+stream ended with `tool_call:fetch_url, done` and `text: ""`.
+
+Regression proof is structural (`apps/api/tests/tool-surface.test.ts`, 4 cases) because the contracts
+are a one-line capability lookup and an assignment: the gate is the catalogue's `tool_call`, the tool
+list is **assigned**, groq's wire says `tools: true`, and the cap runs the closing turn.
+
+### Also: the shell badge sits beside the name
+
+`Chat` / `Console` were `ms-auto`, which pushed them to the far edge of the sidebar row - 200px of
+empty space between the word "Waypoint" and its own label. They are `ms-1` now, so the badge reads as
+part of the name (`Waypoint Chat`) rather than as a second column.
+
+`bun run lint` clean in six workspaces, `bun run test` **382 pass / 0 fail / 39 files**,
+`check:budget` 219 files 0 fail - `provider.ts` stayed inside its allowlisted budget by moving the
+capability lookup to `services/model-capabilities.ts`, so the allowlist did not have to grow. api,
+console and chat rebuilt.
+
+## Round: the dashboard becomes cards and rows, the log becomes a page, and replay is gone - 2026-12-05
+
+### Usage by model: five cards, everything in a drawer
+
+The table had eight numeric columns. On a phone that is a sideways scroll where the one column that
+identifies the row - the model name - is the one off-screen (the screenshot in the report shows
+exactly that: "Model Name … Requests …" and a scrollbar). A card leads with the name and carries
+three figures: requests, tokens, cost. **Five** fit one screen without scrolling and read as a
+ranking; the long tail is one tap away in a `ResponsiveDialog` (sheet on a phone, dialog on desktop)
+that renders **the same row component**, so nothing has to be re-learned.
+
+### The dashboard's request log: model, status, when
+
+Eight columns inside a page that already scrolls. A row is now the status badge (2xx neutral, 4xx
+amber, 5xx red), the model, and "12m ago" - the question a dashboard answers is "is anything wrong
+right now". Token counts, latency, cost, attribution and the upstream error text belong on a surface
+someone chose to open, so "Show more" goes there.
+
+### `/requests`: the log as a page
+
+New console page (nav row + route), one row per request: a colour rail, model + provider + time, cost
+and latency, status badge. Clicking a row opens the detail drawer, which reuses `RequestDetailPanel` -
+already the one implementation of "everything about this request" - with replay removed. Search is
+client-side over the page's own rows (the question is "where is the one I just made"), pagination is
+server-side, and the range selector lives in the header on desktop and under it on a phone.
+
+`RecentRequest` moved out of the 280-line table component into `lib/request-row.ts`: three surfaces
+imported a whole table to name a type. `recent-requests-table.tsx` is deleted with the dashboard table
+it existed for, and `recent-request-rows.tsx` holds the row, the badge and the tone rule that the
+dashboard and the log page share.
+
+### Replay is removed
+
+`routes/replay.ts`, `services/request-replay.ts`, `RequestBody` (schema + table), the `body`
+relation, the `replayBody` field that every log entry carried, `replay-card.tsx`, its place in the
+detail panel and `tests/billing-replay.test.ts`. It cost a write on every request to serve a flow
+that ran rarely; the log page answers "what happened" without re-running anything.
+
+**Proof, against the rebuilt stack:**
+
+```
+POST /api/requests/abc/replay      -> 404      (the route is gone, not 401-gated)
+POST /api/requests/abc/replayable  -> 404
+GET  /api/tokens/requests?range=days -> 200     (the list the page reads is untouched)
+console /requests                  -> 200
+console bundle                     -> "Show all ", "Filter this page", "Nothing matches that filter"
+api image                          -> no replay route, schema has no RequestBody
+postgres                           -> request_bodies GONE (db push dropped it)
+```
+
+Two rebuild traps worth recording: `docker compose up -d --build` twice served a **stale** console
+image (the bundle did not contain the new page until `docker compose build console` was run
+explicitly and then `up -d`), and the app image had been carrying the old Prisma schema, so its
+entrypoint kept recreating `request_bodies` after a manual drop - the removal only took once the
+schema, the build and the container agreed.
+
+`bun run lint` clean in six workspaces, `bun run test` **366 pass / 0 fail / 38 files** (one file
+fewer: the replay tests went with the feature), `check:budget` 216 files 0 fail; api and console
+rebuilt.
+
+## Round: the dashboard reads like a console - card sections, activity strips, and cards for users - 2026-12-05
+
+The reference is the OpenCode console's activity page, and the shape worth borrowing is the section:
+a title, a one-line subtitle, a **Details** action on the right, a thin activity strip, then rows.
+That is one card per question rather than a table per dataset.
+
+- **`Models` / `Users`** are cards now, with `Most used in this range` / `Most active in this range`
+  as the subtitle and a count as the meta. Five rows each (requests, tokens, cost), the rest behind
+  *Show all N*, which opens the same `ResponsiveDialog` the model cards already used - so the two
+  breakdowns are one component shape with a different row inside, not two products.
+- **The user table is gone** (`usage-by-user-table.tsx`, `usage-by-model-table.tsx` and
+  `usage-table.tsx`, the generic table both of them were instances of). Their row types moved to
+  `lib/usage-rows.ts`: the cards needed to name a row, and importing an 84-line table to do it is how
+  three files end up owning one interface.
+- **Request log** got the same shell: subtitle, a **Details** button that goes to `/requests`, an
+  `ActivityStrip` above the rows (requests per bucket - did traffic stop, or is it bursting), then
+  the badge/model/age rows from the previous round.
+- **`ActivityStrip`** is deliberately not a chart: one value per bucket, no axis, no legend, 40px
+  tall, the tallest bucket gets the only weight. Two charts already sit above it; a third would be
+  answering a question nobody asked at that point on the page.
+
+Nothing new from shadcn: `Card`-style surfaces come from the app's own bordered-list convention,
+`Button`/`Badge`/`ResponsiveDialog`/`Skeleton` are the existing primitives, and the strip is 25 lines
+of spans.
+
+**Proof**: console rebuilt (`docker compose build console` then `up -d`), bundle carries
+`Most used in this range`, `Most active in this range`, `Show all ` and `Details`; `/` answers 200.
+`bun run lint` clean in six workspaces, `bun run test` 366 pass / 0 fail / 38 files, `check:budget`
+216 files 0 fail.
+
+## Round: the dashboard stops explaining itself, and the log graph shows what just happened - 2026-12-05
+
+- **The unpriced note is gone.** "11 requests in this range had no models.dev price…" was an apology
+  printed under the numbers. The fact is still in the data (`totals.unpriced`), and where it matters -
+  a row that costs $0.0000 - both request surfaces already say so with `unpriced` on the row. A note
+  under the headline figures was the only place it arrived as a complaint.
+- **Descriptions that restated the title are gone**: "Cost and tokens per bucket." above the two
+  charts, "Spend per bucket in the selected range", "Input + output tokens per bucket", and the
+  "Most used in this range" / "Most active in this range" / "The newest requests in this range" lines
+  under the three sections. What is left is data: `7 in range`, `Newest 50`. `TokenChart`'s
+  `description` became optional rather than passing empty strings.
+- **Models show tokens instead of cost, with the provider's mark.** Cost per model is a billing
+  question the request log answers exactly; the card is a ranking, so the second figure is tokens
+  (`input + output`). The logo comes from a new `provider` on each `byModel` row: the SQL now picks a
+  representative with `mode() WITHIN GROUP (ORDER BY provider)` - the provider that served most of
+  that model's requests, which is the right mark when one id is routable through several. The naming
+  join moved to `services/analytics-models.ts` (one query for every name, not one per row), which is
+  also what kept `analytics.ts` inside its allowlisted budget.
+- **The request log's graph is the newest 50 requests, tokens AND cost.** The strip showed requests
+  per bucket over the selected range - "was there traffic" - which is a different question from "what
+  just happened". `RequestPulse` draws fifty requests oldest-to-newest with two areas on **two axes**:
+  tokens on the left, cost on the right, because a turn is thousands of tokens and a fraction of a
+  cent and a shared axis flattens cost to zero. It ignores the range selector on purpose: fifty
+  requests are the last fifty either way.
+
+**Proof**: `/tokens/analytics?range=days` returns `provider` on every model row -
+`[{"model":"deepseek-v4.1-flash","provider":"opencode_go","name":"DeepSeek V4.1 Flash 1017"},
+{"model":"openai/gpt-oss-20b","provider":"groq",…}]` - and the rebuilt console bundle carries
+`Newest 50` and `in range`, with zero occurrences of `Cost and tokens per bucket`. `/` answers 200.
+`bun run lint` clean in six workspaces, `bun run test` 366 pass / 0 fail / 38 files, `check:budget`
+217 files 0 fail (the naming join's move took `analytics.ts` from 344 back to 338, inside its
+allowlisted number).
+
+**Correction, same round:** the request-log pulse is a **bar** chart, not an area chart. Each x is one
+discrete request, so a line between two unrelated calls invents a value in between - bars say "this
+is what that request cost" without implying anything about the gap. Two bars per request (tokens,
+cost) on two hidden axes, `maxBarSize` 6 so fifty pairs stay legible at phone width, and the SVG
+gradient the area version needed is gone with it. Rebuilt and served; the bundle carries
+`barCategoryGap`/`maxBarSize` and no `pulse-tokens` gradient.
+
+## Fix: the model breakdown only lists models it can name - 2026-12-05
+
+`Usage by model` ranked every id the gateway had ever routed, including ones the price snapshot cannot
+name: `codex/m`, `opencode_go/nope`, `definitely-not-a-real-model-xyz`, `mistral/qwen3.8-27b`. On a
+card, an unnamed id renders as a raw string with no mark and no label, which reads as a broken row
+rather than as a model - and the same rows can carry `provider: "unknown"`, which is not a provider
+at all but what `recordRequest` writes when nothing resolved one.
+
+The rule now lives in the naming join (`services/analytics-models.ts`), because naming and visibility
+are the same judgement: a row this file cannot name is a row no card can show. **Unnamed ids and
+`unknown` providers are dropped from the breakdown only** - their requests still count in the totals
+and still appear in the request log, because history is history, and the next `POST /prices/sync`
+(`?type=all`) is what turns an unnamed id into a named one.
+
+**Proof**, against the running API, over `range=total` for the busiest account:
+
+```
+grouped model rows -> 27   shown -> 22   dropped -> 5
+  drop opencode_go/definitely-not-a-real-model-xyz | name in catalog: (none)
+  drop codex/gpt-oss-20b                           | name in catalog: (none)
+  drop codex/m                                     | name in catalog: (none)
+  drop opencode_go/nope                            | name in catalog: (none)
+  drop mistral/qwen3.8-27b                         | name in catalog: (none)
+```
+
+A `range=days` window has 7 grouped rows and drops **0**, which is the part that matters: the filter
+is not removing models that are merely less used. Every one of the 22 shown rows has a display name
+(`DeepSeek V4.1 Flash 1017`, `Codestral 25.08`, `GLM-5.3`, …) - including ids that were unnamed before
+the `?type=all` price sync, which is the other half of why this looked broken.
+
+Tests: `apps/api/tests/analytics-model-filter.test.ts` (3 cases: unnamed dropped, `unknown` dropped,
+and `analytics.ts` holds no second copy of the rule). `bun run lint` clean in six workspaces,
+`bun run test` **369 pass / 0 fail / 39 files**, `check:budget` 218 files 0 fail; api rebuilt.
+
+## Round: the Providers page - promoted catalogue entries, one search, lettered tail - 2026-12-05
+
+- **Logos on the provider page.** `ProviderDetail` read `providerLogos[providerName]` only, so a
+  catalogue provider (anything models.dev lists that this build has no spec for) drew an empty box
+  where every supported provider has a mark - "why no logo" on the AI Power Grid page. It falls back
+  to `remoteLogo()` now, the same lookup the cards and the tail use.
+- **Zhipu promoted, with endpoint choices.** `zhipuai` (Zhipu AI) and `zhipuai-coding-plan` sit beside
+  the supported providers, because they are the GLM entries people come for and a 300-row tail is the
+  difference between supported and findable. Each carries a **dropdown**: its own documented base
+  plus the rest of the family (`open.bigmodel.cn` and `api.z.ai`, pay-as-you-go and `/coding/`), since
+  which host an account uses is a regional/quota decision. Data, not a hardcoded URL list: the family
+  is derived from the catalogue's own rows, and the add dialog already renders a select when a
+  provider has more than one endpoint.
+- **No duplicates between the grids.** Dedupe now tracks both vocabularies: models.dev keys by kebab
+  (`opencode`, `github-copilot`) while the gateway uses snake (`opencode_zen`, `github_copilot`), so
+  matching on the gateway id alone listed OpenCode twice. `GET /providers` puts `modelsDevId` on every
+  spec'd entry and drops any catalogue row whose id a card already covers (or whose id was promoted).
+- **The tail lost its heading** ("Also available" + count) and gained **A–Z letter headers**, sticky,
+  with `#` for a leading non-letter and no empty buckets. Sorting is alphabetical by label in both
+  groups.
+- **One search, at the top.** It filters both grids and reports `N matches`. A search that only
+  filtered the tail made supported cards look like they were not in the results at all.
+- **Every card carries its id** under the label, in the same monospace the model rows use: the id is
+  what an account stores and what the URL path holds, and the label is neither.
+- **OpenCode Zen's mark** is models.dev's `opencode.svg` now - the bundled asset was an older glyph.
+
+**Proof**, against the running API (temp admin user, deleted in `finally`):
+
+```
+GET /providers -> total 331 | promoted 2 | configured 12 | tail 317
+promoted -> [{"id":"zhipuai","endpoints":2,"first":"https://open.bigmodel.cn/api/paas/v4"},
+             {"id":"zhipuai-coding-plan","endpoints":2,"first":"https://open.bigmodel.cn/api/coding/paas/v4"}]
+duplicate ids: 0 | supported ids also in tail: []
+console /providers -> 200 | bundle: "Search providers" 1, "Also available" 0
+```
+
+The catalogue assembly moved to `services/provider-catalogue.ts` (the route keeps the permission and
+the envelope), which is also what kept `routes/providers.ts` inside its allowlisted budget.
+`bun run lint` clean in six workspaces, `bun run test` 369 pass / 0 fail / 39 files,
+`check:budget` 219 files 0 fail; api and console rebuilt.
+
+## Fix: the logos that "did not load" were the same grey sparkle, and the ones with none were broken images - 2026-12-05
+
+Two different failures wearing the same symptom.
+
+### models.dev answers a PLACEHOLDER with a 200
+
+`GET models.dev/logos/{id}.svg` returns a generic sparkle for any provider it has no mark for -
+`together`, `moonshot`, `novita` all came back as the identical 1.4 KB drawing. That is what a
+"missing" logo looked like: a real SVG, cached, rendered, and saying nothing about which provider the
+row was. Worse, caching it **blocked every later retry** - the row existed, so nothing refetched.
+
+- `isPlaceholder()` matches the drawing by a marker in its path data (`M9.8132 15.9038`), not by byte
+  length: a size check passes a real logo of the same size and fails the day the placeholder gains a
+  byte.
+- A placeholder is now treated as a **miss** and never stored.
+- The second source is **LobeHub's icon set** (`@lobehub/icons-static-svg` over jsDelivr), which has
+  a mark for essentially every provider: `together`, `moonshot`, `novita` all resolve. Slugs are the
+  provider id, then a small alias map (`zhipuai` -> `zhipu`, `github-copilot` -> `github`,
+  `fireworks-ai` -> `fireworks`), then the id with `-coding-plan` stripped - a plan is an account
+  type, not a brand.
+
+### A 404 rendered as a broken image
+
+`ProviderIcon` fell back to its initials tile only when it had **no src**, and `remoteLogo()` always
+returns a URL - so a provider with no mark anywhere rendered a torn-page glyph instead of the tile.
+An `onError` now flips to the same initials fallback.
+
+**Proof**, through the console origin against the rebuilt API:
+
+```
+before: together 1421, moonshot 1421, novita 1421   (the identical placeholder)
+after:  together  577, moonshot 4028, novita   291   (LobeHub marks)
+        anthropic 355, groq 680, deepinfra 14898, cerebras 3355, zhipuai 295,
+        openrouter 604, hyperbolic 1297, deepseek 3927          -> all real, none placeholder
+        lighthouse 404                                          -> initials tile, not a broken image
+provider_logos: 312 real rows after purging 11 cached placeholders; together/moonshot/novita re-cached
+```
+
+Tests: 3 more in `apps/api/tests/provider-logos.test.ts` (the placeholder matched by drawing, the
+lobe slug order, and that an id which is already the slug is not tried twice). `bun run lint` clean in
+six workspaces, `bun run test` **372 pass / 0 fail / 39 files**, `check:budget` 219 files 0 fail; api
+and console rebuilt.
+
+## Round: Add Account is a responsive drawer, and its priority picker is a Select - 2026-12-05
+
+The last plain `Dialog` in the app (noted in the earlier audit as "740 lines, needs its own pass") is
+a `ResponsiveDialog` now: a bottom sheet on a phone, a dialog on a desktop, with the form as the
+scroller and the submit **pinned to the footer** via `form="add-account-form"` - on a phone the form is
+taller than the drawer, and a submit that scrolls away is how a form looks broken. The trigger moved
+outside the shell, because `ResponsiveDialog` renders two different primitives and therefore owns no
+trigger of its own; a caller-supplied trigger is still honoured.
+
+Two controls were the reason it felt heavy:
+
+- **Priority** was a `Popover` + `Command` palette with its own search box - three interactions and two
+  nested portals to pick a number from 1 to 5. It is a `Select` with a five-item `items` map (so the
+  closed trigger reads `1 (highest)`, not `1`).
+- **Provider** keeps its `Select` but the logo lookup gained the `remoteLogo()` fallback: with 331
+  providers in the catalogue, most have no bundled asset and the picker drew a broken image for every
+  one of them.
+
+`bun run lint` clean in six workspaces, `bun run test` 372 pass / 0 fail / 39 files, `check:budget`
+219 files 0 fail; console rebuilt (`docker compose build console` then `up -d`), the bundle carries
+`add-account-form` and `1 (highest)`, and `/providers` plus `/providers/zhipuai` answer 200.
+
+## Round: two OpenCode lanes, separate Zhipu endpoints, and a quieter Add Account form - 2026-12-05
+
+- **OpenCode Zen and Go are separate marks** (`opencode.svg` / `opencode-go.svg`, one import each in
+  `lib/logos.ts`), because they are separate accounts with separate bases and sharing one glyph made
+  the two rows indistinguishable in every list. **Upstream publishes no distinct "go" mark**: models.dev
+  serves byte-identical SVGs for `/logos/opencode.svg` and `/logos/opencode-go.svg`, LobeHub has no
+  `opencode-go` slug, and neither their repository tree nor their site exposes one. So the second file
+  currently holds a copy of the brand mark, and dropping the real asset in is a one-file change - no
+  call site, no mapping, nothing else.
+- **Zhipu AI and Zhipu AI Coding Plan no longer share endpoints.** Each promoted entry lists **only its
+  own** documented base; the family dropdown let a coding-plan key be pointed at the pay-as-you-go base
+  and vice versa, which is a valid key against the wrong product. A provider with one endpoint renders
+  the read-only field, which is what both now are.
+- **The Add Account form lost its prose.** The priority sentence ("1 = most important, 5 = least…") and
+  the client-identity paragraph both restated the control directly above them, and `Endpoint (optional)`
+  said optional twice. What is left is what a status message carries (a sign-in waiting on the
+  browser), not commentary under every field.
+
+**Proof**, against the rebuilt API (temp admin user, deleted in `finally`):
+
+```
+zhipuai              -> endpoints ["https://open.bigmodel.cn/api/paas/v4"]        (1, its own)
+zhipuai-coding-plan  -> endpoints ["https://open.bigmodel.cn/api/coding/paas/v4"] (1, its own)
+```
+
+Console bundle: `1 = most important` **0** occurrences; `/providers/zhipuai` answers 200. `bun run
+lint` clean in six workspaces, `bun run test` 372 pass / 0 fail / 39 files, `check:budget` 219 files
+0 fail; api and console rebuilt.
+
+## Round: Configured and Personal sections, one card everywhere, and an explicit configured flag - 2026-12-05
+
+The page answered "which providers exist" but not "what am I running", which is the question an
+operator opens it with.
+
+- **Configured** is the first section: every provider with an account (5 on this instance - groq,
+  mistral, codex, opencode_zen, opencode_go). **Personal** follows with the starting grid, and the
+  A–Z tail after it. A provider appears in exactly one group, so nothing is listed twice.
+- **One card for all three.** The grid card was inline JSX duplicated per group; it is
+  `ProviderCard` now, `h-full` so a row of cards matches height, and used by Configured, Personal and
+  every tail row's neighbour - a provider does not change size because of which list it landed in.
+- **Explicit configured state in the tail.** A green dot was the only signal on 300+ rows; each row
+  carries a `Configured` / `Not configured` badge now, so "is this set up" is readable without
+  hovering.
+- **`anthropic`, `openai`, `github_copilot` moved to the alphabetical list.** They are
+  `primary: false` on the server: the page opens with the providers an operator is expected to set up,
+  and these three are reached by signing in with an existing subscription or by pasting a key into a
+  client. Their spec - capabilities, discovery, quota - is untouched; only the position changes.
+
+**Proof**, against the running API (temp admin user, deleted in `finally`):
+
+```
+configured -> ["groq","mistral","codex","opencode_zen","opencode_go"]
+personal   -> ["zhipuai","zhipuai-coding-plan","google","deepseek","xiaomi_mimo"]   (deepseek_web filtered by the page)
+tail       -> 320 | contains anthropic/openai/github_copilot: [true, true, true]
+```
+
+Console rebuilt; the bundle carries `Personal`, `Configured` and `Not configured`, and
+`/providers` answers 200. `bun run lint` clean in six workspaces, `bun run test` 372 pass / 0 fail /
+39 files, `check:budget` 219 files 0 fail.
+
+**Search counter, inside the field.** The `N matches` caption sat outside the input, which read as an
+unrelated label beside a control it described and shrank the field on a phone. It is inside now, at
+the field's trailing edge (`end-2.5`, `pointer-events-none`, `aria-live="polite"`), with `pe-20` on the
+input so the text cannot run beneath it - and it says `N matched`, which is what the field just did.
+
+**Provider state is a three-colour dot, not a word.** `Configured` / `Not configured` told half the
+story: a provider whose credential expired eight hours ago still read "Configured" in every list, and
+routing then failed exactly when someone trusted it. Every card and every row now carries the same
+indicator (`lib/provider-health.ts`):
+
+| dot | meaning |
+|---|---|
+| grey | no account - "not set up" |
+| **red** | an account that cannot serve: credential expired, session lapsed, switched off, or no credential at all |
+| **green** | at least one account can serve |
+
+The words live in the accessible name and the tooltip (`Credential expired`, `Switched off`, `No
+credential`, `Ready`), so the dot is not colour-alone. The judgement reads **every** account of the
+provider, not the first one: one healthy credential is what routing will find, so the card is green
+even when a sibling row is broken - and red only when nothing can serve. `tokenExpiresAt` is Unix
+seconds while `sessionExpiresAt` is ISO, and reading them as one unit is how an expiry lands 50 years
+out.
+
+Tests: `apps/web/tests/provider-health.test.ts` (7 cases - grey/red/green, the seconds-vs-ISO trap,
+a switched-off sibling, one healthy sibling outvoting it, and an account with no credential counted
+as unusable). Console rebuilt, bundle carries the three labels; `bun run lint` clean, `bun run test`
+**379 pass / 0 fail / 40 files**, `check:budget` 220 files 0 fail.
+
+## Fix: models.dev is a source of IDs, not only of prices - 2026-12-05
+
+Mistral's provider page listed 25 models and was missing DeepSeek, GLM and the Qwen ids entirely.
+
+The cause was a single line of ownership: `buildModelCatalog` assembled the catalogue **from
+`Account.models`** - whatever the provider's own `/models` returned - and then intersected it with the
+price snapshot. Mistral's `api.mistral.ai/v1/models` lists 25 ids under its own brand and none of the
+ids it fronts for other vendors; models.dev's `mistral` provider lists 58. So the third-party ids were
+routable upstream and absent from every surface here: unlisted, unpickable, invisible.
+
+`services/catalog-model-ids.ts` unions the price snapshot's ids into the catalogue per provider, on
+every build:
+
+- **Union, not replace**: the synced list is what the provider itself claims and stays first, so a
+  fresh sync is never overruled by a stale snapshot.
+- **Only providers with an active account** are extended - this answers "what can we route to now",
+  not "what does models.dev describe" (the Providers page answers that, separately).
+- The price table is the join that keeps it honest: an id models.dev knows but has never priced cannot
+  be shown or costed, and the builder drops it downstream.
+
+`GET /providers/:provider/models` got the same union, so the provider page is where an operator looks
+and finds them.
+
+**Proof**, against the running API:
+
+```
+catalog mistral ids      -> 29   (25 synced + 4 new; the other 29 of the 58 are disabled on this instance)
+third-party present      -> ["deepseek-v4-1-flash-1017","glm-5-2","zai-glm-5-2","zai-glm-5-3","zai-glm-5-3-flash","zai-glm-5-4"]
+provider page ids        -> 58   | has deepseek: true
+chat surface             -> [{"id":"deepseek-v4-1-flash-1017","name":"DeepSeek V4.1 Flash 1017","ctx":1048576}, …]
+```
+
+`model-catalog.ts` came out 20 lines shorter than it went in (the id collection moved to its own
+module). `bun run lint` clean in six workspaces, `bun run test` 379 pass / 0 fail / 40 files,
+`check:budget` 221 files 0 fail; api rebuilt.
+
+## Round: the override card is gone, and Edit Account is the Add Account form - 2026-12-05
+
+- **"Endpoint and headers" removed** from every provider page: `ProviderOverrideCard` and its
+  `GET`/`PUT /config/:provider` calls, the per-row header editor, the "an override is active" line and
+  the component itself. The API route and `ProviderConfig.customHeaders` stay, because that column is
+  still read - it is the caller-level overlay `withCustomHeaders` merges under the provider's own
+  headers, and the client-identity profiles sit in that same seam. Removing the read as well would be a
+  schema change, not a UI one, and nobody asked for that.
+- **`edit-account-dialog.tsx` is deleted.** Its 278 lines were the add form again - the same seven
+  fields, the same endpoint branches, the same validation - differing only in POST vs PATCH. The one
+  component is `AccountDialog({ provider?, trigger?, account? })`: `account` turns it into edit mode
+  (title, subtitle, `Save` instead of `Add Account`, and a PATCH that omits an empty key so clearing the
+  field does not wipe a working credential). Net **-224 lines**, and the two forms can no longer drift
+  apart, which is exactly how the client-identity select had ended up in one of them.
+
+**Proof**: console rebuilt (`build` then `up -d`); the served bundle has **0** occurrences of
+`Endpoint and headers` and carries `An empty key keeps the stored one` (the edit-mode subtitle) once;
+`/providers/mistral` and `/providers/codex` answer 200. `bun run lint` clean in six workspaces,
+`bun run test` 379 pass / 0 fail / 40 files, `check:budget` 221 files 0 fail.
+
+**Cross-sync: a model sync no longer deletes the catalogue's ids.** The sync wrote
+`Account.models = <the provider's own /models list>` on every run, so on Mistral it replaced 58 ids
+with 25 - the moment a sync landed, `deepseek-v4-1-flash-1017`, `glm-5-2` and the Qwen ids (which
+`api.mistral.ai/v1/models` never lists, because they are fronted for other vendors) disappeared from
+the provider page and from routing, since `capableAccounts` matches on that column. That is the
+"models show, then only the API's ones remain" flicker.
+
+The sync now writes the **union**: the provider's list plus the models.dev ids for that provider,
+joined through `model_prices` (the table `syncPrices` writes, so the union is vetted rather than
+growing from nowhere). Stable in both directions - a price sync adds ids, a model sync keeps them.
+
+```
+before sync -> page ids: 58 | deepseek present: true
+sync        -> 200
+after sync  -> page ids: 58 | deepseek present: true
+account.models -> 58 | deepseek present: true      (was 25 before this fix)
+```
+
+## Fix: working accounts were flagged invalid because the list blanks every credential - 2026-12-05
+
+The red health dot appeared beside providers that were serving traffic fine. The dot was right about
+what it could see, and what it could see was nothing: `GET /accounts` **strips every credential field**
+(`apiKey: undefined`, `sessionCookie: undefined`, and `accessToken`/`sessionToken` were not selected at
+all), so `provider-health.ts` concluded "no credential" for every keyed provider - and a red dot beside
+a working account is worse than no dot, because it teaches the operator to ignore it.
+
+- **The API now reports presence**: `hasCredential: boolean`, derived where the secrets are visible and
+  still never sent. Presence is not a secret; the value does not leave. `accessToken`/`sessionToken`
+  are selected only to derive it and are stripped in the same map that strips the key.
+- **The client reads it first**, and only falls back to the field heuristics for an older API. A
+  credential that is present but *expired* still goes red - that is the case the dot exists for.
+
+**Proof**, against the running API:
+
+```
+codex        hasCredential=true  apiKey=undefined  masked=-                        expires=1797385435
+groq         hasCredential=true  apiKey=undefined  masked=gsk_MD••••••••SygZ        expires=-
+mistral      hasCredential=true  apiKey=undefined  masked=mstrl_••••••••YhVW        expires=-
+opencode_go  hasCredential=true  apiKey=undefined  masked=oc_sk_••••••••wo3M        expires=-
+```
+
+(before: every one of those had `apiKey=undefined` and no `hasCredential`, which the dot read as
+invalid). Console bundle contains `hasCredential===!0?"credential":…`.
+
+Tests: 3 more in `apps/web/tests/provider-health.test.ts` (presence from the new flag, a masked key
+with no flag still not readable as present, and `hasCredential: false` red). `bun run lint` clean in six
+workspaces, `bun run test` **382 pass / 0 fail / 40 files**, `check:budget` 221 files 0 fail; api and
+console rebuilt.
+
+## Feature: pin a provider, and filter the page with multi-select chips - 2026-12-05
+
+- **Pinning is per user, not per instance.** `pinnedProviders: string[]` lives in the existing
+  `UserSettings.settings` blob next to `autoSyncProviders` - no schema change, no new endpoint;
+  `PATCH /settings` already merges a key. A provider is shared infrastructure, so "I care about this
+  one" belongs to the person looking at it.
+- **Pinned is its own section, first**, in pin order (pinning is pointless if it is then sorted
+  alphabetically). Every card and every tail row carries a star: inside a `<Link>`, so the click
+  calls `preventDefault` + `stopPropagation` - pinning is not navigating.
+- **Multi-select chips**: `Pinned`, `Configured`, `Personal`, `Catalogue`. Union semantics, and **no
+  chip selected means everything** - the same rule the rest of the app uses for an allowlist with no
+  entries, so a cleared filter never reads as "show nothing". `Clear` appears only when something is
+  selected.
+- Groups subtract by priority (Pinned -> Configured -> Personal -> tail) so a provider that is both
+  pinned and configured renders once; the chips decide which groups are visible, and the search
+  applies to all of them.
+
+**Proof**: `PATCH /settings {pinnedProviders:["groq","mistral"]}` -> 200; `GET /settings` returns
+`["groq","mistral"]`, and a second pin merges to `["groq","mistral","codex"]` (the route merges, which
+is what makes adding one preserve the rest). Console rebuilt with `--no-cache` and
+`up -d --force-recreate`: `pinnedProviders`, `Pin to the top` and `"Pinned"` are in the served
+`Login-*.js` chunk (the shared chunk, not `index-*.js` - grepping only the index chunk reported
+"missing" for a feature that was deployed). `bun run lint` clean in six workspaces, `bun run test`
+382 pass / 0 fail / 40 files, `check:budget` 221 files 0 fail.
+
+## Round: edit mode is edit mode, and an account is a row - 2026-12-05
+
+- **The edit dialog no longer offers the add-only paths.** Unifying the two forms left three controls
+  that only make sense when CREATING: the provider selector (an account's provider is its identity -
+  PATCH has no field for it), the "Sign in with …" button and the OAuth device flow (both mint a NEW
+  account), and the DeepSeek web email/password pair (PATCH carries no password). All four are hidden
+  in edit mode, and the API-key field drops `required` there with `Leave empty to keep the stored key`
+  as its placeholder - it was demanding a credential it then sent as `undefined`.
+- **An account is a row, not a card.** The card took a third of a phone screen for one account: a
+  padded header, a status dot, two metadata lines and five controls spread edge to edge. It is one
+  `divide-y` row now, the density of the MCP server list and the model list beside it: dot, name,
+  `priority · used · credential expiry` on one line, then a switch, a Test icon (with its own spinner
+  and result glyph) and a `⋯` menu for Edit / Renew / Delete. Three accounts now fit where one did.
+- **The dialog can be controlled.** Opening it from a menu item unmounted it (the item select closes
+  the menu, which owns the content), so `AccountDialog` takes optional `open`/`onOpenChange` and the
+  row renders it OUTSIDE the menu.
+
+**Proof**: console rebuilt and force-recreated; the bundle carries `Leave empty to keep the stored
+key`, `Account options` and the `priority` meta line; `/providers/groq` answers 200. `bun run lint`
+clean in six workspaces, `bun run test` 382 pass / 0 fail / 40 files, `check:budget` 221 files 0 fail.
+
+**Edit renders an edit affordance, and a controlled dialog renders none.** The unified dialog always
+drew its default trigger - an `Add Account` button - so every account row that was already added
+carried a button offering to add another. Three cases now, kept apart on purpose: `open` passed in
+(the row's menu) renders **no trigger** because the caller owns that state; an edit dialog offers a
+pencil (`aria-label="Edit account"`); a create dialog offers the labelled button. Bundle carries both
+`Edit account` and `Add Account` once each; `/providers/groq` answers 200.
+
+**Edit account: the trigger belongs to the mode, not the caller.** The previous fix left two problems
+that cancelled each other out: the row opened the dialog from its `⋯` menu through controlled props,
+and the dialog rendered a trigger even when controlled - so the menu path mounted a dialog *inside*
+`DropdownMenuContent`, which unmounts on item select, and the pencil never existed. Both are gone.
+
+- `AccountDialog` is uncontrolled again (`open` state internal); `open`/`onOpenChange` props deleted.
+- The default trigger is chosen by MODE: a pencil (`aria-label="Edit account"`) when `account` is
+  passed, the labelled `Add Account` button otherwise.
+- The row's `⋯` menu is Test / Renew / Delete; edit is the pencil beside it, and the dialog sits
+  outside `DropdownMenu` so nothing unmounts it.
+
+**Proof**: the payload the edit form sends (including the empty `apiKey`/`clientProfile` defaults) is
+accepted - `PATCH /accounts/:id -> 200 ok`, and the row round-trips back to its stored values. Console
+rebuilt and force-recreated; the bundle carries `Edit account`, `Add Account` and `Account options`
+once each; `/providers/groq` answers 200. `bun run lint` clean in six workspaces, `bun run test` 382
+pass / 0 fail / 40 files, `check:budget` 221 files 0 fail.
+
+**Section spacing, and the duplicate it was hiding.** The groups were spaced by whichever `<section>`
+remembered `mt-8` - Pinned had none, so "Configured" sat flush against the pinned card. They are one
+`space-y-8` container now: a section cannot hug the one above it because it was the one that forgot.
+
+The screenshot also showed Mistral twice - pinned *and* configured - because the pinned subtraction
+only applied to the Personal and Catalogue groups. Pinned wins for every group, so a pinned provider
+renders once, first.
+
+`bun run lint` clean in six workspaces, `bun run test` 382 pass / 0 fail / 40 files,
+`check:budget` 221 files 0 fail; console rebuilt (`space-y-8` present in the served bundle),
+`/providers` answers 200.
+
+**The request pulse is normalized and compact.** Two units on two axes (the first version) put cost
+bars three orders of magnitude below token counts - invisible next to a mostly-empty band - and a
+32-unit-tall chart dominated a phone screen for a shape nobody could read. Each series is now
+normalized to ITS OWN maximum and both draw against one 0..1 scale, at `h-20` with 4px bars: the
+question is shape ("when was there work, of what kind"), while magnitude is what the list beside it
+and `/requests` are for. The tooltip reports the real values (`1.2K tokens · $0.0031`) so
+normalizing never hides the numbers.
+
+**The pulse is a texture now, not a plot.** Matched to the reference (OpenCode's console): 40px tall,
+a thin rail per request edge to edge, square tops, no axis and no grid. Two changes matter:
+
+- **A track behind each bar** (`background={{ fill: "var(--muted)" }}`), so every column of the strip
+  is a visible tick and the filled part is the value - bars floating at different heights read as
+  noise, a filled grid reads as activity.
+- **Half the height** (`h-20` -> `h-10`) with 3px bars and `barGap` 1. At this size a plot with axes
+  would invite reading values off it, which a normalized strip cannot support; the tooltip keeps the
+  real numbers for the one request someone actually points at.
+
+Console rebuilt and force-recreated; the served bundle carries `aspect-auto h-10` and `maxBarSize:3`;
+`/` answers 200. `bun run test` 382 pass / 0 fail / 40 files, `check:budget` 221 files 0 fail.
+
+## Round: "Usage over time" is one readable chart, and `total` has buckets - 2026-12-05
+
+The section was two bar charts side by side ("Cost" and "Tokens") of the same range, on different
+scales, with **no y-axis labels at all** - so neither could be read to a value and the pair could not
+be compared. For the `total` range the API returned a single bucket literally named "Total", which
+drew one wide column that looked broken.
+
+- **One chart, one metric at a time.** A segmented `Tokens | Cost` switch keeps every bar on screen on
+  one scale; the tooltip still reports **both** numbers plus the request count for the bucket under
+  the cursor, so the other metric is a hover away instead of a card away.
+- **A y axis that means something**: compact tokens (`12K`) or dollars (`$0.004`), four gridlines, and
+  an x axis labelled at the range's own granularity (`14:00`, `Dec 5`, `Dec 25`).
+- **The axis is continuous.** `GROUP BY` returns only buckets with rows, so a quiet day vanished and a
+  week of silence drew as adjacent to a busy one. `fillBuckets` inserts the gaps as zeros - and it
+  steps **calendar-aware**, because a fixed 30.44-day month drifts and dropped the last bucket (3 of a
+  4-month span, caught by the test).
+- **`total` buckets monthly** instead of one "Total" bar: the only reason to pick that range is "how
+  has this grown", which a single column cannot answer. Verified live:
+
+```
+hours   buckets=3   first=2026-12-05 last=2026-12-05
+days    buckets=2   first=2026-12-04 last=2026-12-05
+months  buckets=4   first=2026-09-01 last=2026-12-01
+total   buckets=4   first=2026-09-01 last=2026-12-01     (was: 1 bucket named "Total")
+```
+
+`token-chart.tsx` is deleted with the two cards it drew, and `formatBucket` with it - the new component
+formats by the API's own `unit` rather than re-deriving it from dates, which is also what keeps the
+chart's labels in step with the data while a range change is in flight.
+
+Tests: `apps/web/tests/usage-over-time.test.ts` (4 cases: days filled, months filled calendar-aware, a
+single bucket left alone, an empty series not inventing a range). `bun run lint` clean in six
+workspaces, `bun run test` **386 pass / 0 fail / 41 files**, `check:budget` 222 files 0 fail; api and
+console rebuilt, `/` answers 200.
+
+**Account row: Edit in the menu, one Test.** The row had a pencil beside a `⋯` menu that also carried a
+Test entry duplicating the Test icon next to it. Edit is a menu item now (the row keeps Test, the
+menu keeps Edit / Renew / Delete), and the account's Test exists exactly once.
+
+Getting it to work meant putting the dialog where a menu cannot unmount it: `DropdownMenuContent`
+unmounts on select, so `AccountDialog` is a **sibling** of the menu, driven by the row's state, opened
+one task after the menu closes (`setTimeout(…, 0)`) so the drawer's focus trap and the menu's do not
+fight. `AccountDialog` regained optional `open`/`onOpenChange` for that caller, and **renders no
+trigger when controlled** - the previous attempt rendered one anyway, which is what put "Add Account"
+buttons on rows that already existed.
+
+Bundle: `"Edit"` present, `Test this account` **1**, no `>Test<` menu entry (the one other `"Test"`
+string is the provider-level model test, untouched). `/providers/groq` answers 200; `bun run test` 386
+pass / 0 fail / 41 files, `check:budget` 222 files 0 fail.
+
+**Sync models: save, then show what was saved - and say "no new models" the second time.** Two causes,
+both real:
+
+- **The page rendered two different lists.** After a sync, `models` (what the rows iterate) was set from
+  the sync RESPONSE - only the ids the provider itself lists, 25 on Mistral - while `details` came from
+  the next `GET`, which returns the saved list unioned with the catalogue, 58. So the row list and its
+  count disagreed with what a reload showed, which reads as "it did not save, then refetched something
+  else". `syncModels` now re-reads the saved list and renders **both halves from that one answer**.
+- **The catalogue was stale at the moment of the read.** `buildModelCatalog` is assembled FROM
+  `Account.models`, so the write made it stale; the page's immediate refetch still used the cached
+  build and filtered the just-synced ids out. The sync route now calls `invalidateModelCatalog()` after
+  writing (the same invalidation a toggle already does).
+- **A second sync reports what changed**, not what was listed: `added` is the diff against the stored
+  list, so pressing Sync twice no longer claims to have synced 25 models again.
+
+```
+1st sync -> Synced 58 new models · 58 in total · skipped 26 (26 not chat-capable).
+page after 1st -> 58 ids / 58 details                 (single source; was 25 rows, 58 details)
+2nd sync -> No new models · 58 already saved (26 skipped: 26 not chat-capable) | added: []
+page after 2nd -> 58 ids / 58 details
+```
+
+`bun run lint` clean in six workspaces, `bun run test` 386 pass / 0 fail / 41 files, `check:budget` 222
+files 0 fail; api and console rebuilt.
+
+## Feature: the OpenCode console credentials have a UI again, so the Go meter is readable - 2026-12-05
+
+OpenCode Go is the one provider here with a real metered subscription, and its quota API is readable -
+`GET opencode.ai/console/api/go/status` with the whole `Cookie` header plus `x-org-id` - and that reader
+was already implemented in `services/quota.ts`, down to the two facts that make it work: the `auth`
+cookie alone 401s (the console session cookie lives beside it) and the workspace id cannot be derived
+from the cookie because it is a sealed token. **What was missing was the way to enter either of them**:
+when the Add and Edit dialogs were unified, the `sessionCookie` and `orgId` inputs were left behind -
+the state and the PATCH remained, the fields did not. So the only metered provider on the instance was
+permanently "unavailable".
+
+Both fields now render for `opencode_go` / `opencode_zen`, in add and edit mode, with the placeholders
+carrying the instruction (`Paste the whole Cookie header from /console/api/go/status`,
+`wrk_… (the x-org-id header)`) and `Leave empty to keep the stored cookie` in edit mode - same rule as
+the API key. The Quota page already renders the service's `reason` line verbatim, so an expired session
+shows the fix instead of a blank meter.
+
+**Proof**, against the live API (temporary account, removed afterwards):
+
+```
+no cookie      -> status "unavailable"   (the service says which field is missing)
+dummy cookie   -> status "unavailable"
+                  reason "OpenCode rejected the stored credentials (401). The session has most
+                          likely expired. Re-copy the whole Cookie header and the x-org-id…"
+```
+
+That 401 is the point: the request reached `opencode.ai/console/api/go/status`, the `__Host-console_session`
+detection ran, and the failure came back as an instruction rather than a silent empty meter. Console
+rebuilt; the bundle carries `Console cookie`, `Workspace id` and `x-org-id` once each; `/quota` and
+`/providers/opencode_go` answer 200.
+
+**OAuth for OpenCode is still not a thing upstream**: they publish no authorization server (their CLI
+discovers methods from their own API at runtime), so the account flow is the deployment-configured
+`OPENCODE_OAUTH_*` from the earlier round, and the cookie path above is the supported way to read the
+meter. The reference implementation (`stablyai/orca`) was not needed: this reader was already built
+against live requests and needed a form, not a protocol.
+
+## Fix: Edit never fired because Base UI's `DropdownMenuItem` has no `onSelect` - 2026-12-05
+
+Not a timing problem and not a focus problem, which is what I assumed twice before: the handler was
+attached to a prop that **does not exist**. Base UI 1.8's `MenuItem` extends a plain `div` and takes
+`onClick` (plus `closeOnClick`); `onSelect` is a Radix-ism that React accepts silently and never calls.
+So the row rendered the item, highlighted it, closed the menu, and ran nothing - with `tsc` clean,
+because an unknown prop on an element type that accepts `div` props is legal.
+
+```diff
+- <DropdownMenuItem onSelect={() => setTimeout(() => setEditing(true), 0)}>
++ <DropdownMenuItem onClick={() => setTimeout(() => setEditing(true), 0)}>
+```
+
+The `setTimeout` stays, for the reason it was added: Base UI closes the menu on click, and opening a
+drawer in the same tick leaves two focus traps fighting. What changed is that the click is now wired
+at all.
+
+**Regression guard**: `apps/web/tests/dropdown-item-props.test.ts` walks every `.tsx` under
+`apps/web/src` and fails if any `<DropdownMenuItem … onSelect=` exists - the failure mode is invisible
+to type-checking and to every behavioural test, and it silently disables whatever control it is on.
+
+**Proof**: the served bundle contains `onClick:()=>setTimeout` on the Edit item; console rebuilt and
+force-recreated; `/providers/groq` answers 200. `bun run lint` clean in six workspaces, `bun run test`
+387 pass / 0 fail / 42 files, `check:budget` 223 files 0 fail.
+
+Two `onSelect` occurrences remain in the source, both on my own components (`ChatHistory`'s own prop),
+not on a Base UI item - the test reads the element names, not the string.
+
+**No translucent box over the strips.** Two overlays were painting one: Recharts highlights the
+hovered BAR by default (`activeBar`), and the per-bar `background` rails are drawn at the CATEGORY
+width - with a 3px bar and a 1px gap, fifty of them met and merged into a single translucent band
+across the strip. On a phone a tap left it painted, so it read as a hover box somebody forgot.
+
+- `activeBar={false}` on every bar in the pulse and in "Usage over time": the tooltip is the feedback,
+  and the strip is a texture rather than a set of targets.
+- The pulse's track is one absolutely-positioned `bg-muted/50` div behind the chart instead of fifty
+  `background` rects - same "filled portion of a fixed grid", and nothing to merge.
+- `ChartTooltip` in "Usage over time" no longer fills the hovered bucket (`cursor={false}`).
+
+Bundle: `activeBar:!1` x4, `bg-muted/50` present, no `background:{fill`; `/` answers 200. `bun run
+test` 387 pass / 0 fail / 42 files, `check:budget` 223 files 0 fail.
+
+## Fix: the "generating" spinner belongs on the chat row, not on the reply - 2026-12-05
+
+The live-turn spinner sat at the far right of the assistant MESSAGE's header (`ms-auto`), where it read
+as a stray glyph beside the answer - and it was the wrong owner for the fact anyway: a run outlives the
+tab that started it, so "this chat is generating" is a property of the CONVERSATION, and the sidebar is
+the only surface that can still show it after the reader navigates away.
+
+- **`GET /conversations` carries `running`** per chat: one query for the page (`conversationRun` where
+  `status: "running"`), not one per row.
+- **The sidebar row renders the spinner** at its trailing edge, beside the pin.
+- **The message header no longer does.** The live turn still says it in place with the "Thinking…" trace
+  row, so nothing was lost - one indicator moved, not removed.
+
+**Proof**, against the running API (temporary user + conversation + run, all removed after):
+
+```
+no run  -> running: false
+running -> running: true
+done    -> running: false
+```
+
+`conversations.ts` kept its allowlisted budget by moving the title/snippet helpers to
+`services/conversation-text.ts`. Chat bundle carries `Generating`; `/` answers 200 on `:3100`.
+`bun run lint` clean in six workspaces, `bun run test` 387 pass / 0 fail / 42 files, `check:budget`
+224 files 0 fail.
+
+## Round: citations link to their sources, sources have previews, and the Models page has one menu - 2026-12-05
+
+- **`【4】` was dead text.** The citation rewriter matched only ASCII `[4]`; a model writing in Chinese
+  (or one that picked up the style) emits U+3010/U+3011, so the number rendered as prose next to a
+  source list that plainly contained it. The pattern accepts both spellings and always re-emits the
+  app's own ASCII chip.
+- **A chip now jumps to its row.** Clicking `[4]` scrolls to `#source-<turn>-<4>` in the same turn and
+  focuses it - which is what "cited as [4]" promises, and what the report asked for. Modifier and
+  middle clicks still open the URL, and the hover card still shows it. The row id carries the turn's
+  message id, because two turns can both cite `[4]`.
+- **Source rows are hover cards with a tap-to-open path.** Each row previews the title, host and full
+  URL, with an explicit **Open** link. On a phone there is no hover, so the first tap *opens the card*
+  (`preventDefault`, `useIsMobile`) and the card carries the navigation - a link that leaves the page
+  before showing what it is has no use on a touch screen.
+- **The Models page keeps one control.** Two selects and two bulk buttons sat above the list and took
+  the top of a phone screen before a single model was visible. `Options` is a dropdown now: the two
+  filters as radio groups (State, Price) and the two bulk actions with the count they would touch,
+  still scoped to the FILTERED set. The search box stays visible - it is the primary affordance.
+
+**Proof**: chat bundle carries `source-`, `scrollIntoView` and `Open`; console bundle carries the
+`Options` menu, the radio groups and `… filtered` action labels; `bun run lint` clean in six
+workspaces, `bun run test` 387 pass / 0 fail / 42 files, `check:budget` 224 files 0 fail; console and
+chat rebuilt, `/models` and `/` answer 200.
+
+## Fix: chats are titled by the model, and the sidebar stops double-reporting a run - 2026-12-05
+
+**Every chat was called "New chat".** The title rule lived on `POST /conversations/:id/messages` — the
+path the chat shell stopped using when turns moved to a server-owned run. The runs route appended the
+user's message and never named the thread, so a new conversation kept the default title forever.
+
+The run now titles it, **with the model that answered it** (`services/conversation-title.ts`):
+3-6 words, no quotes, no "Chat about", sanitised down to something a sidebar row can hold, and falling
+back to the existing heuristic when the call fails or says nothing usable. It runs only for the first
+turn and only while the title is still the default, so a rename is never overwritten.
+
+One measured trap: **`maxTokens: 24` produced an empty title on gpt-oss**. A reasoning model spends a
+short budget on its thinking pass and returns no content at 24 *or* 80 tokens; 200 is the first setting
+that reliably yields words. That is why the first end-to-end attempt wrote "New chat" with the feature
+apparently wired.
+
+```
+created -> New chat
+run: done | title: "Liskov Substitution vs Duck Typing"
+```
+
+**The sidebar showed a spinner on the chat you were reading.** The row's running indicator now skips the
+ACTIVE conversation: while the answer is on screen the transcript is its own indicator (the live turn
+says "Thinking…"), and a second spinner in the list reads as "some other chat is busy" while you are
+looking at this one. Every other running chat still shows it - that is the case the indicator exists for.
+
+`conversation-run.ts` stayed inside the 300-line budget by moving the stream-event folding to
+`services/conversation-segments.ts`, which is also the honest seam: segments vs the run lifecycle.
+`bun run lint` clean in six workspaces, `bun run test` 387 pass / 0 fail / 42 files, `check:budget` 226
+files 0 fail; api, console and chat rebuilt.
+
+## Round: chat search is a command palette, not a drawer - 2026-12-05
+
+The search dialog was a `ResponsiveDialog` (bottom sheet on a phone) hosting a scope `ToggleGroup`
+above a text field, then hand-rolled result rows.
+
+- **The scope picker was the wrong control.** A person searching "hydrogen" does not know whether it
+  was in a title, a message or a knowledge entry, and asking first means guessing before seeing
+  anything. The palette searches **every** scope (`scope=all`) and groups the answer by kind: Chats,
+  Messages, Documents - one query, all corpora, and the grouping is what the scope toggle was
+  pretending to do.
+- **`Command` brings the interaction the rows never had**: arrow-key navigation, Enter to open,
+  type-ahead focus, and a scroll list with `scroll-py`. Rows are `CommandItem`s, so the whole palette is
+  keyboard-driven without a single `onKeyDown`.
+- **`shouldFilter={false}`** on the `Command` root: the results are the SERVER's. cmdk's own filter is a
+  substring match over rendered text, and it would hide a row the server matched on a word the snippet
+  trimmed.
+- **`CommandDialog` here only supplies the dialog** (it renders Dialog + header + content, no `Command`
+  context), so the parts are wrapped in a `Command` explicitly - without it `CommandInput` has no
+  context and throws.
+
+Kept from the old implementation because they were right and unrelated to the shell: the cache
+(memory + sessionStorage, 5-minute TTL, capped at 40 entries), the 200ms debounce, the sequence guard
+so a slow answer cannot overwrite a newer one, and the keyword highlight inside results.
+
+**Proof**: chat bundle carries the palette placeholder and the three group names
+(`"Chats"`, `"Messages"`, `"Documents"`), and `cmdk` is in the bundle; `/` answers 200 on `:3100`.
+`bun run lint` clean in six workspaces, `bun run test` 387 pass / 0 fail / 42 files, `check:budget`
+226 files 0 fail; chat and console rebuilt.
+
+**Filters as palette items, with the applied one on the badge.** `Chats` / `Messages` / `Documents` are
+`CommandItem`s (`Only chats`, each with its result count), so they are reachable with the arrow keys
+like every row below them - and only the kinds actually PRESENT are offered, so a filter that would
+empty the list is never proposed.
+
+The filter is applied on the client (`scope=all` already returned every kind in one round trip, which
+is what made this a palette), so narrowing costs nothing and is undone without another request. While
+one is in force the input carries a **badge at its trailing edge** naming it, with an `×` that clears
+it: a list that is quietly missing rows is the worst kind of filter. The empty state matches - "Nothing
+in chats matches "x"" rather than the generic message.
+
+`bun run lint` clean in six workspaces, `bun run test` 387 pass / 0 fail / 42 files, `check:budget`
+226 files 0 fail; chat and console rebuilt (`"Only "`, `clear the … filter` and the badge label are in
+the served bundle), `/` answers 200 on `:3100`.
+
+**The frame around both charts was a focus ring.** Recharts' wrapper is focusable (`tabIndex=0`,
+`role="application"`), so a tap on a chart focuses it and the browser paints its own outline around the
+plot - which on a phone stays after the tap and reads as a border the chart has. The primitive already
+hid outlines on the SVG layers (`[&_.recharts-layer]:outline-hidden`,
+`[&_.recharts-surface]:outline-hidden`); the element that actually takes focus was missed.
+
+`ChartContainer` now hides it on the wrapper too (`[&_.recharts-wrapper]:outline-hidden`,
+`…:focus:outline-none`, `…:focus-visible:outline-none`) plus `outline-hidden` on its own container. One
+change in the shared primitive, so every chart in the app is covered rather than the two on the
+dashboard. Console rebuilt; the bundle carries the `recharts-wrapper:focus` selector; `/` answers 200.
+
+**Brand row: the badge sits against the name.** The row's own `gap-2` already spaces the logo, the name
+and the badge; the extra `ms-1` on the badge added four more pixels on top, so "Waypoint  Chat" read as
+two unrelated words. It is `-ms-1` now - one gap, not two - in both shells.
+
+## Feature: the hover card shows the page's own thumbnail - 2026-12-05
+
+A link card could say where a citation goes, not what it is. It now shows the page's `og:image`, title
+and description - fetched **only when the card opens**.
+
+- **Lazy by design.** `LinkPreview` controls the card's open state so its body knows whether it is
+  visible; the query is `enabled` on that. A preview that fetched on render would turn a transcript of
+  links into a burst of outbound requests the moment it painted, each one telling a site the reader had
+  loaded the page.
+- **The thumbnail is proxied, never hotlinked.** `og:image` is a URL the page chose, so letting the
+  browser fetch it would hand every cited host the reader's IP and Referer, and show a broken box when
+  the image dies. `GET /api/link-preview/image?url=` streams the bytes (image/* only, 2 MB cap, a week
+  of `Cache-Control`) so it is cached once for every reader.
+- **Both fetches go through `assertFetchable`** - the same address guard `fetch_url` uses - because the
+  URL comes out of a model's tool result. A cited `postgres:5432` is refused, not fetched.
+- The card's own title beats the search result's (the destination names itself), the description is
+  shown under it, and the image sits in a fixed `16/9` box so a tall thumbnail cannot grow the card
+  under the pointer.
+
+**Proof**, against the running API (temp user, removed after):
+
+```
+github.com/anomalyco/opencode  -> 200 {"title":"GitHub - anomalyco/opencode: The open so","image":"yes"}
+   image -> 200 image/png 13621 bytes
+ui.shadcn.com/…/hover-card     -> 200 {"title":"Hover Card","image":"yes"}
+   image -> 200 image/png 41264 bytes
+internal (postgres:5432)       -> {"title":null,"image":null}      ← refused by the guard
+```
+
+Chat bundle carries `/link-preview` and the fixed aspect box; chat and console rebuilt, `/` answers 200
+on `:3100`. `bun run lint` clean in six workspaces, `bun run test` 387 pass / 0 fail / 42 files,
+`check:budget` 228 files 0 fail. Previews live in a 10-minute, 200-entry in-process cache, so a second
+hover on the same link costs nothing.
+
+**Root cause of "no thumbnail": there were two source cards.** `QuickChat.tsx` hand-rolled its own
+source hover card (title, host, url, `Open`) while the inline-link card in `link-preview.tsx` gained the
+preview - so the rows under SOURCES, the ones a reader actually opens, never asked for one. The body is
+now `LinkPreviewBody`, exported from `link-preview.tsx` and used by both; the source row keeps what is
+its own (the `#source-<message>-<n>` scroll target and the phone's first-tap-opens-the-card), and paints
+the same card.
+
+Proof that the page had an image all along (`/link-preview` against the running API):
+
+```
+www.apple.com/apple-events/      -> title "Apple Events", image -> 200 image/png 380346 bytes
+www.apple.com/newsroom/          -> title "Newsroom",     image -> 200 image/jpeg 17959 bytes
+developer.mozilla.org/…/grid     -> title "grid CSS property - CSS | MDN", image -> 200 image/png 5978 bytes
+```
+
+Chat rebuilt; the bundle carries the shared `w-80 overflow-hidden p-0` card; `/` answers 200 on `:3100`.
+
+## Feature: signed preview assets, the old card, a favicon - 2026-12-05
+
+**Why "a lot of thumbnails not even loading": the image route required a token an `<img>` cannot send.**
+The access token lives in memory/redux, never in a cookie, so `/api/link-preview/image` answered **401**
+to every `<img src>` - the preview existed and no picture appeared. Measured before the fix: an
+unauthenticated GET returned 401; after, 200 image/png 380346b.
+
+The image route is now **signed, not authenticated**: `signAsset()` mints
+`?url=&exp=&sig=` (HMAC-SHA256 over `url\nexp` with `JWT_SECRET`, one hour, `timingSafeEqual`), so an
+`<img>` needs no header, an unsigned URL is a 404, and a leaked URL dies. The lookup route stays
+authenticated - 401 without a token, verified.
+
+**The card keeps its old shape.** The source card is title / host / url / Open again, because it is read
+as a list row (where does [4] actually go) rather than as a link - the page's preview now only
+contributes a **thumbnail above** it and the site's **favicon beside the title**. Both are exported
+pieces (`PreviewThumbnail`, `SiteIcon`) driven by one hook (`usePagePreview`), so the inline-link card
+and the source card cannot disagree again.
+
+- The favicon comes from the page's own `<link rel="…icon…">`, read out of the head we already fetched
+  (no extra request), falling back to `/favicon.ico`; when that 404s the card draws the host monogram
+  instead of a broken box.
+- `.ico`/`.svg`/`.png` served as `application/octet-stream` is accepted, because that is how a fair
+  number of favicons are served and refusing it reads as "this site has no icon".
+- A failed `og:image` is hidden rather than left broken.
+
+**Proof**, through nginx on the chat origin, with no `Authorization` header at all:
+
+```
+www.apple.com/apple-events/      img 200 image/png 380346b | icon 200 image/x-icon 22382b
+developer.mozilla.org/…/grid     img 200 image/png 5978b   | icon 200 image/x-icon 763b
+github.com/anomalyco/opencode    img 200 image/png 13621b  | icon 200 image/png 33270b
+unsigned asset URL               -> 404        (was 401 for a SIGned one, which is the bug)
+lookup without a token           -> 401
+/api/link-preview/image via :3100 -> 200 image/png 380346b, `file` says PNG 1200x630
+```
+
+Chat rebuilt; bundle carries `/link-preview` and the fixed aspect box; `/` answers 200 on `:3100`.
+`bun run lint` clean, `bun run test` 387 pass / 0 fail / 42 files, `check:budget` 228 files 0 fail.
+
+**YouTube had no thumbnail because the HTML cap was a guess, not a rule.** YouTube puts its
+`og:image`, `og:title` and even its `<title>` at **offset ~866 KB** - behind eight hundred kilobytes of
+inline scripts - and the reader stopped at 256 KB ("enough for a head and a little body"). Every field
+came back null, so the card had no picture, no title and no description. Measured: `og:image` at 866359,
+`<title>` at 864395, prefix of 262144 contains none of them.
+
+The reader is now semantic: `readHead()` streams and stops at `</head>` (or a 1.5 MB ceiling), because
+"the head is small" is exactly the assumption the sites people cite most break. Cost is one transient
+string per preview, and it is cached for ten minutes.
+
+```
+www.youtube.com/watch?v=…   -> "Rick Astley - Never Gonna Give You" | img 200 image/jpeg 65324b | 897ms
+youtu.be/…                  -> same title                                 | img 200 image/jpeg 65324b | 396ms
+www.apple.com/apple-events/ -> "Apple Events"                            | img 200 image/png 380346b| 366ms
+developer.mozilla.org/…/grid-> "grid CSS property - CSS | MDN"           | img 200 image/png   5978b| 104ms
+```
+
+Both YouTube spellings resolve to the same preview, so the share link is not a special case.
+
+**Source card: one left edge, and two real buttons.** The favicon became the title's hanging indent
+while the host and URL stayed flush left, so the card read as two columns of different widths. Icon and
+text are one flex row now, and the title, host, URL and actions sit in one column beside the icon - the
+icon is what the title hangs off, not what the rest should dodge.
+
+`Open` was an underlined text link and there was no way to copy the address. Both actions are the same
+`CardActions` the inline-link card already used - a ghost `Copy link` button that says `Copied` for a
+second and a half, and `Open` as a button with the arrow - so the two cards cannot drift apart again.
+
+**The `[1]` chip could not show a card, because a tap is not a hover.** On a phone the chip's tap ran its
+`onActivate` - scroll the transcript to the `#source-…` row - and when that row was not in the DOM it did
+nothing at all (the anchor's own navigation was the only thing left). The source rows had solved this one
+case by hand (`isMobile` + `setOpen(true)`); the chip had not.
+
+`LinkPreview` takes `openOnTap`, and a citation chip passes it: on a touch device the first tap opens the
+card and the link is not followed. Only citations - an ordinary prose link must still go where it says, or
+every link in a reply needs two taps. On a pointer device nothing changes: hover opens the card, click
+still jumps to the row.
+
+**Card actions: two buttons, right-aligned, no rule.** `Open` was an unstyled anchor that read as a
+second underlined link under a URL that was already one, and a `border-t` footer made a two-button strip
+look like a section boundary. Both actions are `Button size="xs"` now (`ghost` Copy link, `outline` Open)
+in a `justify-end` row with no divider. `Open` still RENDERS as an anchor - `render={<a …/>}`, Base UI's
+polymorphic prop - so middle-click, keyboard focus and "open in new tab" behave like a link while it looks
+like the button it is.
+
+## Feature: incognito chat, and two sidebar corrections - 2026-12-05
+
+**Incognito keeps nothing, and is gated so it cannot be `/v1` with the accounting off.**
+
+`POST /chat/incognito` (`apps/api/src/routes/chat-incognito.ts`) is the whole surface. What it
+accepts IS the contract:
+
+- **A dashboard JWT only.** A gateway key is 403 - a key is a credential to paste into other
+  software, and incognito is for a person typing in this shell.
+- **A strict body** (`.strict()`): `model` + plain-text `messages`. `tools`, `mcp`, `webSearch`,
+  `python`, `attachments`, `stream` are all **400 `VALIDATION_ERROR`**, not silently dropped.
+- **Chat-surface models only** (`buildModelCatalog({ surface: "chat" })`), so a model switched off for
+  chat is refused here while `/v1` still serves it, and an alias (absent from that catalogue) is not a
+  way around it.
+- **Bounded**: `requireCaller` still enforces the per-user budget, the schedule and per-key limits;
+  `/chat/incognito` is in `generationProtocol` so it takes a real inflight slot; output is capped at
+  the smaller of 8192 and the model's own published limit; and an in-process limiter allows 120 turns
+  per user per hour - the price of writing no `requests` row is that spend cannot be the abuse ceiling.
+- **No personalization**: no profile, memories, knowledge or skills are read, and nothing is captured.
+
+`caller = { ...callerOf(c), noLog: true }` reuses the existing noLog seam in `providerService`, so
+`recordRequest` writes nothing on the success path *or* the failure path.
+
+**Proof** (temp user, removed after; `allam-2-7b` via the chat catalogue, a zero-permission chat role):
+
+```
+extra tools        -> 400 VALIDATION_ERROR
+extra mcp          -> 400 VALIDATION_ERROR
+extra webSearch    -> 400 VALIDATION_ERROR
+extra attachments  -> 400 VALIDATION_ERROR
+extra stream       -> 400 VALIDATION_ERROR
+unknown model      -> 403 model_not_allowed
+no token           -> 401
+turn               -> 200 text/event-stream, 342 frames, answer streamed, last frame `done`
+logged: requests 1119 -> 1119 | conv 0 | msgs 0 | audit 0 | memories 0
+```
+
+**Two sidebar corrections.** The profile menu's `Desktop alerts` switch is **`Browser Alerts`** (it is
+the browser's permission, not the desktop's), and its `Notifications` row is gone - it opened the same
+panel the header bell opens, two controls for one thing in the same shell.
+
+**Web wiring**: an `Incognito` button (eye-off + the word, `aria-pressed`) portalled into the chat
+header slot beside the bell; `apps/web/src/lib/incognito.ts` streams the frames with a hand-attached
+bearer token (a bare fetch to a protected `/api` path would 401 and be cleared as a dead session - the
+suite guards exactly that) and buffers across chunk boundaries; the Tools control is disabled with the
+reason "Off in incognito", and an attachment is refused with a toast rather than dropped silently.
+
+`bun run lint` clean in six workspaces, `bun run test` 387 pass / 0 fail / 42 files, `check:budget`
+229 files 0 fail (three allowlisted files were edited and kept at their exact allowance). Chat and
+console rebuilt; `Incognito`, `Browser Alerts` and `Off in incognito` are in the served bundles.
+
+**Incognito keeps the meter, not the message** (revised the same day). Writing no `requests` row made
+an incognito turn unmetered: invisible to Cost/Usage and unable to accrue against a budget, i.e. the
+free-forever path the route exists not to be. `noLog` is gone; the turn writes its row.
+
+A `requests` row carries the model, the provider, four token counts, the cost, the status and the
+attribution - and **no prose**, because there is nowhere for prose to go: the replay body table was
+deleted in December and the conversation tables are the only place a message is stored.
+
+**Proof** (temp user, a marker string in the prompt):
+
+```
+turn -> 200 text/event-stream, last frame `done`, answer "OK "
+request rows: 1
+  row: {"provider":"groq","model":"allam-2-7b","in":23,"out":3,"cost":0,
+        "status":"success","code":200,"stream":true,"unpriced":false}
+prompt text in log? false
+conv 0 | msgs 0 | audit 0 | memories 0
+```
+
+`cost: 0` is the free model answering truthfully, not a missing price (`unpriced: false`). The 120/hour
+limiter stays, now justified as a burst guard rather than the abuse ceiling - the spend cap is.
+
+Client copy follows the contract: the toast says `Incognito: nothing is saved to your history.`, not
+"forgotten", and the Tools control reads `Off in incognito`.
+
+## Feature: incognito is a MODE, not a switch - 2026-12-05
+
+The browser's private mode is recognisable at a glance, and that is the point: a private window you can
+mistake for a normal one is the one that leaks. Same here.
+
+- **It expands from the button.** `toggleIncognito(button)` snapshots the page with
+  `document.startViewTransition`, then animates a `circle()` clip on `::view-transition-new(root)` from
+  the button's centre to the farthest window corner (460ms, ease-out). No animation dependency; the
+  default cross-fade is disabled in CSS so the new snapshot is revealed rather than blended. Where the
+  API does not exist (Firefox today) the mode switches instantly - a mode that fails to fade in is
+  still a mode.
+- **The shell turns purple, from one attribute.** `html[data-incognito]` overrides the accent family
+  (`--primary`, `--accent`, `--ring`, the four `--sidebar-*` equivalents) in both themes; surfaces,
+  text and borders keep their contrast, so private chat is as readable as normal chat. Set on
+  `documentElement` because the sidebar is owned by the layout and the page by the router - neither can
+  style the other, and one attribute lets CSS style both.
+- **The conversation column becomes the contract.** The history is not merely not written, it is not
+  SHOWN: the list is replaced by a panel - "Chats here are not saved. Nothing appears in your history,
+  and no memory is captured." - with **Back to my chats**. The history search is hidden too, because
+  its results are saved chats. A row that looks clickable in a private mode is a promise it cannot keep.
+- **Entering is a new chat.** Both directions clear the transcript, the draft, the staged files and the
+  stored conversation id: carrying a saved thread into an unlogged turn would send history the mode
+  promised not to keep, and leaving would leave a private answer on screen.
+
+**Proof**: chat rebuilt; the served CSS carries `html[data-incognito]{--primary:oklch(55% .24 300)…}`
+and the `::view-transition-new(root)` rules, the bundle carries `circle(0px at …)`,
+`startViewTransition`, `Back to my chats` and `Chats here are not saved`; `/` answers 200 on `:3100`.
+`bun run lint` clean, `bun run test` 387 pass / 0 fail / 42 files, `check:budget` 229 files 0 fail.
+
+## Bugfix: the chat header said "AI" because the run never learned the provider - 2026-12-05
+
+**Cause.** `StreamEvent`'s `done` variant declared no `provider`, but `conversation-run.ts` read one
+through an `as` cast, so it was always `undefined`. `lastProvider` was already tracked inside
+`chatStream` (`provider.ts:737`) and simply never put on the event.
+
+Evidence, before the fix:
+
+```
+runs: 7 | with provider: 0
+run-owned messages: provider null 7/7
+messages WITH a provider: 3/3 not owned by a run   (the older client-streamed path)
+```
+
+**Why it read as "AI".** The bubble watched mid-stream is the client's optimistic copy, which carries
+the picker's provider; when the run finished, `invalidateQueries(["conversation", id])` re-hydrated the
+server copy with `provider: null`, so `label || "AI"` rendered and - because the model badge is gated on
+`msg.provider` - the model name vanished with it.
+
+**Fix (three places, one contract).** `provider?: string` on the `done` variant (optional: an adapter
+speaks one wire format and cannot know which connection answered, while `chatStream` emits exactly one
+authoritative `done` and does know); `provider: lastProvider` on that event; and the cast replaced by
+`event.provider || provider`. The run row stores it too, so a client resuming a finished run learns the
+attribution from the run rather than only from the transcript row.
+
+**Proof.**
+
+```
+run -> done | run.provider: "groq" | msg.provider: "groq" | model: "allam-2-7b"
+/v1/chat/completions -> ok        /v1/messages -> ok
+/v1 stream -> 200 | ends [DONE]: true | provider leaked into frames: false
+```
+
+The other surfaces ignore the extra field: it is internal to `StreamEvent`, and no protocol envelope
+emits it (checked in the streamed body, not asserted). Rows written before this keep `provider: null` -
+nothing recorded which provider served them, so a backfill is impossible.
+
+**The header said "AI" for the first second of every turn** - a second, distinct cause from the run-row
+one above. A turn's provider is the ROUTER's decision and travels on the terminal stream event, so the
+server row carries `provider: null` for as long as the turn runs. The transcript hydration
+(`useEffect` on `conversation`) replaced the whole list, so the tick that created the conversation
+mid-send re-rendered the live bubble from the server copy: the attribution the picker had already given
+the client was thrown away and `label || "AI"` ran for the rest of the turn.
+
+Fix: hydrate with a MERGE (`lib/transcript-merge.ts`) - provider and model are taken from the local copy
+when the server's is absent, everything else (content, segments, measurements) stays the server's, since
+those are what a poll or another device actually wrote.
+
+Tests: `apps/web/tests/transcript-merge.test.ts` (4 cases - keeps local attribution, server wins when
+present, unknown ids untouched, no local means no merge). Chat rebuilt and serving.
+`bun run lint` clean, `bun run test` 391 pass / 0 fail / 43 files, `check:budget` 230 files 0 fail.
+
+## Feature: an answer can leave as a document - 2026-12-05
+
+The chat could write an authorization letter and nothing else could be done with it. `POST /export`
+turns the answer's own Markdown into **md / txt / html / docx** and returns the bytes.
+
+- **Rendered on the server, from a parse.** `services/markdown-blocks.ts` parses once (headings,
+  paragraphs, lists, quotes, code fences, inline bold/italic/code; links keep their address) and
+  `services/docx.ts` renders the `.docx`: a store-only zip written by hand (CRC32 + local/central/EOCD
+  records) around the three parts Word requires - `[Content_Types].xml`, `_rels/.rels`,
+  `word/document.xml`. No new dependency.
+- **Nothing is stored.** The client posts Markdown and gets bytes back: no upload path, no artifact
+  table, no cleanup job, and it therefore works in incognito where no conversation row exists at all.
+- **Escaping is structural**, not sanitising: the outputs are built from parsed spans, so a `<script>`
+  in an answer is text in both the HTML and the XML.
+- **PDF is deliberately absent** and says so in the route. A text-only PDF needs font metrics and page
+  breaking; the alternatives were a large dependency or a document that looks broken. `.docx` opens in
+  Word/Pages/LibreOffice/Docs, and the HTML file prints to PDF from any browser.
+- Body is `.strict()` (a stray key is a 400, not a silently ignored path), capped at 400 KB, and
+  `format` is an enum - `format=pdf` is `VALIDATION_ERROR`, not a 500.
+
+**Proof** (temp user, real bytes out of the running API):
+
+```
+docx -> 200 application/vnd.openxmlformats-... | 2539 b | filename="Authorization letter.docx"
+   mammoth reads: "Authorization letter | I, Jane Doe, authorise my brother to collect the parcel. |
+                   • Passport: A1234567 | 1. One | 2. Two | Quoted."
+html -> 200 text/html     1063 b     md -> 200 text/markdown 160 b     txt -> 200 text/plain 138 b
+pdf -> 400 VALIDATION_ERROR   extra key -> 400 VALIDATION_ERROR   no token -> 401
+```
+
+The round trip through **mammoth** is the proof that matters: a `.docx` only our own reader can open is
+a broken `.docx`. `apps/api/tests/doc-export.test.ts` (9 cases) keeps it that way, including the XML
+escape and the zip's stored bytes in the right place.
+
+Client: a `Download` control in the assistant footer (`components/message-export.tsx`) offering the four
+formats, reading the filename from `Content-Disposition` (`filename*` preferred, so a title with an
+accent survives).
+
+Gates: `bun run lint` clean, `bun run test` 400 pass / 0 fail / 44 files, `check:budget` 234 files 0 fail.
+API and chat rebuilt; `Word document (.docx)` and the download title are in the served bundle.
+
+## Feature: an interrupted answer can be continued - 2026-12-05
+
+A restart during a turn used to lose it twice over: the run was marked `error` with no way forward, and
+the boot sweep failed **every** `running` row - so one replica restarting killed another replica's live
+turn, and a merely slow run died when its own process came back.
+
+- **Ownership with a heartbeat.** `ConversationRun.replicaId` + `heartbeatAt`, set at creation and
+  refreshed on the flush that already writes the partial answer (so text and liveness can never
+  disagree). The sweep at boot marks `running` runs whose heartbeat is older than 45s as
+  **`interrupted`** - a row refreshed two seconds ago on another replica is left alone.
+- **`interrupted` is a distinct status** from `error`, because the client acts on it: the partial answer
+  is kept, `GET /conversations/:id` reports the newest run's fate (`lastRun`), and the transcript shows
+  "This answer was cut off when the gateway restarted." with **Continue**.
+- **Continue is a new turn, not a resume** - a model cannot be resumed where its stream died. The
+  history ends with the partial answer and the prompt says "Continue from where you stopped. Do not
+  repeat what you already wrote.", which is the only mechanism that actually works across a restart.
+
+**Proof** (temp user, two real run rows):
+
+```
+sweep -> 1
+  dead run  (heartbeat 120s old, replica "gone-replica")  -> {"status":"interrupted", "error":"The gateway stopped before this answer finished."}
+  live run  (heartbeat 2s old, replica "other-replica")   -> {"status":"running", "error":null}      ← untouched
+partial text kept -> "The first half of an answer"
+lastRun -> {"id":"…","status":"running","error":null}, messages: 2
+continue run -> done | provider: "groq" | answer: "Tea is one of the most popular beverages worldwide, coming f…"
+```
+
+The multi-replica case is the regression this had to not reintroduce: the old sweep would have taken
+both rows. Chat rebuilt; `Continue`, `cut off when the gateway restarted` and the continuation prompt are
+in the served bundle. `bun run lint` clean, `bun run test` 400 pass / 0 fail / 44 files,
+`check:budget` 234 files 0 fail.
+
+## Bugfix: "make me a document" produced nothing - 2026-12-05
+
+**Cause.** The gateway had no document tool, so the model reached for the only file-shaped thing it
+could see: an MCP **filesystem** server. Evidence from the stored run:
+
+```
+tool mcp__filesystem__write_file ok=false
+  {"error":"MCP server \"Filesystem\" exited (code 0) ... Effective allowed directories: /app/packages"}
+answer: "I tried to generate a Lorem Ipsum document and save it, but the sandbox only permits writing
+         to /app/packages ... no usable output was produced."
+```
+
+Wrong tool twice over: it writes to the gateway's own disk (where the container allows one directory),
+and MCP stdio servers are spawned per request and killed after the call.
+
+**Fix.** `create_document` is a gateway built-in (like `web_search` and `python`), offered on every chat
+turn - the reader asked for a letter, not for a toggle - and it writes nothing: it returns
+`{title, format, markdown}`, the artifact rides the existing `tool_result` event onto the tool segment,
+and the transcript paints a download card. The bytes are rendered on demand by the same `/export` route
+the footer menu uses, so reload, incognito-style privacy and a read-only container all behave.
+
+**Proof** (temp user, a real turn against the live API):
+
+```
+openai/gpt-oss-120b -> done | ["thought","tool:create_document:ok=true doc=Lorem Ipsum.docx","thought","text"]
+answer: "Here's a brief summary of the file you just downloaded…"
+DOWNLOAD -> 200 application/vnd.openxmlformats-...docx 1685 b | filename="Lorem Ipsum.docx"
+docx opens -> "Lorem Ipsum | Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer nec odio…"
+```
+
+The `.docx` is read back by **mammoth**, not by our own writer. `apps/api/tests/doc-export.test.ts` grew
+4 cases for the tool (accepts, unknown format falls back to docx, missing content is a RESULT not a
+throw, no title still gets one) - 13 pass in that file.
+
+A model that cannot take tools simply never sees it (`allam-2-7b` answered "I cannot create files"),
+which is the model-capability gate doing its job rather than a bug. Chat + api rebuilt; `Ready to
+download` is in the served bundle. Lint clean, 404 tests pass, `check:budget` 235 files 0 fail.
+
+**The Models page blanked when Options was opened.** Two `<DropdownMenuLabel>`s were direct children of
+`DropdownMenuContent`, and Base UI 1.8's `GroupLabel` calls `useMenuGroupRootContext()`, which THROWS
+without one (`Menu.Group`/`Menu.RadioGroup`) - "MenuGroupContext is missing", shipped as
+`Base UI error #31`. A throw during render of the popup unmounts the React root, so the page went
+blank rather than the menu failing.
+
+Verified in the dependency, not guessed:
+
+```
+menu/group/MenuGroupContext.js:  if (context === undefined) throw new Error('Base UI: MenuGroupContext is missing…')
+menu/group-label/MenuGroupLabel.js:  const setLabelId = useMenuGroupRootContext();
+```
+
+Fix: each label and its radio group wrapped in `<DropdownMenuGroup>` in `pages/Models.tsx`.
+
+**Guard**: `apps/web/tests/dropdown-label-group.test.ts` walks every `.tsx` with a tag stack and fails
+on a label with no group above it - a source check, because the failure only happens when the popup
+mounts (a server render skips it, so a render test cannot see it without a DOM). It reported
+`Models.tsx:198` and `Models.tsx:205` before the fix and nothing after, and a second case pins the check
+itself against that exact markup so the guard cannot rot into always-green.
+
+## Feature: an account's real model entitlements - 2026-12-05
+
+A provider's `/models` is a catalogue, not a plan. Copilot lists 56 models of which only the `gpt-4o`
+family served; OpenCode Zen's free tier runs out; Codex lists slugs the plan excludes; retired ids stay
+listed for months. The gateway kept routing to models that answer 404, which a person reads as "the
+model is broken".
+
+- **The check is a real probe.** `POST /accounts/:id/check-models` asks the provider, one token per
+  model, ≤24 per call (each is a real upstream request) and resumable: it records what it proved and
+  continues from there next time rather than re-probing the same first batch forever. Never scheduled -
+  a sweep over 344 models would spend real money to learn something that changes weekly.
+- **Stored on the account** (`Account.modelChecks = {checkedAt, available[], unavailable[]}`) and
+  returned by `GET /accounts`, so the row shows "3 models refused" with the ids in its tooltip and a
+  menu action to check again.
+- **Verdicts are distinguished**, which is the whole safety of it: `account` (401/402/403) and
+  `throttled` (429) STOP the run, because recording a stripped free tier's models as "unavailable"
+  would route around a working account. Only a 404, or a 400/422 whose message names the model, is a
+  refusal.
+- **Routing honours it** (`services/routing-pool.ts`): a refused model is not offered to that account,
+  and when every account claiming a model refused it the pool is EMPTY with a plain error - the old
+  "nothing claims this id" fallback would retry exactly what was refused.
+
+**Proof** (live, groq account, three consecutive runs of 4 models):
+
+```
+listed models: 10
+run 1 -> served-this-run: 4 | refused total: 0 | remaining: 6
+run 2 -> served-this-run: 3 | refused total: 1 | remaining: 2
+run 3 -> served-this-run: 0 | refused total: 3 | remaining: 0
+stored -> {"available":7,"unavailable":3}
+request for a refused model -> 502 "No account can serve qwen/qwen3.6-27b: every provider listing it
+                              refused the model. Re-check the account's models, or pick another model."
+request for a served model  -> 200
+```
+
+The three groq ids the provider refused: `qwen/qwen3.6-27b`, `llama-3.1-8b-instant`,
+`llama-3.3-70b-versatile` - catalogue entries that no longer answer.
+
+`services/routing-pool.ts` is new: the pool helpers left `provider.ts`, whose allowance was then
+**lowered 1163 → 1072** so the debt can only keep shrinking. Tests: 7 cases for the classification and
+the stored shape (`apps/api/tests/model-check.test.ts`); lint clean, 413 pass, `check:budget` 240 files
+0 fail. Console rebuilt; `Check models` is in the served bundle.
+
+**Why an OpenCode Zen account answers 429 with a valid token, and two classifier bugs it exposed.**
+Direct probes of the live account (`providerService.testAccount`, one token each):
+
+```
+beam-free            -> 410 "Model beam-free has been deprecated."
+big-pickle           -> 429 "Free usage limit reached. Free models work in OpenCode; subscribe to OpenCode Go"
+cat-jam-free         -> 400 "Upstream request failed: Model is unavailable."
+claude-fable-5       -> 403 "Model access is disabled. Change model access at https://opencode.ai/console/…"
+```
+
+So the token is fine and three different things are true at once: retired ids, **model access disabled in
+the OpenCode console** for the Claude family, and **no free quota left** - a valid credential with no
+entitlement is exactly what the 429 means. The gateway was reporting it correctly; the catalogue was not.
+
+Two bugs in the check shipped an hour earlier, both found by running it here:
+
+1. **410 was `transient`**, so "Model beam-free has been deprecated." stopped the entire run on model #1:
+   "6 proved, 146 remaining", nothing recorded. `410` is now a model verdict (it is the retired-id answer),
+   alongside 404.
+2. **A 429 or an upstream hiccup ended the run.** On an account whose free tier is spent that means
+   *nothing behind it is ever learned*. Now only a refused CREDENTIAL stops (every remaining model would
+   answer the same way); a rate limit skips that model, is recorded as `skipped`, and the run continues -
+   nothing is claimed that was not proven.
+
+Third: a 403 whose message names the model ("Model access is disabled") is an ENTITLEMENT refusal for that
+model, not a bad key, or the first Claude id would stop the check too.
+
+**Proof** (three runs of 6 on the real account):
+
+```
+run 1 -> proved: 1 | refused total: 5  | skipped: 1 | remaining: 141 | stopped: complete
+run 2 -> proved: 1 | refused total: 10 | skipped: 1 | remaining: 136 | stopped: complete
+run 3 -> proved: 1 | refused total: 15 | skipped: 1 | remaining: 131 | stopped: complete
+stored -> {"available":0,"unavailable":15}
+refused: beam-free, cat-jam-free, claude-3-5-haiku, claude-fable-5, claude-fable-5-1, …
+```
+
+`apps/api/tests/model-check.test.ts` grew to 8 cases (410, the 403-message rule, and the "bare 403 is the
+credential" counter-example). Lint clean, 414 pass, `check:budget` 240 files 0 fail; console rebuilt.
+
+## Bugfix: "Make me lorem Ipsum document" produced a python-docx script - 2026-12-05
+
+The model offered `create_document` did not call it and answered with `pip install python-docx`,
+`python make_doc.py` - advice the person cannot follow, because the chat has no shell on their machine.
+
+**Two causes, measured separately** (Mistral's `deepseek-v4-1-flash-1017`):
+
+```
+takes tools: true          (catalogue says tool_call: true)
+with tools offered   -> no structured tool_calls; a python-docx script in the text
+with the instruction -> <function_call>create_document(title=…, content="""…""")</function_call>
+with tools withheld + no instruction -> a clean prose document   ← correct
+```
+
+1. **The model cannot emit a tool call** even though the catalogue marks it capable. A short, evidenced
+   deny-list in `services/model-capabilities.ts` withholds the tool surface from it. Offering a tool to a
+   model that answers in prose *about* the tool is worse than not offering it: the pseudo-call reached the
+   bubble and the export as raw markup.
+2. **The document instruction was unconditional.** A model that cannot call the tool imitates one when it
+   is told the tool exists. The instruction is now prepended only when `modelTakesTools(model)` - so a
+   capable model gets the tool and the guidance, and an incapable one is simply asked for the document and
+   writes it.
+
+**Proof** (live turns, both models):
+
+```
+deepseek-v4-1-flash-1017 -> done ["text"]        markup leak: false | script: false
+   head: "Here is a standard \"Lorem Ipsum\" document, formatted with he…"
+   export -> 200 5998 b docx, mammoth reads it back
+openai/gpt-oss-120b      -> done ["thought","tool:create_document (card)","thought","text"]
+```
+
+So the path is complete either way: a capable model returns the file as a card, an incapable one returns
+the document as prose and the reply's Download button renders it. Tests: `apps/api/tests/model-tools.test.ts`
+(2 cases - the deny-list entry, and "unknown keeps the caller's tools"). Lint clean, 416 pass,
+`check:budget` 241 files 0 fail.
+
+**The chat picker no longer offers an empty provider.** The list came from active accounts alone, so a
+provider whose every model is switched off on the Models page still got a tab - one that opens onto an
+empty list, which reads as a broken picker. The accounts still decide which providers EXIST (no live
+credential, no provider), and the catalogue decides which of them have something to pick; the filter is
+applied to the buckets, and a dropped provider loses its `models` entry too.
+
+The client also stopped trusting a persisted provider: if `waypoint.quickchat.provider` names one that is
+no longer offered, it falls back to the first available (the model-level equivalent already existed -
+`setModel(prev => payload.models.includes(prev) ? prev : "")`).
+
+**Proof** (admin user; disable one provider's only model through the API's own bulk route):
+
+```
+before  -> providers: ["groq:10","mistral:1","codex:1","opencode_zen:1"]
+disabled 1 model(s) of mistral -> 200
+after   -> providers: ["groq:10","codex:1","opencode_zen:1"]
+victim offered? false | bucket present? false
+restored -> 200 | victim offered? true | models: 1
+```
+
+Lint clean, 416 pass, `check:budget` 241 files 0 fail. api + chat rebuilt; `/` answers 200 on `:3100`.
