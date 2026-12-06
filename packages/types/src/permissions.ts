@@ -116,6 +116,13 @@ export const PERMISSIONS: PermissionDef[] = [
     group: "access",
   },
   {
+    key: "console.access",
+    label: "Use the console",
+    description:
+      "Open the dashboard at all. Without it an account can still sign in to the chat shell, which has its own session, and nothing else.",
+    group: "access",
+  },
+  {
     key: "roles.manage",
     label: "Manage roles",
     description: "Create, edit and delete roles, including which permissions each grants.",
@@ -162,6 +169,42 @@ export function hasAnyPermission(granted: readonly string[], required: readonly 
   return granted.includes(WILDCARD) || required.some((r) => granted.includes(r));
 }
 
+/**
+ * Permissions that imply console access even without `console.access`.
+ *
+ * A permission added later is not granted to a custom role unless that role holds the
+ * wildcard, so requiring the new key alone would lock every existing hand-built role out of
+ * the dashboard the moment it shipped. `canUseConsole` therefore treats any of the older,
+ * page-level console keys as the same answer; the explicit permission exists so a role can be
+ * granted access to the SHELL deliberately, and so a chat-only role has something concrete
+ * to lack.
+ */
+const LEGACY_CONSOLE_PERMISSIONS = [
+  "accounts.view",
+  "models.view",
+  "usage.view",
+  "quota.view",
+  "mcp.view",
+  "users.view",
+  "keys.view",
+  "prices.sync",
+] as const;
+
+export const CONSOLE_ACCESS_PERMISSION = "console.access";
+
+/**
+ * May this account open the console shell?
+ *
+ * The console's pages each check their own permission server-side; this answers the
+ * coarse question the SPA needs before it renders chrome it cannot fill, and the same
+ * question the chat sidebar asks before offering "Back to Console".
+ */
+export function canUseConsole(granted: readonly string[]): boolean {
+  if (granted.includes(WILDCARD)) return true;
+  if (granted.includes(CONSOLE_ACCESS_PERMISSION)) return true;
+  return hasAnyPermission(granted, LEGACY_CONSOLE_PERMISSIONS);
+}
+
 export interface RoleTemplate {
   /** Also the seeded role's name, lowercased. */
   id: string;
@@ -176,6 +219,17 @@ export interface RoleTemplate {
  * having to reason about all sixteen from scratch.
  */
 export const ROLE_TEMPLATES: RoleTemplate[] = [
+  {
+    id: "chat",
+    label: "Chat only",
+    /*
+     * No permissions at all, on purpose. The chat shell needs none: it signs in to its own
+     * origin and posts to the same-origin proxies. What this role LACKS is
+     * `console.access`, which is what the console shell checks before it renders.
+     */
+    description: "The chat shell and nothing else: no dashboard, no accounts, no keys.",
+    permissions: [],
+  },
   {
     id: "viewer",
     label: "Viewer",

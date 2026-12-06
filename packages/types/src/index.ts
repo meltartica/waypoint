@@ -2,13 +2,13 @@
 export type { PermissionDef, PermissionGroup, PermissionGroupId, RoleTemplate } from "./permissions.js";
 export {
   PERMISSIONS,
-  PERMISSION_GROUPS,
   ALL_PERMISSION_KEYS,
   ROLE_TEMPLATES,
   SYSTEM_ROLE_IDS,
   WILDCARD,
   hasPermission,
   hasAnyPermission,
+  canUseConsole,
 } from "./permissions.js";
 
 // ─── Provider Identifiers ───────────────────────────────────────────
@@ -45,11 +45,7 @@ export interface ToolDefinition {
   parameters?: Record<string, unknown>;
 }
 
-/**
- * How the model may choose tools. Each protocol renders this differently:
- * OpenAI takes `"auto"|"none"|"required"|{type:"function",...}`, Anthropic takes
- * `{type:"auto"|"any"|"tool"|"none"}`, Gemini takes a `functionCallingConfig` mode.
- */
+/** How the model may choose tools. OpenAI takes a string, Anthropic a mode, Gemini a `functionCallingConfig`. */
 export type ToolChoice = "auto" | "none" | "required" | { name: string };
 
 /**
@@ -165,6 +161,8 @@ export interface ChatRequest {
    * gets the tool.
    */
   python?: boolean;
+  /** Offer `create_document`: on for the chat shell, off for protocol callers (no card to render). */
+  documents?: boolean;
   /**
    * The user this request came from. Not part of any wire protocol — it travels
    * with the request so adapters can key per-caller state (OpenCode's prompt-cache
@@ -226,26 +224,26 @@ export type StreamEvent =
    * Providers that do not expose reasoning simply never emit this.
    */
   | { type: "reasoning"; delta: string }
-  /**
-   * A tool call being streamed. `argumentsDelta` is a **partial JSON fragment** —
-   * providers split tool arguments across chunks, so consumers must concatenate
-   * by `index` and parse only once the stream finishes.
-   */
+  /** A streamed tool call. `argumentsDelta` is a **partial JSON fragment**: concatenate by `index`, parse at the end. */
   | { type: "tool_call"; index: number; id?: string; name?: string; argumentsDelta?: string }
-  /**
-   * The result of a tool the GATEWAY executed (an MCP tool), as opposed to a
-   * `tool_call` the client is expected to run itself.
-   *
-   * The distinction matters: a `tool_call` asks the client to act, while this
-   * reports something that already happened. Emitting it lets a transcript show
-   * that a local process ran, instead of jumping from question to answer.
-   */
-  | { type: "tool_result"; id: string; name: string; ok: boolean; content: string }
+  /** The result of a tool the GATEWAY executed, as opposed to a `tool_call` the client runs itself. */
+  | {
+      type: "tool_result";
+      id: string;
+      name: string;
+      ok: boolean;
+      content: string;
+      /** A file the call produced (`create_document`), rendered as a download card. */
+      document?: { title: string; format: string; markdown: string };
+    }
   | { type: "usage"; usage: TokenUsage }
   | {
       type: "done";
       finishReason: "stop" | "length" | "error" | "content_filter" | "tool_calls";
       model: string;
+      /** The provider that served the turn - set only by `chatStream`'s authoritative `done`; an
+       * adapter cannot know it and routing is the router's call. */
+      provider?: string;
       id: string;
       usage?: TokenUsage;
     };
@@ -280,11 +278,8 @@ export interface TokenUsage {
  */
 export interface Account {
   id: string;
-  /**
-   * Who added the account — **provenance only**. Accounts are instance-wide
-   * shared infrastructure, so routing never filters on this and it may be null
-   * if the original owner was deleted.
-   */
+  /** Who added the account — **provenance only**: routing never filters on it, and it is
+   * null when the original owner was deleted. */
   createdByUserId?: string | null;
   provider: ProviderName;
   active: boolean;
@@ -308,13 +303,16 @@ export interface Account {
   /** Accepts a Date or ISO string — consumers pass it to `new Date(...)`. */
   sessionExpiresAt?: Date | string | null;
   /**
-   * The upstream workspace/account id, when a provider's API requires it back as
-   * a header rather than deriving it from the token (`x-org-id` for OpenCode,
-   * `chatgpt-account-id` for Codex).
+   * The upstream workspace/account id, when a provider's API requires it back as a header
+   * rather than deriving it from the token (`x-org-id` for OpenCode, `chatgpt-account-id` for Codex).
    */
   orgId?: string | null;
 
-  // Metadata
+  /**
+   * Which client the requests claim to be (`client-profiles.ts`), on the account row; null
+   * sends nothing of its own. Metadata in the sense that it is not a credential.
+   */
+  clientProfile?: string | null;
   nickname?: string | null;
   endpoint?: string | null;
   /**

@@ -251,10 +251,19 @@ model Conversation {
   temperature  Float?
   maxTokens    Int?    @map("max_tokens")
 
+  /**
+   * When this chat was archived. NULL is the normal state; a timestamp means it is out
+   * of the sidebar and visible only on the Archive page.
+   * A timestamp rather than a boolean, so "archived 3 days ago" is answerable later
+   * without a second column and the archive list can order by it.
+   */
+  archivedAt DateTime? @map("archived_at")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   messages ConversationMessage[]
+  runs     ConversationRun[]
 
   /**
    * The history list sorts by `updatedAt` inside each date group, so this index
@@ -262,11 +271,60 @@ model Conversation {
    * the list always reads newest-first.
    */
   @@index([userId, updatedAt(sort: Desc)])
+  /// The archive view: this user's archived chats, newest first.
+  @@index([userId, archivedAt])
   /**
    * Filing a chat moves it between folders, so this is the read for one folder.
    */
   @@index([folderId])
   @@map("conversations")
+}
+
+/**
+ * One generation, owned by the SERVER rather than by the browser tab that asked for it.
+ * The chat shell used to stream from `/v1/chat/completions` and write the transcript
+ * afterwards, so a refresh mid-answer lost the turn and a second device could not see it.
+ * A run is the record that lets both work: it names the assistant message being written,
+ * carries a status, and is written to as tokens arrive.
+ * `status` is a string rather than an enum because this schema has no enums anywhere else
+ * (see AGENTS §3) and a status that grows a value should not need a migration.
+ */
+model ConversationRun {
+  id             String       @id @default(cuid())
+  conversationId String       @map("conversation_id")
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+
+  /// The assistant message this run is filling in. Created with the run, so a client can
+  /// render the turn immediately and watch it grow.
+  messageId String @map("message_id")
+
+  /// "running" | "done" | "error" | "cancelled"
+  status String
+  /// Why it stopped, when it did not finish. Also written onto the message's segments as
+  /// an error segment, so a reload shows the failure rather than an empty turn.
+  error  String?
+
+  /// Kept for the transcript's header and for a resumed client: which provider and model
+  /// actually answered, once routing has picked one.
+  provider String?
+  model    String?
+
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  finishedAt DateTime? @map("finished_at")
+  /**
+   * Which process owns the run, and when it last said so.
+   *
+   * A boot sweep cannot simply fail every `running` row: with N replicas that would kill another
+   * replica's live turn. The heartbeat is what makes the sweep safe - a healthy run refreshes it
+   * every second, so a row that has not been refreshed in a while has no owner left, on any replica.
+   */
+  replicaId   String?   @map("replica_id")
+  heartbeatAt DateTime? @map("heartbeat_at")
+
+  @@index([conversationId, status])
+  @@map("conversation_runs")
 }
 
 /**
@@ -442,11 +500,22 @@ model Account {
   /// token whose payload is encrypted, so the id has to be stored.
   orgId String? @map("org_id") @db.Text
 
+  /// Which client this account's requests claim to be (`packages/adapters/src/client-profiles.ts`).
+  /// Some subscriptions are refused to anything but the vendor's own client, so the identity is a
+  /// per-credential choice; NULL means the gateway sends nothing of its own.
+  clientProfile String? @map("client_profile")
+
   // Metadata
   nickname        String?   @map("nickname")
   priority        Int       @default(0) @map("priority") // 1 = highest priority
   endpoint        String?   @map("endpoint") @db.Text
   models          Json?     @map("models") // Saved model list
+  /**
+   * What this account's own provider SAID about its models: `{ checkedAt, unavailable: string[] }`
+   * (`services/account-model-check.ts`). A catalogue over-advertises - a plan excludes models, a free
+   * tier covers a few, an id is retired - and this is the part that was actually tested.
+   */
+  modelChecks     Json?     @map("model_checks")
   active          Boolean   @default(true)
   lastUsedAt      DateTime? @map("last_used_at")
   lastRefreshedAt DateTime? @map("last_refreshed_at")
@@ -456,6 +525,42 @@ model Account {
   // Routing looks accounts up by provider and active state, never by owner.
   @@index([provider, active])
   @@map("accounts")
+}
+
+/// A provider models.dev knows, as it describes itself.
+///
+/// The Providers page lists every one of these, not just the twelve with a spec in this build: the
+/// gateway can route to any OpenAI-shaped endpoint through `account.endpoint`, and an operator
+/// looking for "does this gateway support X" should get an answer rather than a blank page. The row
+/// carries only what the catalogue shows and what the add-account form pre-fills - id, name, the
+/// documented base URL when there is one, docs link and the env var a key is normally named after.
+model CatalogProvider {
+  id       String   @id
+  name     String
+  /// The documented base URL. Absent for providers that ship only an SDK, which is why an account's
+  /// own `endpoint` field stays authoritative.
+  api      String?
+  doc      String?
+  /// The AI-SDK package that knows this provider's protocol, for the docs link's context.
+  npm      String?
+  /// Env var names the provider is normally configured with (`*_API_KEY`).
+  env      Json?
+  syncedAt DateTime @default(now()) @map("synced_at") @updatedAt
+
+  @@map("catalog_providers")
+}
+
+/// A provider mark, fetched once from models.dev and served from our own origin.
+///
+/// The console renders a `<img>`, which cannot carry a bearer token, and letting the browser call
+/// models.dev directly makes every console load a third-party request. One row per provider slug;
+/// the bytes are stable for a release and the response carries a day of `Cache-Control`.
+model ProviderLogo {
+  provider  String   @id
+  svg       String   @db.Text
+  fetchedAt DateTime @default(now()) @map("fetched_at") @updatedAt
+
+  @@map("provider_logos")
 }
 
 /// A model the operator has switched off in the dashboard.
@@ -468,9 +573,13 @@ model DisabledModel {
   id        String   @id @default(cuid())
   provider  String
   model     String
+  /// Which surfaces this marker hides the model from (see `services/model-visibility.ts`):
+  /// "all", "api" or "chat". Rows written before the split default to "all", so an existing
+  /// install keeps behaving exactly as it did.
+  scope     String   @default("all")
   createdAt DateTime @default(now()) @map("created_at")
 
-  @@unique([provider, model])
+  @@unique([provider, model, scope])
   @@map("disabled_models")
 }
 
@@ -548,10 +657,6 @@ model Request {
   quarantinedSkips Int?     @map("quarantined_skips")
 
   timestamp DateTime @default(now())
-
-  /// The replayable body, when one was stored (T3-1). Absent for `noLog` keys and for
-  /// anything over the size cap.
-  body RequestBody?
 
   @@index([userId, timestamp])
   /// The dashboard's time-range scans filter on `timestamp` ALONE, which the
@@ -718,9 +823,9 @@ model Notification {
 }
 
 model HealthCheck {
-  id        String   @id @default(cuid())
-  apiStatus String   @map("api_status")
-  dbStatus  String   @map("db_status")
+  id            String   @id @default(cuid())
+  apiStatus     String   @map("api_status")
+  dbStatus      String   @map("db_status")
   /// The two page documents, probed over HTTP by the API.
   ///
   /// Chat and the console are separate bundles, so "the site is up" can be true
@@ -729,9 +834,9 @@ model HealthCheck {
   /// only when a sample is due (see GET /health), and `unknown` rather than
   /// `down` when the probe could not run at all, so a missing WEB_ORIGIN is not
   /// reported as an outage.
-  consoleStatus String @default("unknown") @map("console_status")
-  chatStatus    String @default("unknown") @map("chat_status")
-  createdAt DateTime @default(now()) @map("created_at")
+  consoleStatus String   @default("unknown") @map("console_status")
+  chatStatus    String   @default("unknown") @map("chat_status")
+  createdAt     DateTime @default(now()) @map("created_at")
 
   @@index([createdAt])
   @@map("health_checks")
@@ -769,6 +874,12 @@ model UserPersonalization {
   /// Explicit switch, independent of whether the fields are filled in: someone
   /// may want their details kept without wanting them sent with every request.
   enabled Boolean @default(true)
+
+  /// "Learn from my conversations": one extra, deliberately cheap extraction call
+  /// after a turn, which may save a durable fact as a memory with `source: "auto"`.
+  /// Off by default because it costs money per turn, and a background write nobody
+  /// asked for is exactly the kind of thing that must be opt-in.
+  autoCapture Boolean @default(false) @map("auto_capture")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -1071,6 +1182,13 @@ model McpServer {
   // http transport
   url String?
 
+  ///
+  /// Credentials for a REMOTE server, as JSON. Never returned by any endpoint:
+  /// `describeAuth` reports the mode, the non-secret hint and the header NAMES
+  /// only, so `mcp.view` cannot read a token. Shape lives in
+  /// `services/mcp-auth.ts`; the outbound header build has one site (`callHttp`).
+  auth Json?
+
   enabled Boolean @default(true)
 
   /// Whether a MODEL may call this server's tools during a chat request.
@@ -1106,76 +1224,6 @@ model McpServer {
 }
 
 /**
- * A cached answer (T2-6).
- * Keyed by a hash of the normalised request, so a repeat lookup is one indexed read.
- */
-model PromptCacheEntry {
-  id       String @id @default(cuid())
-  /// sha256 of the canonical request projection. Unique: one answer per exact request.
-  key      String @unique
-  model    String
-  provider String
-
-  content      String  @db.Text
-  reasoning    String? @db.Text
-  toolCalls    Json?
-  finishReason String  @map("finish_reason")
-  usage        Json
-
-  /// Truncated, for display. A cache table is not a transcript.
-  promptText String  @map("prompt_text") @db.Text
-  /// How often this entry answered.
-  hits       Int     @default(0)
-  /// What one avoided call would have cost, so the overview multiplies instead of
-  /// re-pricing every entry on every read.
-  savedUsd   Decimal @default(0) @map("saved_usd") @db.Decimal(18, 10)
-
-  createdAt DateTime  @default(now()) @map("created_at")
-  lastHitAt DateTime? @map("last_hit_at")
-  expiresAt DateTime  @map("expires_at")
-
-  @@index([model, expiresAt])
-  @@index([expiresAt])
-  @@index([lastHitAt])
-  @@map("prompt_cache_entries")
-}
-
-/**
- * The body of a replayable request (T3-1).
- * ## Why the prompt is stored at all
- * The request log could say a call cost $0.0004 with 39 input tokens but not what was
- * asked, so "re-run that with a different model" was impossible: the messages existed
- * only in the client's process. Storing the normalised request is what turns the log
- * from a record into a tool.
- * ## The limits are part of the feature, not an afterthought
- * - **Image and attachment parts are stripped.** They dominate the size and a replay
- * cannot faithfully reproduce them, so keeping them would be storage without use.
- * - **Bounded** by `REPLAY_BODY_MAX_BYTES`; a larger body is stored truncated and
- * flagged, and the API refuses to replay it rather than silently sending half a
- * prompt.
- * - **`noLog` keys store nothing**, because such a key already writes no row at all -
- * the switch means "no log", not "a log of everything except the counts".
- */
-model RequestBody {
-  id        String  @id @default(cuid())
-  requestId String  @unique @map("request_id")
-  request   Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
-
-  /// The normalised `ChatRequest`, minus the signal and the gateway extensions.
-  body          Json
-  bytes         Int
-  /// True when the body exceeded the cap and was cut, which makes it non-replayable.
-  truncated     Boolean @default(false)
-  /// Parts dropped because they cannot be replayed faithfully (images today).
-  strippedParts Int     @default(0) @map("stripped_parts")
-
-  createdAt DateTime @default(now()) @map("created_at")
-
-  @@index([createdAt])
-  @@map("request_bodies")
-}
-
-/**
  * An in-flight SSO login (T3-4).
  * DB-backed rather than in-process: the authorization request and its callback can land
  * on DIFFERENT replicas behind a load balancer, and an in-memory map would make SSO fail
@@ -1203,6 +1251,39 @@ model OidcState {
 
   @@index([expiresAt])
   @@map("oidc_states")
+}
+
+/**
+ * One in-flight OAuth authorization for a remote MCP server.
+ * DB-backed for the same reason `OidcState` is: the browser leaves for another
+ * origin and comes back, possibly to a different replica, so the PKCE verifier
+ * cannot live in a process. Deleted when redeemed, whether or not the exchange
+ * succeeds - a replayed state is a replayed grant.
+ */
+model McpOAuthState {
+  id                  String   @id @default(cuid())
+  /// The `state` parameter, and the CSRF binding between request and callback.
+  state               String   @unique
+  /// The `mcp_servers` row this will write its token to. No FK, like `OidcState`:
+  /// deleting a server mid-flow must not fail the callback, it must 404 the row.
+  serverId            String   @map("server_id")
+  userId              String   @map("user_id")
+  /// PKCE verifier, presented at the token endpoint. Never sent to the browser.
+  codeVerifier        String   @map("code_verifier")
+  /// Registered with the authorization server, so it must be repeated verbatim.
+  redirectUri         String   @map("redirect_uri")
+  /// RFC 8707 resource, repeated on the token request.
+  resource            String
+  tokenEndpoint       String   @map("token_endpoint")
+  authorizationServer String   @map("authorization_server")
+  clientId            String   @map("client_id")
+  clientSecret        String?  @map("client_secret")
+  scope               String?
+  createdAt           DateTime @default(now()) @map("created_at")
+  expiresAt           DateTime @map("expires_at")
+
+  @@index([expiresAt])
+  @@map("mcp_oauth_states")
 }
 
 /**
