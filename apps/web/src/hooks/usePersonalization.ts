@@ -316,13 +316,57 @@ interface SkillPayload {
   encryptionAvailable: boolean
 }
 
-export function useSkills(scope: "all" | "mine" = "all") {
+export type SkillScope = "all" | "mine" | "shared"
+
+export function useSkills(scope: SkillScope = "all") {
   return useQuery({
     queryKey: ["skills", scope],
     queryFn: () =>
       api
-        .get("/skills", { params: scope === "mine" ? { scope: "mine" } : {} })
+        .get("/skills", { params: scope === "all" ? {} : { scope } })
         .then((r) => r.data.data as SkillPayload),
+  })
+}
+
+export interface CatalogSkill {
+  rank: number
+  id: string
+  name: string
+  source: string
+  slug: string
+  installs: string
+  url: string
+  installed?: boolean
+}
+
+interface CatalogPayload {
+  skills: CatalogSkill[]
+  fetchedAt: string
+  source: string
+}
+
+export function useSkillCatalog(query: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["skill-catalog", query],
+    queryFn: () =>
+      api
+        .get("/skills/catalog", { params: { q: query || undefined, limit: 60 } })
+        .then((r) => r.data.data as CatalogPayload),
+    enabled,
+    staleTime: 10 * 60_000,
+    retry: false,
+  })
+}
+
+export function useImportCatalogSkill() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: { source: string; skill: string }) =>
+      api.post("/skills/catalog/import", input).then((r) => r.data.data as { id: string; name: string; slug: string }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["skills"] })
+      qc.invalidateQueries({ queryKey: ["skill-catalog"] })
+    },
   })
 }
 

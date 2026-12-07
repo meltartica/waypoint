@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../services/prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { decryptSafe, encrypt, encryptionAvailable } from "../services/personal-crypto.js";
+import { deriveSkill, slugify } from "../services/skill-doc.js";
 
 /*
  * Skills: a SKILL.md bundle a user can keep for themselves or publish.
@@ -26,48 +27,6 @@ const MAX_DESCRIPTION = 1_000;
 const MAX_SLUG = 80;
 
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
-
-/** A slug derived from a display name: lowercase, dashes, nothing else. */
-function slugify(raw: string): string {
-  const flat = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, MAX_SLUG);
-  return flat || "skill";
-}
-
-/*
- * Front matter is where the name and description live in the standard format.
- * The parser is intentionally shallow: it reads the leading `---` block only,
- * takes `key: value` pairs, and strips one layer of matching quotes. A YAML
- * library would be a dependency and a parser differential just to read two
- * fields that are always single-line in practice.
- */
-export function parseFrontMatter(content: string): { name?: string; description?: string } {
-  const text = content.replace(/^\uFEFF/, "");
-  if (!text.startsWith("---")) return {};
-  const end = text.indexOf("\n---", 3);
-  if (end === -1) return {};
-  const block = text.slice(3, end);
-  const out: { name?: string; description?: string } = {};
-  for (const line of block.split(/\r?\n/)) {
-    const match = /^(name|description)\s*:\s*(.*)$/i.exec(line.trim());
-    if (!match) continue;
-    let value = match[2].trim();
-    if (
-      value.length >= 2 &&
-      ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'")))
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (!value) continue;
-    if (match[1].toLowerCase() === "name") out.name = value;
-    else out.description = value;
-  }
-  return out;
-}
 
 const skillSchema = z.object({
   name: z.string().trim().min(1, "Give the skill a name.").max(200).optional(),
@@ -128,19 +87,6 @@ function shape(row: SkillRow, viewerId: string) {
   };
 }
 
-/*
- * Names have to stay unique per owner or the list reads as duplicates, but a
- * caller who pasted a document with a `name` in its front matter should not have
- * to type it again. So the document is the source of truth when the body omits
- * a name, and the description falls back the same way.
- */
-function deriveFromContent(content: string, name?: string, description?: string) {
-  const front = parseFrontMatter(content);
-  const resolvedName = name ?? front.name ?? "Untitled skill";
-  const resolvedDescription = description ?? front.description ?? "";
-  return { name: resolvedName, description: resolvedDescription };
-}
-
 async function uniqueSlug(userId: string, desired: string, ignoreId?: string): Promise<string> {
   const base = slugify(desired);
   let candidate = base;
@@ -160,9 +106,14 @@ skillRoutes.get("/", async (c) => {
   const userId = c.get("userId") as string;
   const scope = c.req.query("scope") ?? "all";
   const mineOnly = scope === "mine";
+  const sharedOnly = scope === "shared";
 
   const rows = await prisma.skill.findMany({
-    where: mineOnly ? { userId } : { OR: [{ userId }, { visibility: "public" }] },
+    where: mineOnly
+      ? { userId, pluginId: null }
+      : sharedOnly
+        ? { visibility: "public", NOT: { userId } }
+        : { OR: [{ userId }, { visibility: "public" }] },
     orderBy: [{ updatedAt: "desc" }],
     take: 500,
   });
@@ -210,7 +161,7 @@ skillRoutes.post("/", async (c) => {
     );
   }
 
-  const { name, description } = deriveFromContent(
+  const { name, description } = deriveSkill(
     parsed.data.content,
     parsed.data.name,
     parsed.data.description,
@@ -281,7 +232,7 @@ skillRoutes.patch("/:id", async (c) => {
   }
 
   const nextContent = parsed.data.content ?? decryptSafe(existing.content) ?? "";
-  const derived = deriveFromContent(nextContent, parsed.data.name, parsed.data.description);
+  const derived = deriveSkill(nextContent, parsed.data.name, parsed.data.description);
 
   const result = await prisma.skill.updateMany({
     where: { id, userId },

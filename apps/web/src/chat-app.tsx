@@ -2,6 +2,8 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Layout from "./components/Layout";
 import QuickChat from "./pages/QuickChat";
 import Tasks from "./pages/Tasks";
+import Plugins from "./pages/Plugins";
+import PluginPage from "./pages/PluginPage";
 import Skills from "./pages/Skills";
 import ChatSettings from "./pages/ChatSettings";
 import ArchivePage from "./pages/Archive";;
@@ -71,6 +73,8 @@ export default function ChatApp() {
         <Route path="tasks" element={<Tasks />} />
         <Route path="archive" element={<ArchivePage />} />
         <Route path="skills" element={<Skills />} />
+        <Route path="plugins" element={<Plugins />} />
+        <Route path="plugins/:id/:page?" element={<PluginPage />} />
         {/*
           Assistant settings are pages now, one per tab, listed in the chat
           sidebar the way the console lists its sections.
@@ -80,6 +84,7 @@ export default function ChatApp() {
         <Route path="settings/memory" element={<ChatSettings />} />
         <Route path="settings/quick-answers" element={<ChatSettings />} />
         <Route path="settings/knowledge" element={<ChatSettings />} />
+        <Route path="settings/plugins" element={<ChatSettings />} />
       </Route>
 
       <Route path="*" element={<ChatFallback />} />

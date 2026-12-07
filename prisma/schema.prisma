@@ -93,6 +93,7 @@ model User {
   knowledgeEntries KnowledgeEntry[]
   skills           Skill[]
   scheduledTasks   ScheduledTask[]
+  plugins          Plugin[]
   /// This person's bell: written wherever the event happened, read on every device.
   notifications    Notification[]
   /// Null means an instance-level operator: every account, shared or not (T3-4b).
@@ -1004,6 +1005,10 @@ model Skill {
   userId String @map("user_id")
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  /// Set when this row arrived with a plugin. It stays out of the Skills page; the plugin owns it.
+  pluginId String? @map("plugin_id")
+  plugin   Plugin? @relation(fields: [pluginId], references: [id], onDelete: Cascade)
+
   /// From the front matter. Falls back to the filename when a bundle omits it.
   name        String
   description String @db.Text
@@ -1029,7 +1034,41 @@ model Skill {
   @@unique([userId, slug])
   @@index([visibility, active])
   @@index([userId, active])
+  @@index([userId, pluginId])
   @@map("skills")
+}
+
+/// A shareable bundle of skills. The manifest is ciphertext, like a skill body: it is the same
+/// user-authored prose, and a private plugin must not survive a database dump.
+model Plugin {
+  id     String @id @default(cuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name        String
+  description String @db.Text @default("")
+  version     String @default("1.0.0")
+  slug        String
+
+  /// AES-256-GCM ciphertext of the manifest JSON.
+  manifest String @db.Text
+
+  visibility   String @default("private")
+  /// The plugin this private copy was installed from, so a repeated install is detectable.
+  source       String?
+  hasTheme     Boolean @default(false) @map("has_theme")
+  skills       Skill[]
+  skillCount   Int    @default(0) @map("skill_count")
+  installCount Int    @default(0) @map("install_count")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, slug])
+  @@index([visibility, updatedAt])
+  @@index([userId, updatedAt])
+  @@index([userId, source])
+  @@map("plugins")
 }
 
 /// A recurring job the assistant can run for the user.

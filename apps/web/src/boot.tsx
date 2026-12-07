@@ -39,6 +39,10 @@ export function mountApp(element: React.ReactNode, shell: DocumentName) {
   declareDocument(shell);
   // Ask the browser to keep this origin's cache rather than evicting it under pressure.
   requestPersistentStorage();
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    document.documentElement.dataset.entering = "true";
+    window.setTimeout(() => delete document.documentElement.dataset.entering, 260);
+  }
   /*
    * Production mounts each shell at the ROOT of its own origin, so the router has no
    * basename. `bun run dev:web` serves both documents from one port, where only one of
@@ -90,10 +94,25 @@ export function mountApp(element: React.ReactNode, shell: DocumentName) {
  * relative path when the other origin is unknown (dev), so this keeps working
  * in a single-origin development run.
  */
-export function HardRedirect({ to }: { to: string }) {
-  React.useEffect(() => {
+/**
+ * Leave this document for another shell.
+ *
+ * The two shells are separate origins, so this is a real document load, not a router push. Cover
+ * the old paint with the page colour first, then replace after the short fade. Returns a cancel for
+ * an effect unmount; callers in an event handler can ignore it.
+ */
+export function leaveDocument(to: string): () => void {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     window.location.replace(to);
-  }, [to]);
+    return () => {};
+  }
+  document.documentElement.dataset.leaving = "true";
+  const timer = window.setTimeout(() => window.location.replace(to), 170);
+  return () => window.clearTimeout(timer);
+}
+
+export function HardRedirect({ to }: { to: string }) {
+  React.useEffect(() => leaveDocument(to), [to]);
   return null;
 }
 

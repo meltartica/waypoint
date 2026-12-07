@@ -1,17 +1,5 @@
-import { useMemo, useRef, useState } from "react"
-import { Link } from "react-router-dom"
-import {
-  BadgeCheckIcon,
-  BanIcon,
-  BookOpenIcon,
-  GlobeIcon,
-  LockIcon,
-  PencilIcon,
-  PlusIcon,
-  Trash2Icon,
-  UploadIcon,
-} from "lucide-react"
-import { Badge } from "@/components/ui/badge"
+import { useRef, useState } from "react"
+import { BookmarkIcon, GlobeIcon, PlusIcon, UploadIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -21,19 +9,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Textarea } from "@/components/ui/textarea"
-import { Section, SectionHeader, SectionNote } from "@/components/section"
 import { PageHeaderActions } from "@/components/page-header-actions"
+import { CatalogSkillSection, SkillSection } from "@/components/skill-sections"
 import { toast } from "@/lib/notify"
 import {
   useCreateSkill,
   useDeleteSkill,
+  useImportCatalogSkill,
   useSkills,
   useUpdateSkill,
+  type CatalogSkill,
   type Skill,
 } from "@/hooks/usePersonalization"
 
@@ -67,40 +54,46 @@ Group the commits by area, lead with the change a reader would notice,
 and keep behaviour changes above internal refactors.
 `
 
-function when(value: string | null): string {
-  if (!value) return "-"
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return "-"
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
-}
-
 export default function Skills() {
-  const [scope, setScope] = useState<"all" | "mine">("all")
-  const { data, isLoading } = useSkills(scope)
+  const mine = useSkills("mine")
+  const library = useSkills("shared")
   const create = useCreateSkill()
   const update = useUpdateSkill()
   const remove = useDeleteSkill()
+  const importSkill = useImportCatalogSkill()
 
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Skill | null>(null)
   const [content, setContent] = useState("")
   const [isPublic, setIsPublic] = useState(false)
-  const [search, setSearch] = useState("")
   const fileInput = useRef<HTMLInputElement>(null)
 
-  const rows = data?.skills ?? []
-  const locked = !!data && !data.encryptionAvailable
+  const rows = mine.data?.skills ?? []
+  const shared = library.data?.skills ?? []
+  const locked = !!mine.data && !mine.data.encryptionAvailable
 
-  const shown = useMemo(() => {
-    const term = search.trim().toLowerCase()
-    if (!term) return rows
-    return rows.filter(
-      (row) =>
-        row.name.toLowerCase().includes(term) ||
-        row.description.toLowerCase().includes(term) ||
-        row.slug.toLowerCase().includes(term),
+  const addShared = (row: Skill) =>
+    create.mutate(
+      {
+        name: row.name,
+        description: row.description,
+        content: row.content,
+        visibility: "private",
+      },
+      {
+        onSuccess: () => toast.success("Added to your skills"),
+        onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
+      },
     )
-  }, [rows, search])
+
+  const addCatalog = (skill: CatalogSkill) =>
+    importSkill.mutate(
+      { source: skill.source, skill: skill.slug },
+      {
+        onSuccess: () => toast.success(`${skill.name} added to your skills`),
+        onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
+      },
+    )
 
   const startNew = () => {
     setEditing(null)
@@ -137,173 +130,60 @@ export default function Skills() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <PageHeaderActions>
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <BookOpenIcon size={13} aria-hidden />
-          SKILL.md documents, loaded only when a request asks for one
-        </span>
+        <Button size="sm" onClick={startNew} disabled={locked}>
+          <PlusIcon size={14} /> New skill
+        </Button>
       </PageHeaderActions>
 
-      <Section>
-        <SectionHeader
-          title="Skills"
-          description="Loadable instructions for a specific kind of task. Listed by name; the document is pulled in only when a request needs it."
-          meta={`${shown.length} of ${rows.length}`}
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search skills"
-                placeholder="Search"
-                className="h-8 w-40 text-xs"
-              />
-              <Button
-                size="sm"
-                variant={scope === "all" ? "secondary" : "outline"}
-                onClick={() => setScope("all")}
-              >
-                All
-              </Button>
-              <Button
-                size="sm"
-                variant={scope === "mine" ? "secondary" : "outline"}
-                onClick={() => setScope("mine")}
-              >
-                Mine
-              </Button>
-              <Button size="sm" onClick={startNew} disabled={locked}>
-                <PlusIcon size={14} /> New skill
-              </Button>
-            </div>
-          }
-        />
+      {locked ? (
+        <p className="text-xs text-destructive">
+          Skills are read-only: PERSONALIZATION_KEY is not set.
+        </p>
+      ) : null}
 
-        {locked ? (
-          <SectionNote className="text-destructive">
-            Skills cannot be saved: this gateway has no PERSONALIZATION_KEY set, so a skill
-            document could not be encrypted at rest.
-          </SectionNote>
-        ) : null}
-
-        {isLoading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="h-20 w-full rounded-xl" />
-            ))}
-          </div>
-        ) : null}
-
-        {!isLoading && rows.length === 0 ? (
-          <Empty className="w-full border">
-            <EmptyHeader>
-              <EmptyTitle>No skills yet</EmptyTitle>
-              <EmptyDescription>
-                A skill is a markdown document with a name and a description in its front matter: the
-                same file works in any agent that reads SKILL.md, which is the reason to keep to that
-                format rather than invent a shape here.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : null}
-
-        {!isLoading && rows.length > 0 && shown.length === 0 ? (
-          <Empty className="w-full border p-4">
-            <EmptyHeader>
-              <EmptyTitle>No skill matches "{search.trim()}".</EmptyTitle>
-            </EmptyHeader>
-          </Empty>
-        ) : null}
-
-        <div className="grid gap-3 @md/section:grid-cols-2">
-          {shown.map((row) => (
-            <div key={row.id} className="rounded-xl border border-border bg-card p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 space-y-1">
-                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                    <span className="truncate">{row.name}</span>
-                    {row.visibility === "public" ? (
-                      <Badge variant="secondary" className="gap-1 text-[10px] font-normal">
-                        <GlobeIcon size={10} /> public
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className="gap-1 text-[10px] font-normal">
-                        <LockIcon size={10} /> private
-                      </Badge>
-                    )}
-                    {row.mine ? null : (
-                      <Badge variant="outline" className="text-[10px] font-normal">
-                        someone else's
-                      </Badge>
-                    )}
-                    {row.active ? null : (
-                      <Badge variant="outline" className="text-[10px] font-normal">
-                        off
-                      </Badge>
-                    )}
-                  </p>
-                  {row.description ? (
-                    <p className="line-clamp-2 text-xs/relaxed text-muted-foreground">
-                      {row.description}
-                    </p>
-                  ) : (
-                    <p className="text-xs/relaxed text-muted-foreground">
-                      No description, so the index shows only the name.
-                    </p>
-                  )}
-                  <p className="text-[11px] text-muted-foreground">
-                    <span className="font-mono">/skill {row.slug}</span>
-                    {row.usedCount > 0
-                      ? ` · loaded ${row.usedCount} time${row.usedCount === 1 ? "" : "s"}${row.lastUsed ? `, last ${when(row.lastUsed)}` : ""}`
-                      : " · never loaded"}
-                  </p>
-                </div>
-                {row.mine ? (
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => startEdit(row)}>
-                      <PencilIcon size={14} />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title={row.active ? "Switch off" : "Switch on"}
-                      onClick={() => update.mutate({ id: row.id, active: !row.active })}
-                    >
-                      {row.active ? <BanIcon size={14} /> : <BadgeCheckIcon size={14} />}
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title="Delete"
-                      onClick={() => remove.mutate(row.id)}
-                      disabled={remove.isPending}
-                    >
-                      <Trash2Icon size={14} />
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
-      </Section>
-
-      <Section>
-        <SectionHeader
-          title="Asking for one"
-          description="Ask in Chat and it loads the one that fits, or name it with /skill <slug>."
-        />
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" render={<Link to="/" />}>
-            Draft one in Chat
+      <SkillSection
+        title="Saved"
+        rows={rows}
+        loading={mine.isLoading}
+        locked={locked}
+        icon={BookmarkIcon}
+        emptyTitle="No saved skills"
+        emptyDescription="Add your own, or copy one from the library."
+        emptyAction={
+          <Button size="sm" onClick={startNew} disabled={locked}>
+            <PlusIcon size={14} /> New skill
           </Button>
-          <SectionNote className="max-w-xl">
-            In Chat, a question about scheduling loads the built-in <span className="font-mono">scheduled-tasks</span>{" "}
-            skill, and <span className="font-mono">/skill &lt;slug&gt;</span> loads any skill here by name.
-          </SectionNote>
-        </div>
-      </Section>
+        }
+        adding={create.isPending}
+        onEdit={startEdit}
+        onToggle={(row) => update.mutate({ id: row.id, active: !row.active })}
+        onDelete={(row) => remove.mutate(row.id)}
+      />
+
+      <SkillSection
+        title="Library"
+        rows={shared}
+        loading={library.isLoading}
+        locked={locked}
+        icon={GlobeIcon}
+        emptyTitle="Nothing shared yet"
+        emptyDescription="Public skills from other people will appear here."
+        adding={create.isPending}
+        onEdit={startEdit}
+        onToggle={(row) => update.mutate({ id: row.id, active: !row.active })}
+        onDelete={(row) => remove.mutate(row.id)}
+        onAdd={addShared}
+      />
+
+      <CatalogSkillSection
+        title="Popular"
+        onAdd={addCatalog}
+        adding={importSkill.isPending}
+        locked={locked}
+      />
+
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-2xl">

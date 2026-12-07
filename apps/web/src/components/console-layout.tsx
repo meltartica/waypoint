@@ -3,7 +3,12 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { AboutDialog } from "@/components/about-dialog"
 import { NotificationBell } from "@/components/notification-center"
 import { PageHeaderSlotProvider } from "@/components/page-header-actions"
+import { PluginTheme } from "@/components/plugin-theme"
+import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { MessagesSquareIcon } from "lucide-react"
+import { documentUrl } from "@/lib/origins"
+import { leaveDocument } from "@/boot"
 import { readSidebarCookie } from "@/hooks/use-local-storage"
 import { cn } from "@/lib/utils"
 import { Separator } from "@/components/ui/separator"
@@ -124,6 +129,7 @@ export default function ConsoleLayout() {
         } as React.CSSProperties
       }
     >
+      <PluginTheme />
       <AppSidebar variant="inset" onOpenAbout={() => setAboutOpen(true)} />
       <SidebarInset className="h-[calc(100svh-1rem)] overflow-hidden">
         <header className="flex h-(--header-height) shrink-0 items-center gap-2 overflow-hidden border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
@@ -153,6 +159,15 @@ export default function ConsoleLayout() {
             */}
             <div className="ms-auto flex min-w-0 items-center gap-2">
               <div ref={setHeaderActions} className="flex min-w-0 items-center gap-2 *:min-w-0" />
+              <Button
+                variant="outline"
+                size="sm"
+                className="hidden gap-1.5 sm:inline-flex"
+                onClick={() => leaveDocument(documentUrl("chat", "/"))}
+              >
+                <MessagesSquareIcon className="size-3.5" />
+                Chat
+              </Button>
               <NotificationBell />
             </div>
           </div>

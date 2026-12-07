@@ -1,5 +1,6 @@
 import * as React from "react"
 import { useState } from "react"
+import { useLocation } from "react-router-dom"
 import {
   Archive,
   ArrowUpDown,
@@ -18,12 +19,14 @@ import {
   Pin,
   PinOff,
   Plus,
+  Puzzle,
   Share2,
   SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { PluginIcon } from "@/components/plugin-icon"
 import {
   SidebarMenu,
   SidebarMenuButton,
@@ -833,6 +836,9 @@ export function ChatHistory({
   onNew,
   onOpenTasks,
   onOpenSkills,
+  onOpenPlugins,
+  pluginNav,
+  onOpenPluginPage,
   className,
 }: {
   activeId: string | null
@@ -842,6 +848,11 @@ export function ChatHistory({
   onOpenTasks?: () => void
   /** Opens the skills surface, below the tasks button. */
   onOpenSkills?: () => void
+  /** Opens the shared plugin library, below Skills. */
+  onOpenPlugins?: () => void
+  /** Sidebar entries declared by installed plugins, one page each. */
+  pluginNav?: { id: string; label: string; icon: string; page: string }[]
+  onOpenPluginPage?: (id: string, page: string) => void
   className?: string
 }) {
   /*
@@ -890,6 +901,7 @@ export function ChatHistory({
     { time: true, count: true },
   )
   const [newFolderOpen, setNewFolderOpen] = useState(false)
+  const { pathname } = useLocation()
   const [newFolderName, setNewFolderName] = useState("")
 
   const all = conversations ?? []
@@ -955,7 +967,12 @@ export function ChatHistory({
     onRename: (id, title) => update.mutate({ id, title }),
     onTogglePin: (id, pinnedFlag) => update.mutate({ id, pinned: pinnedFlag }),
     onMove: (id, folderId) => update.mutate({ id, folderId }),
-    onArchive: (id, archived) => update.mutate({ id, archived }),
+    onArchive: (id, archived) =>
+      update.mutate(
+        { id, archived },
+        // Archiving the open chat leaves nothing on screen to read; start a fresh one instead.
+        { onSuccess: () => { if (archived && id === activeId) onNew() } },
+      ),
     onDelete: (id) => remove.mutate(id),
     onShare: (id, title) => shareConversation(id, title),
     onDownload: (id) => downloadConversation(id),
@@ -1047,11 +1064,7 @@ export function ChatHistory({
           is what this page is for, but a folder is one click away and no longer
           has to hide its label behind a glyph to make space for a search field.
         */}
-        <Button
-          variant="secondary"
-          className="min-w-0 flex-1 gap-1 px-2 text-xs"
-          onClick={onNew}
-        >
+        <Button className="min-w-0 flex-1 gap-1.5" onClick={onNew}>
           <Plus />
           <span className="truncate">New chat</span>
         </Button>
@@ -1078,11 +1091,15 @@ export function ChatHistory({
         two shells read as the same product instead of inventing a compact
         variant for this column.
       */}
-      {(onOpenTasks || onOpenSkills) && (
+      {(onOpenTasks || onOpenSkills || onOpenPlugins || pluginNav?.length) && (
         <SidebarMenu className="px-1 pb-2">
           {onOpenTasks && (
             <SidebarMenuItem>
-              <SidebarMenuButton onClick={onOpenTasks} tooltip="Scheduled tasks">
+              <SidebarMenuButton
+                onClick={onOpenTasks}
+                isActive={pathname.startsWith("/tasks")}
+                tooltip="Scheduled tasks"
+              >
                 <CalendarClock />
                 <span>Scheduled tasks</span>
               </SidebarMenuButton>
@@ -1090,12 +1107,40 @@ export function ChatHistory({
           )}
           {onOpenSkills && (
             <SidebarMenuItem>
-              <SidebarMenuButton onClick={onOpenSkills} tooltip="Skills">
+              <SidebarMenuButton
+                onClick={onOpenSkills}
+                isActive={pathname.startsWith("/skills")}
+                tooltip="Skills"
+              >
                 <BookOpen />
                 <span>Skills</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           )}
+          {onOpenPlugins && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={onOpenPlugins}
+                isActive={pathname.startsWith("/plugins")}
+                tooltip="Plugins"
+              >
+                <Puzzle />
+                <span>Plugins</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+          {pluginNav?.map((item) => (
+            <SidebarMenuItem key={`${item.id}:${item.page}`}>
+              <SidebarMenuButton
+                onClick={() => onOpenPluginPage?.(item.id, item.page)}
+                isActive={pathname === `/plugins/${item.id}/${item.page}`}
+                tooltip={item.label}
+              >
+                <PluginIcon name={item.icon} className="size-4" />
+                <span>{item.label}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ))}
 
         </SidebarMenu>
       )}

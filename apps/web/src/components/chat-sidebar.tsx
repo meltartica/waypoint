@@ -12,7 +12,9 @@ import { useConversationSelection } from "@/lib/conversation-selection"
 import { setIncognitoMode, useIncognitoMode } from "@/lib/incognito-mode"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { documentUrl } from "@/lib/origins"
+import { leaveDocument } from "@/boot"
 import { useMe } from "@/hooks/useApi"
+import { usePluginUi } from "@/hooks/usePlugins"
 import { canUseConsole } from "@waypoint/types"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -63,14 +65,19 @@ import {
  */
 function backToConsole(enabled: boolean): NavSecondaryItem[] {
   if (!enabled) return [];
+  const url = documentUrl("console", "/");
   return [
     {
       title: "Back to Console",
       // The other DOCUMENT, on its own origin (`/origins.js`): an absolute URL
       // when the console is served from :3000, a relative path otherwise. It is a
       // navigation, not a route change - see `NavSecondary`.
-      url: documentUrl("console", "/"),
+      url,
       icon: <ArrowLeftIcon />,
+      onNavigate: (event) => {
+        event.preventDefault();
+        leaveDocument(url);
+      },
     },
   ];
 }
@@ -106,6 +113,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
   const { isMobile, setOpenMobile } = useSidebar()
   const incognito = useIncognitoMode()
   const navigate = useNavigate()
+  const pluginUi = usePluginUi()
   const [searchOpen, setSearchOpen] = React.useState(false)
 
   /*
@@ -221,6 +229,11 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
             onNew={() => openConversation(null)}
             onOpenTasks={() => navigate("/tasks")}
             onOpenSkills={() => navigate("/skills")}
+            onOpenPlugins={() => navigate("/plugins")}
+            pluginNav={(pluginUi.data ?? []).flatMap((plugin) =>
+              plugin.sidebar.map((item) => ({ id: plugin.id, label: item.label, icon: item.icon, page: item.page })),
+            )}
+            onOpenPluginPage={(id, page) => navigate(`/plugins/${id}/${page}`)}
           />
         )}
         {/*

@@ -5,6 +5,7 @@ import {
   BookOpenIcon,
   BrainIcon,
   MessageSquareTextIcon,
+  PuzzleIcon,
   SparklesIcon,
   ZapIcon,
 } from "lucide-react"
@@ -40,6 +41,7 @@ const settingsItems: NavMainItem[] = [
   { title: "Memory", url: "/settings/memory", icon: <BrainIcon /> },
   { title: "Quick answers", url: "/settings/quick-answers", icon: <MessageSquareTextIcon /> },
   { title: "Knowledge", url: "/settings/knowledge", icon: <BookOpenIcon /> },
+  { title: "Plugins", url: "/settings/plugins", icon: <PuzzleIcon /> },
   /*
    * Archived chats live in settings, not beside the conversation list: the sidebar is what
    * you are working on, and an archive is somewhere you go to look for something you put

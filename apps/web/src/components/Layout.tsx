@@ -3,6 +3,8 @@ import { NotificationBell } from "@/components/notification-center"
 import { ArrowLeftIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { PageHeaderSlotProvider } from "@/components/page-header-actions"
+import { PluginTheme } from "@/components/plugin-theme"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { ChatSidebar } from "@/components/chat-sidebar"
 import { SettingsSidebar } from "@/components/settings-sidebar"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -20,6 +22,7 @@ const routeNames: Record<string, string> = {
   "/archive": "Archived",
   "/tasks": "Scheduled tasks",
   "/skills": "Skills",
+  "/plugins": "Plugins",
 }
 
 /*
@@ -95,6 +98,7 @@ export default function Layout() {
         } as React.CSSProperties
       }
     >
+      <PluginTheme />
       {/*
         Settings is its own area with its own column on a desktop: the
         conversation list navigates threads, and four configuration pages do not
@@ -168,19 +172,32 @@ export default function Layout() {
             <div className="@container/main flex flex-1 flex-col gap-2 min-h-0">
               <div className="flex flex-col gap-4 md:gap-6 flex-1 min-h-0">
                 {/*
-                  NO ScrollArea here.
-
-                  Chat owns the only scroller (the message list). A page-level
-                  scroll container was a second one: it painted a scrollbar
-                  track even when it never overflowed, and on a short window it
-                  could move the composer instead of the transcript. The page
-                  fills the inset exactly instead - `flex-1 min-h-0` with the
-                  padding inside - and the chat root's `h-full` resolves against
-                  this definite height.
+                  Chat owns its scroller (the message list); a second page-level
+                  scroller could move the composer. Every OTHER page is ordinary
+                  content and needs one, so it gets a ScrollArea here. The chat
+                  branch fills the inset exactly instead.
                 */}
-                <div className="flex min-h-0 flex-1 flex-col px-2 pt-3 pb-2 lg:px-6 lg:pt-4 lg:pb-4">
-                  <Outlet />
-                </div>
+                {/*
+                  Chat owns its own transcript scroller; every other page is ordinary content and
+                  scrolls here. `ScrollArea`, not a bare overflow div, so the page's bar is the same
+                  quiet thumb the rest of the shell uses.
+                */}
+                {pathname === "/" ? (
+                  <div
+                    key={pathname}
+                    className="flex min-h-0 flex-1 flex-col px-2 pt-3 pb-2 animate-in fade-in-0 duration-200 lg:px-6 lg:pt-4 lg:pb-4"
+                  >
+                    <Outlet />
+                  </div>
+                ) : (
+                  <ScrollArea
+                    key={pathname}
+                    className="min-h-0 flex-1 animate-in fade-in-0 duration-200"
+                    viewportClassName="px-2 pt-3 pb-2 lg:px-6 lg:pt-4 lg:pb-4"
+                  >
+                    <Outlet />
+                  </ScrollArea>
+                )}
               </div>
             </div>
           </div>

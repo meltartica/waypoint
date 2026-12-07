@@ -6,6 +6,7 @@ import {
   MemoryPanel,
   QuickAnswersPanel,
 } from "@/components/assistant-settings-panel"
+import { PluginSettingsPanel } from "@/components/plugin-settings-panel"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
@@ -26,6 +27,7 @@ const SECTIONS = [
   { slug: "memory", title: "Memory", Panel: MemoryPanel },
   { slug: "quick-answers", title: "Quick answers", Panel: QuickAnswersPanel },
   { slug: "knowledge", title: "Knowledge", Panel: KnowledgePanel },
+  { slug: "plugins", title: "Plugins", Panel: PluginSettingsPanel },
 ] as const
 
 export default function ChatSettings() {
