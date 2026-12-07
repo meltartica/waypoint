@@ -6163,6 +6163,14 @@ the document as prose and the reply's Download button renders it. Tests: `apps/a
 (2 cases - the deny-list entry, and "unknown keeps the caller's tools"). Lint clean, 416 pass,
 `check:budget` 241 files 0 fail.
 
+**Correction (2026-12-06).** The measurement above was invalid: the Mistral adapter had `tools: false`, so
+"with tools offered" meant only the prompt instruction - no `tools` array ever reached the API. The model
+is tool-capable when the array is actually on the wire (`dsh-mistral-vibe` sends tools to it). The adapter
+now sends tools, maps Mistral's array-shaped reasoning content, and the hardcoded deny-list is gone;
+`deepseek-v4-1-flash-1017` keeps the surface the catalogue grants it. Tests:
+`apps/api/tests/provider-mapping.test.ts` (thinking and text chunks) and `model-tools.test.ts` (catalogue
+decides; 316 pass).
+
 **The chat picker no longer offers an empty provider.** The list came from active accounts alone, so a
 provider whose every model is switched off on the Models page still got a tab - one that opens onto an
 empty list, which reads as a broken picker. The accounts still decide which providers EXIST (no live
@@ -6184,3 +6192,24 @@ restored -> 200 | victim offered? true | models: 1
 ```
 
 Lint clean, 416 pass, `check:budget` 241 files 0 fail. api + chat rebuilt; `/` answers 200 on `:3100`.
+
+**Plugins can add UI, and a popular skill shows Added (2026-12-07).** A manifest now has an optional
+`ui` block with three presentation-only slots: `sidebar` entries (label, allow-listed icon, page slug),
+`pages` (Markdown, up to 20k each, rendered by the app - an html fence still goes through the
+opaque-origin iframe), and typed `settings` (toggle/text/select, stored under
+`pluginSettings[pluginId]`, rendered on the plugin page and under Settings > Plugins). There is no
+script, URL, tool registration or server hook in the block; page bodies may interpolate `{{key}}` from
+their own settings as plain text. Limits and cross-field checks live in `plugin-manifest.ts`.
+Installed first-party copies keep their edited skills but take the current built-in theme/UI, so an
+existing UI Playground install gains its page without a reinstall.
+
+The skills.sh list now marks rows already in the library, so the card renders `Added` instead of
+offering `Add` again, and importing invalidates the catalogue query.
+
+Aurora now paints the sidebar tokens too (`--sidebar`, `--sidebar-foreground`, `--sidebar-accent`,
+`--sidebar-border`, `--sidebar-ring`), not only the page tokens. Live proof against the running API:
+UI Playground install returned `sidebar [{label:"UI Playground",page:"playground"}]`, one page and the
+`density` setting; the page body carried `{{density}}`; a saved value read back as `spacious`; an
+installed Aurora read `sidebar #0f0a1c`, `sidebarAccent #241a38`. The public leaderboard marked
+`find-skills:true` with the library slug supplied. 494 tests pass, all six workspaces lint clean,
+`check:budget` 0 fail; api, chat and console rebuilt and healthy.
