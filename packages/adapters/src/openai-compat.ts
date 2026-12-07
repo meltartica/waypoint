@@ -26,6 +26,37 @@ export function toOpenAIContent(content: MessageContent) {
   );
 }
 
+export type OpenAIContentEvent =
+  | { type: "text"; delta: string }
+  | { type: "reasoning"; delta: string };
+
+/**
+ * Read one assistant `content` value.
+ *
+ * Most providers send a string. Mistral switches it to an array when a reasoning model is used:
+ * `{type:"thinking", thinking:[{type:"text", text}]}` while it thinks, then `{type:"text", text}`.
+ * Ignoring that array (the old behaviour) dropped the WHOLE reply, reasoning and answer alike.
+ */
+export function fromOpenAIContent(raw: unknown): OpenAIContentEvent[] {
+  if (typeof raw === "string") {
+    return raw.length > 0 ? [{ type: "text", delta: raw }] : [];
+  }
+  if (!Array.isArray(raw)) return [];
+
+  const events: OpenAIContentEvent[] = [];
+  for (const part of raw as any[]) {
+    if (part?.type === "thinking" && Array.isArray(part.thinking)) {
+      const thinking = part.thinking
+        .map((inner: any) => (typeof inner?.text === "string" ? inner.text : ""))
+        .join("");
+      if (thinking) events.push({ type: "reasoning", delta: thinking });
+    } else if (typeof part?.text === "string" && part.text.length > 0) {
+      events.push({ type: "text", delta: part.text });
+    }
+  }
+  return events;
+}
+
 /** OpenAI tool definitions: `{type:"function", function:{name, description, parameters}}`. */
 export function toOpenAITools(request: ChatRequest) {
   if (!request.tools?.length) return undefined;
@@ -130,9 +161,7 @@ export function fromOpenAIStreamChunk(chunk: any): StreamEvent[] {
   const choice = chunk?.choices?.[0];
   const delta = choice?.delta;
 
-  if (typeof delta?.content === "string" && delta.content.length > 0) {
-    events.push({ type: "text", delta: delta.content });
-  }
+  events.push(...fromOpenAIContent(delta?.content));
 
   /*
    * Reasoning deltas, under every name in the wild.

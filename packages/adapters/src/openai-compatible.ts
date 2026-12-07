@@ -12,6 +12,7 @@ import {
 import { TokenCounter } from "./token-counter.js";
 import { withCustomHeaders } from "./provider-headers.js";
 import {
+  fromOpenAIContent,
   fromOpenAIFinishReason,
   fromOpenAIStreamChunk,
   fromOpenAIToolCalls,
@@ -178,12 +179,16 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const toolCalls = this.options.tools
       ? fromOpenAIToolCalls((choice.message as any)?.tool_calls)
       : undefined;
+    const content = fromOpenAIContent((choice.message as any)?.content)
+      .filter((event) => event.type === "text")
+      .map((event) => event.delta)
+      .join("");
 
     return {
       id: response.id,
       provider: this.name,
       model: response.model,
-      content: choice.message.content ?? "",
+      content,
       finishReason: fromOpenAIFinishReason(choice.finish_reason),
       usage,
       latencyMs: Date.now() - start,

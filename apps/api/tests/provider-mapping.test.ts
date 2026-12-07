@@ -9,6 +9,8 @@
 import { describe, expect, test } from "bun:test";
 
 const { toCodexTools, splitInstructions } = await import("@waypoint/adapters/src/providers/codex/adapter.js");
+const { fromOpenAIContent, fromOpenAIStreamChunk } = await import("@waypoint/adapters/src/openai-compat.js");
+const { mistralSpec } = await import("@waypoint/adapters/src/providers/mistral/provider.js");
 
 describe("Codex tool definitions", () => {
   test("the flat Responses shape, NOT Chat Completions' nested one", () => {
@@ -32,6 +34,48 @@ describe("Codex tool definitions", () => {
 
   test("no tools means NO tools field, so a plain request is unchanged", () => {
     expect(toCodexTools({ model: "m", messages: [] } as never)).toBeUndefined();
+  });
+});
+
+describe("Mistral adapter options", () => {
+  test("enable the same wire features the spec declares", () => {
+    // The declared capability and the adapter's own options are two places; when they drift the
+    // toggle says on and the adapter drops the field, which is the bug that hid search and tools.
+    const options = (mistralSpec.create() as any).options;
+    expect(options.tools).toBe(mistralSpec.capabilities.tools);
+    expect(options.vision).toBe(mistralSpec.capabilities.vision);
+    expect(options.streamUsage).toBe(mistralSpec.capabilities.streamUsage);
+  });
+});
+
+describe("Mistral reasoning content", () => {
+  test("a thinking chunk becomes a reasoning event, not answer text", () => {
+    const events = fromOpenAIStreamChunk({
+      model: "mistral-medium",
+      id: "1",
+      choices: [
+        {
+          delta: { content: [{ type: "thinking", thinking: [{ type: "text", text: "17 * 23 = 391" }] }] },
+          finish_reason: null,
+        },
+      ],
+    });
+    expect(events).toEqual([{ type: "reasoning", delta: "17 * 23 = 391" }]);
+  });
+
+  test("the transition chunk keeps thinking and the first answer in order", () => {
+    const events = fromOpenAIContent([
+      { type: "thinking", thinking: [{ type: "text", text: "done thinking" }] },
+      { type: "text", text: "The answer is 391." },
+    ]);
+    expect(events).toEqual([
+      { type: "reasoning", delta: "done thinking" },
+      { type: "text", delta: "The answer is 391." },
+    ]);
+  });
+
+  test("a plain string still maps exactly as before", () => {
+    expect(fromOpenAIContent("hello")).toEqual([{ type: "text", delta: "hello" }]);
   });
 });
 

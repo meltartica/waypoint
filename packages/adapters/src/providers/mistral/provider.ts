@@ -12,19 +12,18 @@ export const mistralSpec: ProviderSpec = {
   discovery: { kind: "bearer" },
   quota: null,
   /**
-   * Text only, and no `stream_options`. Mistral does not document
-   * `include_usage` and an unrecognised body field is a needless way to earn a
-   * 400; `chatStream` falls back to its local token estimate when no usage
-   * chunk arrives. `tools` is off for the same reason it is off on Groq: the
-   * gateway's own tool loop is exercised through providers that accept them.
+   * Tools and vision are supported. No `stream_options`: Mistral does not
+   * document `include_usage` and an unrecognised body field is a needless way
+   * to earn a 400; `chatStream` falls back to its local token estimate when no
+   * usage chunk arrives.
    */
-  capabilities: { tools: false, vision: false, streamUsage: false },
+  capabilities: { tools: true, vision: true, streamUsage: false },
   create: () =>
     new OpenAICompatibleAdapter({
       name: "mistral",
       defaultEndpoint: "https://api.mistral.ai/v1",
-      tools: false,
-      vision: false,
+      tools: true,
+      vision: true,
       streamUsage: false,
       /*
        * An API key, or the ID token of an account signed in through OAuth - whichever the account

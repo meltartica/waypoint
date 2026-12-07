@@ -12,25 +12,8 @@
  */
 import { buildModelCatalog, type CatalogEntry } from "./model-catalog.js";
 
-/**
- * Models the CATALOGUE calls tool-capable that cannot actually emit a tool call.
- *
- * Measured, not guessed: asked for a document with `create_document` on the table,
- * `deepseek-v4-1-flash-1017` (Mistral) answered with pseudo-code in the message body -
- * `<function_call>create_document(title=…, content="""…""")</function_call>` - and no structured
- * `tool_calls`. The gateway cannot execute that, so the person got raw markup in the bubble instead of a
- * file. Offering a tool to a model that answers in prose about it is worse than not offering it: with the
- * tool withheld and the document instruction in place, the same model writes the document itself, which
- * the reply's Download button turns into the file.
- *
- * A short, evidenced list is the right shape here. Anything broader would be guessing on every DeepSeek
- * or Qwen id, and the catalogue is right for the models that do speak the protocol.
- */
-const CANNOT_EMIT_TOOL_CALLS = new Set(["deepseek-v4-1-flash-1017"]);
-
 /** Whether the catalogue says this model accepts tools. */
 export async function modelTakesTools(model: string): Promise<boolean> {
-  if (CANNOT_EMIT_TOOL_CALLS.has(model)) return false;
   try {
     const catalog: CatalogEntry[] = await buildModelCatalog();
     const entry = catalog.find((candidate) => candidate.id === model);
