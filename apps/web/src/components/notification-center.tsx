@@ -132,7 +132,7 @@ export function NotificationBell() {
         </div>
         <Separator />
         {items.length === 0 ? (
-          <Empty className="w-full border px-4 py-6">
+          <Empty className="w-full border-0 px-4 py-6">
             <EmptyHeader>
               <EmptyTitle>Nothing yet.</EmptyTitle>
               <EmptyDescription>Notifications from this account appear here.</EmptyDescription>

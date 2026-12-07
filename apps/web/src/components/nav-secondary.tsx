@@ -17,6 +17,8 @@ export type NavSecondaryItem = {
   icon: React.ReactNode
   /** An entry with this runs it instead of following `url`. */
   onSelect?: () => void
+  /** An anchor that stays an anchor but lets the shell play its leave transition first. */
+  onNavigate?: (event: React.MouseEvent<HTMLAnchorElement>) => void
 }
 
 /**
@@ -56,7 +58,9 @@ export function NavSecondary({
                 // catch-all. `/origins.js` supplies the address, so the same
                 // entry is relative in a single-origin development run.
                 isAbsolute(item.url) ? (
-                  <SidebarMenuButton render={<a href={item.url} />}>
+                  <SidebarMenuButton
+                    render={<a href={item.url} onClick={item.onNavigate} />}
+                  >
                     {item.icon}
                     <span>{item.title}</span>
                   </SidebarMenuButton>

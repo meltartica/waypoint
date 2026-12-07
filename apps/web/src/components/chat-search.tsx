@@ -15,6 +15,7 @@ import {
   CommandItem,
   CommandList,
   CommandSeparator,
+  CommandShortcut,
 } from "@/components/ui/command"
 
 /*
@@ -248,6 +249,9 @@ export function ChatSearchDialog({
   })).filter((group) => group.rows.length > 0)
 
   const filterLabel = filter ? (GROUPS.find((group) => group.kind === filter)?.heading ?? filter) : null
+  const filterGroups = GROUPS.filter(
+    (group) => group.kind !== filter && (items ?? []).some((item) => item.kind === group.kind),
+  )
 
   return (
     <CommandDialog
@@ -274,20 +278,26 @@ export function ChatSearchDialog({
         />
         {/* The applied filter, where the query is - with its own way out. */}
         {filterLabel ? (
-          <Badge
-            variant="secondary"
-            className="absolute end-2 top-1/2 -translate-y-1/2 gap-1 text-[10px] font-normal"
-          >
-            {filterLabel}
-            <button
-              type="button"
-              onClick={() => setFilter(null)}
-              aria-label={`Clear the ${filterLabel} filter`}
-              className="rounded-sm opacity-70 transition-opacity hover:opacity-100"
+          /*
+           * The overlay spans the input row (the wrapper has `p-1 pb-0`), so `items-center` is what
+           * centres the badge. `top-1/2` measured the wrapper's uneven padding and sat 2px high.
+           */
+          <div className="pointer-events-none absolute inset-x-0 top-1 bottom-0 flex items-center justify-end pe-2">
+            <Badge
+              variant="secondary"
+              className="pointer-events-auto gap-1 text-[10px] font-normal"
             >
-              <X className="size-3" />
-            </button>
-          </Badge>
+              {filterLabel}
+              <button
+                type="button"
+                onClick={() => setFilter(null)}
+                aria-label={`Clear the ${filterLabel} filter`}
+                className="rounded-sm opacity-70 transition-opacity hover:opacity-100"
+              >
+                <X className="size-3" />
+              </button>
+            </Badge>
+          </div>
         ) : null}
       </div>
       {/*
@@ -301,11 +311,9 @@ export function ChatSearchDialog({
           is reachable with the arrow keys like every row below it. Only the kinds actually present are
           offered, so a filter that would empty the list is never proposed.
         */}
-        {!loading && (items?.length ?? 0) > 0 ? (
+        {!loading && filterGroups.length > 0 ? (
           <CommandGroup heading="Filter">
-            {GROUPS.filter(
-              (group) => group.kind !== filter && (items ?? []).some((item) => item.kind === group.kind),
-            ).map((group) => (
+            {filterGroups.map((group) => (
               <CommandItem
                 key={`filter:${group.kind}`}
                 value={`filter:${group.kind}`}
@@ -314,9 +322,10 @@ export function ChatSearchDialog({
               >
                 <Filter className="size-3.5 text-muted-foreground" />
                 Only {group.heading.toLowerCase()}
-                <span className="ms-auto text-[11px] tabular-nums text-muted-foreground">
+                {/* `CommandShortcut` hides the invisible selection check, so the count meets the edge. */}
+                <CommandShortcut className="text-[11px] tracking-normal tabular-nums">
                   {(items ?? []).filter((item) => item.kind === group.kind).length}
-                </span>
+                </CommandShortcut>
               </CommandItem>
             ))}
           </CommandGroup>
@@ -362,9 +371,9 @@ export function ChatSearchDialog({
                           </span>
                         ) : null}
                       </span>
-                      <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">
+                      <CommandShortcut className="shrink-0 pt-0.5 text-xs tracking-normal">
                         {formatResultDate(item.date)}
-                      </span>
+                      </CommandShortcut>
                     </CommandItem>
                   )
                 })}

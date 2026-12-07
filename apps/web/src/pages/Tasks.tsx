@@ -1,5 +1,4 @@
 import { useState } from "react"
-import { Link } from "react-router-dom"
 import {
   AlertTriangleIcon,
   BadgeCheckIcon,
@@ -12,14 +11,15 @@ import {
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { DialogFooter } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -31,9 +31,15 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
 import { Textarea } from "@/components/ui/textarea"
-import { Section, SectionHeader, SectionNote } from "@/components/section"
 import { PageHeaderActions } from "@/components/page-header-actions"
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/notify"
@@ -132,7 +138,12 @@ export function TaskRow({
   className?: string
 }) {
   return (
-    <div className={cn("rounded-xl border border-border bg-card p-4", className)}>
+    <div
+      className={cn(
+        "rounded-xl border border-border bg-card p-4 transition-all duration-200 animate-in fade-in-0 slide-in-from-bottom-1 hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-sm",
+        className,
+      )}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
@@ -450,93 +461,67 @@ export default function Tasks() {
     : { ...EMPTY, schedule: data?.defaultSchedule ?? EMPTY.schedule }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeaderActions>
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CalendarClockIcon size={13} aria-hidden />
-          Runs as you, in the gateway's time zone
-        </span>
+        <Button size="sm" onClick={startNew} disabled={locked}>
+          <PlusIcon size={14} /> New task
+        </Button>
       </PageHeaderActions>
 
-      <Section>
-        <SectionHeader
-          title="Scheduled tasks"
-          description="A prompt this gateway runs on a schedule, as you."
-          meta={rows.length > 0 ? `${rows.length} task${rows.length === 1 ? "" : "s"}` : undefined}
-          actions={
+      {locked ? (
+        <p className="text-xs text-destructive">
+          Tasks are unavailable: PERSONALIZATION_KEY is not set.
+        </p>
+      ) : null}
+
+      {isLoading ? (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-24 w-full rounded-xl" />
+          ))}
+        </div>
+      ) : null}
+
+      {!isLoading && rows.length === 0 ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <CalendarClockIcon />
+            </EmptyMedia>
+            <EmptyTitle>No scheduled tasks</EmptyTitle>
+            <EmptyDescription>Create a prompt to run on a schedule.</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
             <Button size="sm" onClick={startNew} disabled={locked}>
               <PlusIcon size={14} /> New task
             </Button>
-          }
-        />
+          </EmptyContent>
+        </Empty>
+      ) : null}
 
-        {locked ? (
-          <SectionNote className="text-destructive">
-            Tasks cannot be saved: this gateway has no PERSONALIZATION_KEY set, so a task's prompt
-            could not be encrypted at rest.
-          </SectionNote>
-        ) : null}
+      <div className="grid gap-3 md:grid-cols-2">
+        {rows.map((row) => (
+          <TaskRow
+            key={row.id}
+            task={row}
+            onToggle={(checked) => update.mutate({ id: row.id, enabled: checked })}
+            onInspect={setInspecting}
+            onEdit={startEdit}
+            onDelete={() => removePending.mutate(row.id)}
+            onBusy={removePending.isPending}
+          />
+        ))}
+      </div>
 
-        {isLoading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="h-24 w-full rounded-xl" />
-            ))}
-          </div>
-        ) : null}
-
-        {!isLoading && rows.length === 0 ? (
-          <Empty className="w-full border">
-            <EmptyHeader>
-              <EmptyTitle>Nothing scheduled</EmptyTitle>
-              <EmptyDescription>
-                Every task needs a model, because the run is a real request: without one the gateway
-                records the run as failed and says so rather than guessing.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : null}
-
-        <div className="grid gap-3 @lg/section:grid-cols-2">
-          {rows.map((row) => (
-            <TaskRow
-              key={row.id}
-              task={row}
-              onToggle={(checked) => update.mutate({ id: row.id, enabled: checked })}
-              onInspect={setInspecting}
-              onEdit={startEdit}
-              onDelete={() => removePending.mutate(row.id)}
-              onBusy={removePending.isPending}
-            />
-          ))}
-        </div>
-      </Section>
-
-      <Section>
-        <SectionHeader
-          title="Asking for help writing one"
-          description="Or describe the schedule in Chat and the assistant writes it."
-        />
-        <div className="flex flex-wrap items-center gap-3">
-          <Button size="sm" variant="outline" render={<Link to="/" />}>
-            Ask in Chat
-          </Button>
-          <SectionNote className="max-w-xl">
-            A task runs in the gateway's time zone, which the server states rather than guesses. It
-            is sent to the model as its own request, so it costs what that model costs.
-          </SectionNote>
-        </div>
-      </Section>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{editing ? "Edit task" : "New task"}</DialogTitle>
-            <DialogDescription>
+      <ResponsiveDialog open={open} onOpenChange={setOpen}>
+        <ResponsiveDialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle>{editing ? "Edit task" : "New task"}</ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
               The prompt is sent on its own, with no conversation around it, so it has to stand
               alone.
-            </DialogDescription>
-          </DialogHeader>
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
           <TaskForm
             initial={initial}
             models={models}
@@ -548,21 +533,21 @@ export default function Tasks() {
             onCancel={() => setOpen(false)}
             onSubmit={submit}
           />
-        </DialogContent>
-      </Dialog>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
 
-      <Dialog open={!!inspecting} onOpenChange={(next) => !next && setInspecting(null)}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{inspecting?.name}</DialogTitle>
-            <DialogDescription>
+      <ResponsiveDialog open={!!inspecting} onOpenChange={(next) => !next && setInspecting(null)}>
+        <ResponsiveDialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle>{inspecting?.name}</ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
               {inspecting
                 ? `Last run ${when(inspecting.lastRunAt)}${
                     inspecting.lastStatus ? `, ${inspecting.lastStatus}` : ""
                   }.`
                 : ""}
-            </DialogDescription>
-          </DialogHeader>
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
           {inspecting?.lastError ? (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3">
               <p className="flex items-center gap-1.5 text-xs font-medium text-destructive">
@@ -585,13 +570,13 @@ export default function Tasks() {
               </EmptyHeader>
             </Empty>
           ) : null}
-          <DialogFooter>
+          <ResponsiveDialogFooter>
             <Button variant="outline" onClick={() => setInspecting(null)}>
               Close
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </ResponsiveDialogFooter>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
     </div>
   )
 }

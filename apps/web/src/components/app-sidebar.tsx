@@ -9,6 +9,7 @@ import { NavUser } from "@/components/nav-user"
 import { Badge } from "@/components/ui/badge"
 import { useMe } from "@/hooks/useApi"
 import { documentUrl } from "@/lib/origins"
+import { leaveDocument } from "@/boot"
 import { hasPermission } from "@waypoint/types"
 import {
   Sidebar,
@@ -41,6 +42,7 @@ type NavItem = {
   url: string
   icon: React.ReactNode
   permission?: string
+  onNavigate?: NavSecondaryItem["onNavigate"]
 }
 
 /*
@@ -175,6 +177,10 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
       // when chat is served from :3100, a relative path in a single-origin run.
       url: documentUrl("chat", "/"),
       icon: <MessagesSquareIcon />,
+      onNavigate: (event) => {
+        event.preventDefault()
+        leaveDocument(documentUrl("chat", "/"))
+      },
     },
   ],
 }
