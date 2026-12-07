@@ -205,7 +205,8 @@ export function resultsToToolText(response: SearchResponse): string {
   return (
     `Search results for "${response.query}" (via ${response.backend}):\n\n` +
     lines.join("\n\n") +
-    "\n\nCite the sources you use as [1], [2] and so on. If these do not answer " +
+    "\n\nCite the sources you use as [1], [2] and so on, but do not add a source " +
+    "list at the end; the interface renders the numbered list. If these do not answer " +
     "the question, say so rather than guessing."
   );
 }

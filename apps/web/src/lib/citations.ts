@@ -92,6 +92,23 @@ export function parseCitationSources(content: string): CitationSource[] {
  * different searches is kept once per search, because the reader is being told
  * which list a number came from, not which URLs exist in the world.
  */
+/**
+ * Drop a trailing "Sources:" section the model wrote itself.
+ *
+ * The interface already renders the canonical list, numbered from the same search results the inline
+ * chips use. A model-written list renumbers them in its own order, so `[1]` in the prose pointed at one
+ * URL while the card and the list below pointed at another. The list the app renders is the only one
+ * that can stay in step with the chips, so the duplicate is removed rather than renumbered.
+ */
+export function stripTrailingSourceList(markdown: string): string {
+  return markdown
+    .replace(
+      /\n\s*(?:#{1,6}\s*)?(?:\*\*)?Sources?(?:\*\*)?[*:\s]*(?=\[\d+\]|https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[\s\S]*$/i,
+      "",
+    )
+    .trimEnd()
+}
+
 export function buildCitationIndex(contents: string[]): CitationIndex {
   const index: CitationIndex = new Map()
   for (const content of contents) {

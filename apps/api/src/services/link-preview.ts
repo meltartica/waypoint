@@ -39,6 +39,37 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX = 200;
 
+/**
+ * A real browser's user agent, not a bot-shaped one.
+ *
+ * Ordinary CDNs answer `Waypoint-LinkPreview/1.0` with 403 (`mi.com` did, with an Akamai "Access
+ * Denied" page), so a perfectly previewable page arrived with no title, no icon and no thumbnail. The
+ * request is one public page read with no cookies; identifying as a browser is what lets the page
+ * answer at all.
+ */
+const PREVIEW_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/**
+ * Some hosts reject a browser UA (`facebook.com` answers 400), so the identifying UA is still worth
+ * trying. One retry, and only when the first answer was not OK; a 200 page is never fetched twice.
+ */
+const FALLBACK_UA = "Waypoint-LinkPreview/1.0";
+
+async function fetchWithPreviewUAs(target: string, accept: string): Promise<Response> {
+  let last: Response | null = null;
+  for (const userAgent of [PREVIEW_UA, FALLBACK_UA]) {
+    last = await fetch(target, {
+      redirect: "follow",
+      headers: { accept, "user-agent": userAgent },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (last.ok) return last;
+    await last.body?.cancel().catch(() => {});
+  }
+  return last as Response;
+}
+
 export interface LinkPreview {
   url: string;
   title: string | null;
@@ -208,11 +239,7 @@ export async function previewFor(rawUrl: string): Promise<LinkPreview> {
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
 
   try {
-    const response = await fetch(target, {
-      redirect: "follow",
-      headers: { accept: "text/html,application/xhtml+xml", "user-agent": "Waypoint-LinkPreview/1.0" },
-      signal: AbortSignal.timeout(8_000),
-    });
+    const response = await fetchWithPreviewUAs(target, "text/html,application/xhtml+xml");
     if (!response.ok) return remember(target, empty);
 
     const contentType = response.headers.get("content-type") ?? "";
@@ -272,11 +299,7 @@ export async function fetchPreviewImage(rawUrl: string): Promise<{ body: Buffer;
   }
 
   try {
-    const response = await fetch(target, {
-      redirect: "follow",
-      headers: { accept: "image/*", "user-agent": "Waypoint-LinkPreview/1.0" },
-      signal: AbortSignal.timeout(8_000),
-    });
+    const response = await fetchWithPreviewUAs(target, "image/*");
     if (!response.ok) return null;
 
     /*

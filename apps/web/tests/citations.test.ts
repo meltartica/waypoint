@@ -5,6 +5,7 @@ import {
   citeMarkdown,
   parseCitationSources,
   primaryCitation,
+  stripTrailingSourceList,
 } from "../src/lib/citations"
 
 /**
@@ -75,6 +76,28 @@ describe("buildCitationIndex", () => {
     expect(index.get(1)).toHaveLength(2)
     expect(primaryCitation(index.get(1) ?? [])?.url).toBe("https://www.youtube.com/watch?v=zzz999")
     expect(index.get(2)).toHaveLength(1)
+  })
+})
+
+describe("stripTrailingSourceList", () => {
+  test("drops a model-written list that renumbers the app's sources", () => {
+    const answer = [
+      "Notes on reliability",
+      "",
+      "Sources: [1] mi.com/global/launch/xiaomi-launch-november-2026 and",
+      "[2] mi.com/global/discover",
+    ].join("\n")
+    expect(stripTrailingSourceList(answer)).toBe("Notes on reliability")
+  })
+
+  test("drops the markdown-bold and heading spellings too", () => {
+    expect(stripTrailingSourceList("Answer\n\n**Sources:**\n[1] https://example.com")).toBe("Answer")
+    expect(stripTrailingSourceList("Answer\n\n## Sources\n[1] example.com/a")).toBe("Answer")
+  })
+
+  test("keeps a Sources sentence that is not a numbered list", () => {
+    const prose = "Sources: the launch page and the newsroom both agree."
+    expect(stripTrailingSourceList(prose)).toBe(prose)
   })
 })
 

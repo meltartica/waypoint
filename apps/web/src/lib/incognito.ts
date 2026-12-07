@@ -16,6 +16,9 @@ import { store } from "@/store"
 export interface IncognitoTurn {
   model: string
   messages: { role: "user" | "assistant"; content: string }[]
+  webSearch?: boolean
+  mcp?: boolean
+  python?: boolean
   signal: AbortSignal
   onText: (delta: string) => void
   onReasoning?: (delta: string) => void
@@ -32,7 +35,13 @@ export async function streamIncognito(turn: IncognitoTurn): Promise<void> {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ model: turn.model, messages: turn.messages }),
+    body: JSON.stringify({
+      model: turn.model,
+      messages: turn.messages,
+      ...(turn.webSearch ? { webSearch: true } : {}),
+      ...(turn.mcp ? { mcp: true } : {}),
+      ...(turn.python ? { python: true } : {}),
+    }),
     signal: turn.signal,
   })
 

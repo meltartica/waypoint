@@ -47,6 +47,23 @@ export function setIncognitoMode(on: boolean) {
   emit()
 }
 
+/*
+ * The conversation that was open when private mode began. It lives here, beside the mode itself,
+ * because the page unmounts when the reader visits a settings route; a component ref would forget it.
+ */
+let returnToConversation: string | null = null
+
+export function rememberIncognitoReturn(id: string | null) {
+  returnToConversation = id
+}
+
+/** Take the remembered conversation once, so a later private session does not inherit it. */
+export function takeIncognitoReturn(): string | null {
+  const id = returnToConversation
+  returnToConversation = null
+  return id
+}
+
 /**
  * Switch the mode, expanding from `from` when the browser can animate.
  *

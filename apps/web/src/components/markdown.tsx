@@ -6,6 +6,7 @@ import rehypeKatex from "rehype-katex"
 
 import "katex/dist/katex.min.css"
 
+import { InteractiveHtml } from "@/components/interactive-html"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -153,6 +154,7 @@ const components: Components = {
       const props = child.props as { className?: string; children?: React.ReactNode }
       const lang = /language-(\w+)/.exec(props.className ?? "")?.[1] ?? ""
       const code = String(props.children ?? "").replace(/\n$/, "")
+      if (lang === "html" && code.trim()) return <InteractiveHtml html={code} />
       return (
         <CodeBlock size="sm" className="not-prose my-2">
           <CodeBlockHeader>

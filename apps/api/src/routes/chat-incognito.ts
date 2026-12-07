@@ -13,11 +13,11 @@
  *
  *  - **A dashboard JWT only.** A gateway key is refused, because a key exists to be pasted into
  *    other software and incognito exists for a person typing in this shell.
- *  - **A strict body.** `model` and `messages` of plain text, nothing else. No `tools`, no `mcp`,
- *    no `webSearch`, no `python`, no attachments, no `response_format`, no `stream` flag: every
- *    one of those is a way to spend someone else's money or reach the network through a route that
- *    keeps no receipt. Unknown keys are a 400, not ignored - a silently dropped `tools` array
- *    would look like a working tool loop that never runs.
+ *  - **A strict body.** `model`, `messages`, and the three tool switches (`webSearch`, `mcp`,
+ *    `python`) plus the MCP server slugs. No attachments, `response_format`, or `stream` flag.
+ *    Tools still execute against the gateway's configured search/MCP/sandbox services, so a private
+ *    turn can send its text to those services even though no transcript is written. Unknown keys
+ *    are a 400, not ignored - a silently dropped switch would look like a tool loop that never runs.
  *  - **Chat-surface models only.** The id must be one the chat picker offers (which is
  *    `buildModelCatalog({ surface: "chat" })`, so a model disabled for chat is refused here even
  *    though `/v1` still serves it). An alias is not in that catalogue, so it is not a way around it.
@@ -74,8 +74,8 @@ function outputCap(entry: { limit?: { output?: number }; max_output_tokens?: num
 /**
  * The body, and nothing but the body.
  *
- * `.strict()` is load-bearing: with an open object a caller could send `tools`, have them silently
- * dropped (because this route never forwards them) and conclude that tool calling is broken.
+ * `.strict()` is load-bearing: with an open object a caller could send an unsupported key, have it
+ * silently dropped, and conclude that the feature is broken.
  */
 const bodySchema = z
   .object({
@@ -91,6 +91,10 @@ const bodySchema = z
       )
       .min(1)
       .max(200),
+    webSearch: z.boolean().optional(),
+    mcp: z.boolean().optional(),
+    python: z.boolean().optional(),
+    mcpServers: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
   })
   .strict();
 
@@ -117,7 +121,7 @@ chatIncognitoRoutes.post("/incognito", requireCaller("openai"), async (c) => {
         success: false,
         error: {
           code: "VALIDATION_ERROR",
-          message: "Incognito takes a model and plain messages, nothing else.",
+          message: "Incognito takes a model, plain messages and the tool switches.",
           details: parsed.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`),
         },
       },
@@ -125,7 +129,7 @@ chatIncognitoRoutes.post("/incognito", requireCaller("openai"), async (c) => {
     );
   }
 
-  const { model, messages } = parsed.data;
+  const { model, messages, webSearch, mcp, python, mcpServers } = parsed.data;
 
   // The chat surface, so the Models page's switches (and its per-surface scope) remain the one
   // place that decides what a person may pick here.
@@ -175,6 +179,10 @@ chatIncognitoRoutes.post("/incognito", requireCaller("openai"), async (c) => {
           model,
           messages,
           maxTokens: outputCap(offered),
+          webSearch: webSearch === true,
+          mcp: mcp === true,
+          python: python === true,
+          ...(mcpServers?.length ? { mcpServers } : {}),
           signal,
         })) {
           /*

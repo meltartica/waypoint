@@ -5,9 +5,20 @@ import { readCachedConversation } from "@/lib/conversation-cache"
 import { PageHeaderActions } from "@/components/page-header-actions"
 import { streamIncognito } from "@/lib/incognito"
 import { mergeAttribution } from "@/lib/transcript-merge"
-import { toggleIncognito, useIncognitoMode } from "@/lib/incognito-mode"
+import {
+  rememberIncognitoReturn,
+  takeIncognitoReturn,
+  toggleIncognito,
+  useIncognitoMode,
+} from "@/lib/incognito-mode"
 import { useMe } from "@/hooks/useApi"
-import { buildCitationIndex, primaryCitation, type CitationIndex, type CitationSource } from "@/lib/citations"
+import {
+  buildCitationIndex,
+  primaryCitation,
+  stripTrailingSourceList,
+  type CitationIndex,
+  type CitationSource,
+} from "@/lib/citations"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -31,10 +42,22 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ConversationSettings } from "@/components/conversation-settings"
-import { CardActions, PreviewThumbnail, SiteIcon, usePagePreview } from "@/components/link-preview"
+import {
+  CardActions,
+  PreviewThumbnail,
+  SiteFavicon,
+  usePagePreview,
+} from "@/components/link-preview"
+import { InteractiveHtml } from "@/components/interactive-html"
 import { MessageExport } from "@/components/message-export"
 import { downloadDocument } from "@/lib/export-file"
 import { Skeleton } from "@/components/ui/skeleton"
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { Badge } from "@/components/ui/badge"
 import {
   Empty,
@@ -44,7 +67,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { Brain, ChevronDown, Sparkles } from "lucide-react"
+import { Brain, ChevronDown, ChevronRight, Sparkles } from "lucide-react"
 import {
   MessageScrollerProvider,
   MessageScroller,
@@ -93,7 +116,7 @@ import {
   Zap,
   Wrench,
   Globe,
-  EyeOff,
+  VenetianMask,
   TriangleAlert,
   Download,
   Loader2,
@@ -580,6 +603,11 @@ function ThoughtRow({ seg }: { seg: Extract<Segment, { kind: "thought" }> }) {
 function DocumentCard({ document }: { document: { title: string; format: string; markdown: string } }) {
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
+  if (document.format === "html") {
+    return (
+      <InteractiveHtml html={document.markdown} downloadName={`${document.title}.html`} />
+    )
+  }
 
   const save = async () => {
     setBusy(true)
@@ -595,7 +623,7 @@ function DocumentCard({ document }: { document: { title: string; format: string;
   }
 
   return (
-    <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted/40 p-2.5">
+    <div className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-muted/40 p-2.5">
       <FileText className="size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-xs font-medium">
@@ -638,11 +666,6 @@ function ToolRow({ seg }: { seg: Extract<Segment, { kind: "tool" }> }) {
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <div className="space-y-2">
-          {/*
-            The document the model produced, as a card rather than as its JSON result. Nothing is
-            stored: the bytes are rendered on demand by `/export`, from the Markdown carried here.
-          */}
-          {seg.document ? <DocumentCard document={seg.document} /> : null}
           {seg.args && seg.args !== "{}" && (
             <CodeBlock size="sm">
               <CodeBlockContent wrap className="font-sans text-xs leading-relaxed">
@@ -717,7 +740,7 @@ const TextBubble = memo(function TextBubble({
 }) {
   return (
     <div className="min-w-0 max-w-full text-sm leading-relaxed">
-      <Markdown content={text} citations={citations} messageId={messageId} />
+      <Markdown content={stripTrailingSourceList(text)} citations={citations} messageId={messageId} />
     </div>
   )
 })
@@ -900,7 +923,8 @@ function UserMessageActions({ text }: { text: string }) {
  * scannable place under the answer. Each row is an anchor wrapping a TraceLine,
  * which Trace styles for exactly that shape.
  */
-function SourcesRow({ citations, messageId }: { citations: CitationIndex; messageId?: string }) {
+function SourcesRow({ citations }: { citations: CitationIndex }) {
+  const [open, setOpen] = useState(false)
   const entries = [...citations.entries()]
     .sort((a, b) => a[0] - b[0])
     .flatMap(([index, sources]) => {
@@ -910,94 +934,123 @@ function SourcesRow({ citations, messageId }: { citations: CitationIndex; messag
 
   if (entries.length === 0) return null
 
+  const first = entries.slice(0, 3)
+  const count = entries.length
+
   return (
-    <div className="mt-1 flex flex-col gap-1">
-      <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70">
-        Sources
-      </div>
-      <Trace>
-        {entries.map(({ index, src }) => (
-          <SourceRow key={index} index={index} src={src} messageId={messageId} />
-        ))}
-      </Trace>
-    </div>
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className="mt-1 flex w-full items-center gap-2 rounded-lg border border-border/60 p-2 text-start transition-colors hover:bg-muted/40"
+      >
+        <span className="flex shrink-0 -space-x-1.5" aria-hidden>
+          {first.map(({ src }) => (
+            <SiteFavicon
+              key={src.url}
+              href={src.url}
+              className="size-5 rounded-full bg-background ring-2 ring-background"
+            />
+          ))}
+          {count > first.length ? (
+            <span className="flex size-5 items-center justify-center rounded-full bg-muted text-[9px] font-medium text-muted-foreground ring-2 ring-background">
+              +{count - first.length}
+            </span>
+          ) : null}
+        </span>
+        <span className="min-w-0 flex-1 text-xs font-medium">
+          {count} {count === 1 ? "Reference" : "References"}
+        </span>
+        <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+          Open
+          <ChevronRight className="size-3.5" />
+        </span>
+      </button>
+
+      {/*
+        The house responsive dialog: a bottom drawer on a phone, a centred panel on a desktop. It owns
+        the full list; the in-text chips keep their hover cards.
+      */}
+      <ResponsiveDialog open={open} onOpenChange={setOpen}>
+        <ResponsiveDialogContent className="flex h-[min(85dvh,32rem)] flex-col overflow-hidden p-0 sm:max-w-xl">
+          <ResponsiveDialogHeader className="shrink-0 p-4 pb-2">
+            <ResponsiveDialogTitle>
+              {count} {count === 1 ? "Reference" : "References"}
+            </ResponsiveDialogTitle>
+          </ResponsiveDialogHeader>
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-2 px-4 pb-6">
+              {entries.map(({ index, src }) => (
+                <ReferenceRow key={index} index={index} src={src} />
+              ))}
+            </div>
+          </ScrollArea>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
+    </>
   )
 }
 
 /**
- * One source, as a row with a preview.
- *
- * The row is an anchor (the URL is the thing a reader came for), and the card is the same preview the
- * in-text citations use: title, host, the URL, and how many searches contributed that number. On a
- * phone there is no hover, so the row **opens the card on tap** - which is why the anchor's own
- * navigation moves into the card's "Open" link rather than happening on the first tap. A link that
- * navigates away before showing what it is has no use on a touch screen.
+ * One reference in the drawer: favicon and title while collapsed, then the page's own thumbnail,
+ * description and actions when expanded. The preview is fetched only on expand, so the first paint of
+ * the list costs no page reads.
  */
-function SourceRow({
-  index,
-  src,
-  messageId,
-}: {
-  index: number
-  src: CitationSource
-  messageId?: string
-}) {
-  const [open, setOpen] = useState(false)
-  const isMobile = useIsMobile()
-  // Fetched only once the card is open: a transcript of citations must not fire a request per row.
-  const preview = usePagePreview(src.url, open)
-
-  const trigger = (
-    <a
-      id={messageId ? `source-${messageId}-${index}` : undefined}
-      href={src.url}
-      target="_blank"
-      rel="noreferrer"
-      // On a phone the first tap opens the card; the card carries the link that navigates.
-      onClick={(event) => {
-        if (isMobile) {
-          event.preventDefault()
-          setOpen(true)
-        }
-      }}
-      className="w-fit max-w-full scroll-mt-24 rounded-md transition-colors target:bg-accent"
-    >
-      <TraceLine>
-        <TraceIcon>
-          <Globe className="size-3.5" />
-        </TraceIcon>
-        <TraceTitle>
-          [{index}] {src.title}
-        </TraceTitle>
-      </TraceLine>
-    </a>
-  )
-
+function ReferenceRow({ index, src }: { index: number; src: CitationSource }) {
+  const [expanded, setExpanded] = useState(false)
+  const { preview, loading } = usePagePreview(src.url, expanded)
+  let host = src.url
+  try {
+    host = new URL(src.url).host
+  } catch {
+    // A malformed stored URL still renders; the host line just shows what was stored.
+  }
   return (
-    <HoverCard open={open} onOpenChange={setOpen}>
-      <HoverCardTrigger render={trigger} />
-      {/*
-        The source card keeps its own shape - title, host, url, Open - because it is read as a list row
-        rather than as a link: what a reader wants here is where [4] actually goes. The thumbnail sits
-        above it and the site's icon beside the title, which is all the page's own preview contributes.
-      */}
-      <HoverCardContent align="start" className="w-72">
-        <PreviewThumbnail src={preview?.image} className="mb-2" />
-        {/*
-          One column, indented past the icon, so the title, the host, the URL and the buttons start on
-          the same edge - the icon is what the title hangs off, not what the rest should dodge.
-        */}
-        <div className="flex items-start gap-1.5">
-          <SiteIcon href={src.url} icon={preview?.icon} className="mt-0.5" />
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">{src.title}</p>
-            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{new URL(src.url).host}</p>
-            <p className="mt-1 break-all text-[11px] text-muted-foreground/80">{src.url}</p>
-            <CardActions href={src.url} className="mt-2.5" />
+    <div className="rounded-lg border border-border/60">
+      <button
+        type="button"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        className="flex w-full items-start gap-2 p-2.5 text-start transition-colors hover:bg-muted/40"
+      >
+        <SiteFavicon href={src.url} className="mt-0.5 size-5" />
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-medium [overflow-wrap:anywhere]">{src.title}</p>
+          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+            {host} <span className="text-muted-foreground/60">[{index}]</span>
+          </p>
+        </div>
+        <ChevronDown
+          className={`mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
+        />
+      </button>
+      <div
+        aria-hidden={!expanded}
+        inert={!expanded}
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+          expanded ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+        )}
+      >
+        <div className="overflow-hidden">
+          <div className="border-t border-border/60 p-2.5 pt-2">
+            {loading ? (
+              <Skeleton className="aspect-[16/9] w-full rounded-md" />
+            ) : (
+              <PreviewThumbnail src={preview?.image} />
+            )}
+            {!loading && preview?.description ? (
+              <p className="mt-2 line-clamp-3 break-words text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                {preview.description}
+              </p>
+            ) : null}
+            <CardActions href={src.url} className="mt-2.5" openLabel="Visit" />
           </div>
         </div>
-      </HoverCardContent>
-    </HoverCard>
+      </div>
+    </div>
   )
 }
 
@@ -1022,6 +1075,14 @@ const AssistantTurn = memo(function AssistantTurn({
 }) {
   const segments = msg.segments ?? []
   const process = segments.filter((seg) => seg.kind !== "text")
+  /*
+   * Documents belong to the ANSWER, not to the tool row that produced them. The artifact still
+   * rides the tool segment (that is how it survives a reload), but it is painted after the text so
+   * the person sees the file where the reply tells them to download it.
+   */
+  const documents = segments.flatMap((seg) =>
+    seg.kind === "tool" && seg.document ? [{ key: seg.key, document: seg.document }] : [],
+  )
 
   /*
    * The turn's citation lookup, built from its own tool results.
@@ -1052,7 +1113,10 @@ const AssistantTurn = memo(function AssistantTurn({
         .map((seg) => (
           <TextBubble key={seg.key} text={seg.text} citations={citations} messageId={msg.id} />
         ))}
-      <SourcesRow citations={citations} messageId={msg.id} />
+      {documents.map(({ key, document }) => (
+        <DocumentCard key={key} document={document} />
+      ))}
+      <SourcesRow citations={citations} />
       {/*
         Before the first segment exists there is nothing to show, so an explicit
         wait row stands in. Without it a slow first token looks like the
@@ -1151,7 +1215,6 @@ function ToolsMenu({
   setUseSearch,
   usePython,
   setUsePython,
-  incognito,
 }: {
   useMcp: boolean
   setUseMcp: (value: boolean) => void
@@ -1159,8 +1222,6 @@ function ToolsMenu({
   setUseSearch: (value: boolean) => void
   usePython: boolean
   setUsePython: (value: boolean) => void
-  /** Incognito is plain chat: the server refuses tools, so the control must not offer them. */
-  incognito: boolean
 }) {
   const isMobile = useIsMobile()
 
@@ -1200,11 +1261,10 @@ function ToolsMenu({
     <InputGroupButton
       type="button"
       size={mobile ? "icon-sm" : "sm"}
-      variant={incognito ? "ghost" : "outline"}
+      variant="outline"
       className={mobile ? "rounded-full" : "gap-1 rounded-full"}
       aria-label="Tools"
-      disabled={incognito}
-      title={incognito ? "Incognito is plain chat: tools and search are off" : "MCP tools, web search and Python sandbox"}
+      title="MCP tools, web search and Python sandbox"
     />
   )
 
@@ -1216,7 +1276,7 @@ function ToolsMenu({
         </DrawerTrigger>
         <DrawerContent>
           <DrawerHeader>
-            <DrawerTitle>{incognito ? "Off in incognito" : "Tools"}</DrawerTitle>
+            <DrawerTitle>Tools</DrawerTitle>
           </DrawerHeader>
           {/*
             One card per capability, spaced vertically: a drawer row inside a
@@ -1242,12 +1302,7 @@ function ToolsMenu({
                   <span className="block text-sm font-medium">{row.label}</span>
                   <span className="block text-xs text-muted-foreground">{row.hint}</span>
                 </span>
-                <Switch
-                  checked={row.checked}
-                  onCheckedChange={row.onChange}
-                  disabled={incognito}
-                  aria-label={row.label}
-                />
+                <Switch checked={row.checked} onCheckedChange={row.onChange} aria-label={row.label} />
               </label>
             ))}
           </div>
@@ -1264,16 +1319,13 @@ function ToolsMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-52">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="text-xs text-muted-foreground">
-            {incognito ? "Off in incognito" : "Tools"}
-          </DropdownMenuLabel>
+          <DropdownMenuLabel className="text-xs text-muted-foreground">Tools</DropdownMenuLabel>
           {rows.map((row) => (
             <DropdownMenuCheckboxItem
               key={row.key}
               className="gap-2 text-xs"
               checked={row.checked}
               onCheckedChange={row.onChange}
-              disabled={incognito}
             >
               <row.Icon className="size-3.5" />
               {row.label}
@@ -1677,11 +1729,8 @@ function PlusMenu({
         asking the eye to parse a nested frame, and the rows are the app's ordinary
         list-row: icon, title, hover.
       */}
-      <div className="border-t border-border/60 pt-3">
-        <div className="mb-1 flex items-center gap-1.5 px-1.5 text-xs font-medium text-muted-foreground">
-          <Bookmark className="size-3.5" />
-          Saved prompts
-        </div>
+      <div className="pt-2">
+        <div className="mb-1 px-1.5 text-sm font-semibold text-foreground">Saved prompts</div>
 
         {prompts.length === 0 ? (
           /*
@@ -1698,8 +1747,8 @@ function PlusMenu({
               <EmptyMedia variant="icon">
                 <Bookmark className="size-4" />
               </EmptyMedia>
-              <EmptyTitle>No saved prompts</EmptyTitle>
-              <EmptyDescription>
+              <EmptyTitle className="text-sm">No saved prompts</EmptyTitle>
+              <EmptyDescription className="text-xs">
                 Save text you retype often, then insert it with one click.
               </EmptyDescription>
             </EmptyHeader>
@@ -2086,9 +2135,11 @@ export default function QuickChat() {
    * Persisted like the Tools toggle, and safe for the same reason: it only
    * decides whether the REQUEST advertises the `web_search` tool. The gateway
    * runs the search, so a stale `true` cannot reach anything the operator has
-   * not already configured.
+   * not already configured. On by default: the chat is where people ask about
+   * current things, and an off-by-default search made "Search for …" answer
+   * "I cannot search" with nothing in the UI saying why.
    */
-  const [useSearch, setUseSearch] = usePersistedFlag("waypoint.quickchat.search", false)
+  const [useSearch, setUseSearch] = usePersistedFlag("waypoint.quickchat.search", true)
   /**
    * Let the model run short Python scripts in the gateway's sandbox container.
    *
@@ -2119,7 +2170,7 @@ export default function QuickChat() {
    *
    * The usage row still lands (model, tokens, cost, status) so the turn is budgeted and countable;
    * no conversation and no message rows are written, so what was said cannot be read back. That
-   * distinction is the button's whole text, and the toast says which half is being promised.
+   * distinction is the button's whole text.
    *
    * The state lives in `lib/incognito-mode.ts` rather than here because the SIDEBAR and the theme both
    * read it: the conversation list is replaced by the private panel and the shell turns purple. Still
@@ -2357,12 +2408,28 @@ export default function QuickChat() {
   }, [selectionRevision, selectedId, setConversationId])
 
   /*
-   * Entering (or leaving) incognito is a NEW CHAT, which is what the browser's private mode means:
-   * the transcript on screen belongs to the saved thread it was read from, and carrying it into an
-   * unlogged turn would silently send history the mode promised not to keep. Leaving works the same
-   * way - what was said in private is not something to keep on screen afterwards.
-   *
-   * The id is cleared too, so the next stored-conversation load cannot bring the thread back.
+   * A reload restores `conversationId` from localStorage, but the shared selection store starts empty,
+   * so the transcript was open while every sidebar row painted unselected. Adopt the restored id once,
+   * unless the store already carries an intent (revision > 0).
+   */
+  useEffect(() => {
+    if (selectionRevision !== 0 || !conversationId) return
+    setActiveConversation(conversationId)
+  }, [selectionRevision, conversationId])
+
+  /*
+   * The row a new conversation is created from exists before its first run has written a message.
+   * Reading it while that run is in flight returns an empty (or prompt-only) copy, which would
+   * blank the optimistic turn for the first second after Send.
+   */
+  const newConversationRef = useRef<string | null>(null)
+
+  /*
+   * Entering incognito is a NEW CHAT: the transcript on screen belongs to the saved thread it was read
+   * from, and carrying it into an unlogged turn would silently send history the mode promised not to
+   * keep. Leaving discards the private transcript and returns to the saved thread that was open when
+   * private mode began; the return id lives in `incognito-mode` so a detour through a settings route
+   * does not forget it.
    */
   const lastIncognitoRef = useRef(incognito)
   useEffect(() => {
@@ -2371,9 +2438,18 @@ export default function QuickChat() {
     setMessages([])
     setInput("")
     setPendingFiles([])
-    setConversationId(null)
-    setActiveConversation(null)
-  }, [incognito, setConversationId])
+
+    if (incognito) {
+      rememberIncognitoReturn(conversationId)
+      setConversationId(null)
+      setActiveConversation(null)
+      return
+    }
+
+    const previous = takeIncognitoReturn()
+    setConversationId(previous)
+    setActiveConversation(previous)
+  }, [incognito, conversationId, setConversationId])
 
   /*
    * Hydrate the transcript from the stored conversation.
@@ -2386,6 +2462,7 @@ export default function QuickChat() {
    */
   useEffect(() => {
     if (!conversation) return
+    if (conversation.id === newConversationRef.current) return
     /*
      * Merge, do not replace: the server only learns which provider served a turn when the turn
      * FINISHES (it is the router's decision and it arrives on the terminal event), so a hydration
@@ -2662,7 +2739,7 @@ export default function QuickChat() {
     /*
      * Incognito never touches the conversation routes: no row is created, nothing is appended, and
      * the transcript lives in this component's state until the page is left. `streamIncognito` posts
-     * to `/chat/incognito`, which refuses tools, attachments and gateway keys by contract.
+     * to `/chat/incognito`, which keeps the tool switches but writes no transcript.
      */
     if (incognitoTurn) {
       setMessages([...history, pendingMessage])
@@ -2671,6 +2748,9 @@ export default function QuickChat() {
         await streamIncognito({
           model: modelId,
           messages: history.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content })),
+          webSearch: useSearch,
+          mcp: useMcp,
+          python: usePython,
           signal: abort.signal,
           onText: (delta) =>
             setMessages((prev) =>
@@ -2690,7 +2770,9 @@ export default function QuickChat() {
       if (!id) {
         const created = await createConversation.mutateAsync()
         id = created.id
+        newConversationRef.current = id
         setConversationId(id)
+        setActiveConversation(id)
       }
 
       /*
@@ -2737,6 +2819,7 @@ export default function QuickChat() {
       setMessages((prev) => prev.filter((m) => m.id !== pendingId))
       toast.error(err?.response?.data?.error?.message ?? err?.message ?? "The answer could not be generated")
     } finally {
+      newConversationRef.current = null
       setIsStreaming(false)
     }
   }
@@ -2900,11 +2983,10 @@ export default function QuickChat() {
           onClick={(event) => {
             // The circle expands from this button: the mode change started there.
             toggleIncognito(event.currentTarget)
-            if (!incognito) toast.info("Incognito: nothing is saved to your history.")
           }}
           className="gap-1.5"
         >
-          <EyeOff className="size-4" />
+          <VenetianMask className="size-4" />
           Incognito
         </Button>
       </PageHeaderActions>
@@ -2913,12 +2995,12 @@ export default function QuickChat() {
         // and the composer below ends up mid-page instead of at the bottom.
         <div className="flex flex-1 flex-col items-center justify-center text-muted-foreground">
           {incognito ? (
-            <EyeOff className="h-16 w-16 mb-4 opacity-20" />
+            <VenetianMask className="h-16 w-16 mb-4 opacity-20" />
           ) : (
             <Zap className="h-16 w-16 mb-4 opacity-20" />
           )}
           <p className="text-lg font-medium">{incognito ? "Incognito" : "Quick Chat"}</p>
-          <p className="text-sm">
+          <p className="max-w-sm text-center text-sm">
             {incognito
               ? "Nothing here is saved to your history. Pick a model to start."
               : "Select a provider and model, then start chatting."}
@@ -3315,7 +3397,6 @@ export default function QuickChat() {
                   setUseSearch={setUseSearch}
                   usePython={usePython}
                   setUsePython={setUsePython}
-                  incognito={incognito}
                 />
 
                 {/*

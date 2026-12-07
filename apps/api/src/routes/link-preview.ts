@@ -36,6 +36,30 @@ linkPreviewRoutes.get("/image", async (c) => {
   });
 });
 
+/*
+ * A favicon through the same image reader, for the reference lists. It is public for the same reason
+ * `/image` is: an `<img>` cannot send the dashboard's bearer token. The host is the only input and it
+ * is folded into a fixed DuckDuckGo URL, so this is not a general-purpose proxy.
+ */
+linkPreviewRoutes.get("/favicon", async (c) => {
+  let host = "";
+  try {
+    const target = new URL(c.req.query("url") ?? "");
+    if (target.protocol !== "http:" && target.protocol !== "https:") throw new Error("scheme");
+    host = target.hostname;
+  } catch {
+    return c.json({ success: false, error: { code: "VALIDATION_ERROR", message: "A page URL is required." } }, 400);
+  }
+
+  const image = await fetchPreviewImage(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`);
+  if (!image) return c.notFound();
+
+  return c.body(new Uint8Array(image.body), 200, {
+    "Content-Type": image.contentType,
+    "Cache-Control": "public, max-age=604800",
+  });
+});
+
 linkPreviewRoutes.use("*", authMiddleware);
 
 linkPreviewRoutes.get("/", async (c) => {

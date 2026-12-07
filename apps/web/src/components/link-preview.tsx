@@ -3,6 +3,7 @@ import { ArrowUpRight, Check, Copy } from "lucide-react"
 
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useQuery } from "@tanstack/react-query"
 import { useIsMobile } from "@/hooks/use-mobile"
 import api from "@/lib/api"
@@ -46,16 +47,6 @@ function hostOf(url: string): string {
     return new URL(url).hostname.replace(/^www\./, "")
   } catch {
     return url
-  }
-}
-
-function pathOf(url: string): string {
-  try {
-    const parsed = new URL(url)
-    const rest = `${parsed.pathname}${parsed.search}`.replace(/\/$/, "")
-    return rest || "/"
-  } catch {
-    return ""
   }
 }
 
@@ -108,6 +99,29 @@ export function SiteIcon({ href, icon, className }: { href: string; icon?: strin
 }
 
 /**
+ * The site's favicon, fetched by host rather than by reading the whole page.
+ *
+ * Used where an icon is needed for EVERY reference (the stacked card and the drawer rows) and a
+ * preview request per row would be wasteful. The public route folds the host into a DuckDuckGo icon
+ * URL; a missing icon falls back to the same monogram `SiteIcon` uses.
+ */
+export function SiteFavicon({ href, className }: { href: string; className?: string }) {
+  const [failed, setFailed] = React.useState(false)
+  const host = hostOf(href)
+  if (failed) return <Monogram host={host} className={cn("size-4 rounded", className)} />
+  return (
+    <img
+      src={`/api/link-preview/favicon?url=${encodeURIComponent(href)}`}
+      alt=""
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={cn("size-4 shrink-0 rounded object-contain", className)}
+    />
+  )
+}
+
+/**
  * The page's `og:image`, in a fixed 16:9 box.
  *
  * `bg-muted` shows through while it loads, and the box is rendered even before the preview arrives, so
@@ -130,7 +144,15 @@ export function PreviewThumbnail({ src, className }: { src?: string | null; clas
 }
 
 /** The card's footer actions, split out so the copy state stays local to them. */
-export function CardActions({ href, className }: { href: string; className?: string }) {
+export function CardActions({
+  href,
+  className,
+  openLabel = "Open",
+}: {
+  href: string
+  className?: string
+  openLabel?: string
+}) {
   const [copied, setCopied] = React.useState(false)
 
   const copy = () => {
@@ -161,7 +183,7 @@ export function CardActions({ href, className }: { href: string; className?: str
         variant="outline"
         render={<a href={href} target="_blank" rel="noopener noreferrer" />}
       >
-        Open
+        {openLabel}
         <ArrowUpRight />
       </Button>
     </div>
@@ -183,7 +205,7 @@ export interface PagePreview {
 }
 
 export function usePagePreview(href: string, enabled: boolean) {
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ["link-preview", href],
     queryFn: () =>
       api.get("/link-preview", { params: { url: href } }).then((response) => response.data.data as PagePreview),
@@ -191,7 +213,37 @@ export function usePagePreview(href: string, enabled: boolean) {
     staleTime: 60 * 60_000,
     retry: false,
   })
-  return data
+  // A cached preview paints immediately; only the first open of a URL has a loading phase.
+  return { preview: data, loading: isLoading }
+}
+
+/**
+ * The card while its page is being fetched.
+ *
+ * The same blocks the real card will paint - thumbnail, icon, title, host/url and actions - so the
+ * card does not open empty and then jump to a different height. Both card variants render this, which
+ * is what makes the placeholder apply to the WHOLE hover card rather than only the image.
+ */
+export function LinkPreviewSkeleton({ actions = true }: { actions?: boolean }) {
+  return (
+    <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading link preview">
+      <Skeleton className="aspect-[16/9] w-full rounded-md" />
+      <div className="flex items-start gap-2">
+        <Skeleton className="mt-0.5 size-4 shrink-0 rounded" />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <Skeleton className="h-3.5 w-4/5" />
+          <Skeleton className="h-2.5 w-1/3" />
+          <Skeleton className="h-2.5 w-full" />
+        </div>
+      </div>
+      {actions ? (
+        <div className="flex justify-end gap-1.5">
+          <Skeleton className="h-7 w-20" />
+          <Skeleton className="h-7 w-14" />
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 /**
@@ -213,18 +265,17 @@ export function LinkPreviewBody({
   opened: boolean
 }) {
   const host = hostOf(href)
-  const preview = usePagePreview(href, opened)
+  const { preview, loading } = usePagePreview(href, opened)
   const candidates = sources ?? []
   const primary = candidates.length ? primaryCitation(candidates) : undefined
-  /*
-   * The card's own link is the one the reader is hovering, so the alternates are
-   * every OTHER candidate — newest first, matching the link's own choice.
-   */
-  const alternates = candidates
-    .slice(0, -1)
-    .reverse()
-    .filter((source, position, all) => all.findIndex((s) => s.url === source.url) === position)
-    .slice(0, 3)
+
+  if (loading) {
+    return (
+      <div className="p-2.5">
+        <LinkPreviewSkeleton actions />
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col gap-2 p-2.5">
@@ -233,58 +284,28 @@ export function LinkPreviewBody({
         and the aspect ratio is fixed so a tall image cannot grow the card under the pointer.
       */}
       <PreviewThumbnail src={preview?.image} />
-      <div className="flex items-start gap-2">
+      <div className="flex items-start gap-2 text-left">
         <SiteIcon href={href} icon={preview?.icon} className="mt-0.5" />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-medium">{host}</span>
+          {/* Title, then description, then the URL - all sharing the title's left edge. */}
+          <div className="flex items-start gap-1.5">
+            <p className="min-w-0 flex-1 break-words text-xs font-medium leading-relaxed [overflow-wrap:anywhere]">
+              {preview?.title || primary?.title || host}
+            </p>
             {index !== undefined && (
               <span className={cn(CITATION_CHIP_CLASS, "shrink-0")}>{index}</span>
             )}
           </div>
-          <div className="truncate text-[11px] text-muted-foreground/70">{pathOf(href)}</div>
+          {preview?.description ? (
+            <p className="mt-1 line-clamp-2 break-words text-[11px] leading-relaxed text-muted-foreground/70 [overflow-wrap:anywhere]">
+              {preview.description}
+            </p>
+          ) : null}
+          <p className="mt-1 truncate text-[11px] leading-relaxed text-muted-foreground/60" title={href}>
+            {href}
+          </p>
         </div>
       </div>
-
-      {/* The page's own title beats the search result's: it is what the destination calls itself. */}
-      {preview?.title || primary?.title ? (
-        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-          {preview?.title ?? primary?.title}
-        </p>
-      ) : null}
-      {preview?.description ? (
-        <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground/70">
-          {preview.description}
-        </p>
-      ) : null}
-
-      {alternates.length > 0 && (
-        <div className="border-t border-border pt-2">
-          {/*
-            Said plainly rather than hidden: the model numbered each search from
-            one, so a bare [3] genuinely has several possible homes in a long turn.
-          */}
-          <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground/70">
-            Also numbered {index} in this turn
-          </div>
-          <div className="flex flex-col gap-0.5">
-            {alternates.map((source) => (
-              <a
-                key={source.url}
-                href={source.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 rounded px-1 py-0.5 transition-colors hover:bg-accent"
-              >
-                <Monogram host={hostOf(source.url)} className="size-4 rounded text-[9px]" />
-                <span className="truncate text-[11px] text-muted-foreground">
-                  {hostOf(source.url)}
-                </span>
-              </a>
-            ))}
-          </div>
-        </div>
-      )}
 
       <CardActions href={href} />
     </div>

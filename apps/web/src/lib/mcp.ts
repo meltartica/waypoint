@@ -46,7 +46,8 @@ export interface McpServer {
   endpoint: string;
 }
 
-const API_ORIGIN = import.meta.env.VITE_API_URL ?? window.location.origin;
+const API_ORIGIN =
+  import.meta.env.VITE_API_URL ?? (typeof window === "undefined" ? "" : window.location.origin);
 
 /** One query key, so a row's own mutation invalidates the same list the page reads. */
 export const MCP_SERVERS_KEY = ["mcp-servers"] as const;

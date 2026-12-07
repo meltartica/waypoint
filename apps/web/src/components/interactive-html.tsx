@@ -1,0 +1,127 @@
+import { useState } from "react"
+import { Check, Copy, Download, Maximize2, Sparkles } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { toast } from "@/lib/notify"
+
+/**
+ * A fenced `html` block from the model, run in a sandboxed frame.
+ *
+ * The frame is deliberately opaque-origin: no same-origin access to the dashboard, no cookies, and a
+ * CSP that blocks every network request. Inline styles and scripts are what a small game or widget
+ * needs; anything else is not available.
+ */
+const FRAME_CSS = `
+:root{--background:#09090b;--foreground:#fafafa;--card:#18181b;--muted:#27272a;--muted-foreground:#a1a1aa;--border:#27272a;--primary:#fafafa;--primary-foreground:#09090b;--radius:.75rem}
+@media (prefers-color-scheme:light){:root{--background:#fff;--foreground:#09090b;--card:#fff;--muted:#f4f4f5;--muted-foreground:#71717a;--border:#e4e4e7;--primary:#18181b;--primary-foreground:#fafafa}}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{padding:16px;background:var(--background);color:var(--foreground);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3,p{margin:0}
+.stack{display:flex;flex-direction:column;gap:12px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.center{display:flex;align-items:center;justify-content:center;min-height:100%}
+.title{font-size:18px;font-weight:650;letter-spacing:-.01em}
+.subtitle{font-size:13px;color:var(--muted-foreground)}
+.muted{color:var(--muted-foreground)}
+.divider{height:1px;background:var(--border);margin:4px 0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+.card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.card-title{font-size:14px;font-weight:600}
+.card-body{margin-top:10px}
+.badge{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:999px;padding:2px 8px;font-size:11px;color:var(--muted-foreground)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 12px;border:1px solid var(--border);border-radius:calc(var(--radius) - 2px);background:var(--card);color:var(--foreground);font:inherit;font-weight:550;cursor:pointer;transition:filter .15s,transform .15s}
+.btn:hover{filter:brightness(1.12)}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
+.btn-outline{background:transparent}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--muted-foreground)}
+.input,select,textarea{width:100%;min-height:34px;padding:6px 10px;border:1px solid var(--border);border-radius:calc(var(--radius) - 2px);background:var(--background);color:var(--foreground);font:inherit}
+.range{accent-color:var(--foreground)}
+.kbd{border:1px solid var(--border);border-radius:4px;padding:1px 5px;font:11px ui-monospace,monospace;color:var(--muted-foreground)}
+.progress{height:8px;overflow:hidden;border-radius:999px;background:var(--muted)}
+.progress>span{display:block;height:100%;background:var(--foreground);border-radius:inherit;transition:width .2s}
+.pill{display:inline-flex;border-radius:999px;background:var(--muted);padding:2px 9px;font-size:11px}
+.success{color:#22c55e}.danger{color:#ef4444}
+`
+
+function frameDocument(html: string): string {
+  const body = html
+    .replace(/<!doctype[^>]*>/gi, "")
+    .replace(/<\/?html[^>]*>/gi, "")
+    .replace(/<\/?head[^>]*>/gi, "")
+    .replace(/<\/?body[^>]*>/gi, "")
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none';"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${FRAME_CSS}</style></head><body>${body}</body></html>`
+}
+
+export function InteractiveHtml({ html, downloadName }: { html: string; downloadName?: string }) {
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  const download = () => {
+    if (!downloadName) return
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }))
+    const link = document.createElement("a")
+    link.href = url
+    link.download = downloadName
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const copy = () => {
+    navigator.clipboard.writeText(html).then(
+      () => {
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 1500)
+      },
+      () => toast.error("Could not reach the clipboard."),
+    )
+  }
+
+  return (
+    <>
+      <div className="not-prose my-2 overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+          <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <Sparkles className="size-3.5" /> Interactive
+          </span>
+          <div className="flex items-center gap-0.5">
+            {downloadName ? (
+              <Button size="icon-sm" variant="ghost" title="Download HTML" onClick={download}>
+                <Download className="size-3.5" />
+              </Button>
+            ) : null}
+            <Button size="icon-sm" variant="ghost" title="Copy HTML" onClick={copy}>
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            </Button>
+            <Button size="icon-sm" variant="ghost" title="Expand" onClick={() => setOpen(true)}>
+              <Maximize2 className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+        <iframe
+          title="Interactive preview"
+          sandbox="allow-scripts allow-forms"
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          srcDoc={frameDocument(html)}
+          className="h-[min(60vh,420px)] w-full bg-background"
+        />
+      </div>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="h-[85dvh] max-w-[calc(100%-2rem)] p-0 sm:max-w-5xl">
+          <DialogTitle className="sr-only">Interactive preview</DialogTitle>
+          <iframe
+            title="Interactive preview, expanded"
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
+            srcDoc={frameDocument(html)}
+            className="h-full w-full rounded-xl bg-background"
+          />
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
