@@ -189,7 +189,7 @@ describe("the gate", () => {
     process.env.CAP_SITE_KEY = "site";
     process.env.CAP_SECRET_KEY = "secret";
     try {
-      const gate = await captchaGate("   ");
+      const gate = await humanCheckGate("cap-local", "   ");
       expect(gate.ok).toBe(false);
       if (gate.ok) throw new Error("unreachable");
       expect(gate.status).toBe(400);
