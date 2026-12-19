@@ -1,4 +1,4 @@
-//! `/conversations` — chat history, folders, saved prompts and search.
+//! `/conversations` — chat history, folders and search.
 //!
 //! Ported from `apps/api/src/routes/conversations.ts`. JWT only, no permission: every row is
 //! scoped to the calling user, and the `user_id` filter is in the `WHERE` of every read and
@@ -21,7 +21,7 @@
 //!
 //! ## Route order
 //!
-//! `prompts`, `folders` and `search` are literals registered ahead of `{id}`. axum prefers a
+//! `folders` and `search` are literals registered ahead of `{id}`. axum prefers a
 //! literal segment over a parameter regardless of registration order, but `AGENTS.md` §11
 //! trap 13 is the reason the table lists them first anyway: the next router might not be axum.
 //!
@@ -33,11 +33,11 @@
 //! | [`crud`] | the conversation list, one conversation, create, metadata edit, delete |
 //! | [`folders`] | the drawer list and its three writes |
 //! | [`messages`] | appending a turn — the only activity — and how a title is derived |
-//! | [`search`] | full-text search and the saved-prompt shelf |
+//! | [`search`] | full-text search |
 
 use std::sync::Arc;
 
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -55,8 +55,6 @@ mod search;
 /// The `/conversations` subtree.
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/conversations/prompts/all", get(search::prompts).post(search::add_prompt))
-        .route("/conversations/prompts/{promptId}", delete(search::remove_prompt))
         .route("/conversations/folders", get(folders::list).post(folders::add))
         .route(
             "/conversations/folders/{folderId}",
@@ -99,6 +97,14 @@ updated_at = $9 WHERE id = $1 AND user_id = $2";
 #[allow(dead_code)] // asserted by the metadata test, beside the rule it implements
 pub(crate) const APPEND_TOUCH_SQL: &str =
     "UPDATE conversations SET updated_at = now() WHERE id = $1 AND user_id = $2";
+
+/// One conversation row with its message count, as the list queries return it.
+#[derive(sqlx::FromRow)]
+pub(crate) struct ConversationListRow {
+    #[sqlx(flatten)]
+    pub(crate) row: ConversationRow,
+    pub(crate) message_count: i64,
+}
 
 /// One conversation as the list shows it.
 pub(crate) fn item(row: &ConversationRow, count: i64) -> Value {

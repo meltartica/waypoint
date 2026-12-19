@@ -155,7 +155,11 @@ impl Settings for NoSettings {
 pub struct NoPeople;
 
 impl People for NoPeople {
-    fn context(&self, _user_id: String) -> BoxFuture<'_, PersonContext> {
+    fn context(
+        &self,
+        _user_id: String,
+        _personalize: Option<bool>,
+    ) -> BoxFuture<'_, PersonContext> {
         Box::pin(async { PersonContext::default() })
     }
 }

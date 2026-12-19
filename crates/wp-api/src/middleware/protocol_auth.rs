@@ -82,6 +82,8 @@ pub struct PolicyInput<'a> {
 pub enum PolicyVerdict {
     /// The request may proceed to the role lookup.
     Allow,
+    /// Proceed, and stamp this value as `X-Waypoint-Budget-Warning` on the response.
+    Warn(String),
     /// Refuse, with the status and envelope already decided.
     ///
     /// `429 budget_exceeded` carries **no** `Retry-After`: the wait is the rest of a
@@ -141,10 +143,23 @@ async fn dashboard_caller(
         Ok(verified) => verified,
         Err(err) => return ApiError::from(err).into_response(),
     };
+    let warning = match crate::middleware::budget_warning::guard_dashboard(
+        &state,
+        request.uri().path(),
+        &verified.user_id,
+    )
+    .await
+    {
+        Ok(warning) => warning,
+        Err(err) => return err.into_response(),
+    };
     let grants = resolve_grants(&state, &verified.user_id).await;
     let caller = caller_from(&grants, &verified.user_id, None);
     request.extensions_mut().insert(caller);
     let mut response = next.run(request).await;
+    if let Some(value) = warning {
+        crate::middleware::budget_warning::apply(&mut response, &value);
+    }
     response
         .extensions_mut()
         .insert(ActorEmail(crate::middleware::auth::actor_email(&grants.role, &verified.user_id)));
@@ -174,9 +189,11 @@ async fn key_caller(
     // 1. Per-key policy, from the row we already hold. A refusal here costs no
     //    second read, which is the invariant the spy in the tests counts.
     let input = PolicyInput { path: request.uri().path(), method: request.method() };
-    if let PolicyVerdict::Refuse(err) = state.auth.key_policy.evaluate(key, &input).await {
-        return err.into_response();
-    }
+    let warning = match state.auth.key_policy.evaluate(key, &input).await {
+        PolicyVerdict::Refuse(err) => return err.into_response(),
+        PolicyVerdict::Warn(value) => Some(value),
+        PolicyVerdict::Allow => None,
+    };
 
     // 2. The per-key concurrency slot. Claimed before the role lookup for the same
     //    reason, and released by the admission service when the body ends.
@@ -204,6 +221,9 @@ async fn key_caller(
     let caller: Caller = caller_from(&grants, &key.user_id, Some(identity));
     request.extensions_mut().insert(caller);
     let mut response = next.run(request).await;
+    if let Some(value) = warning {
+        crate::middleware::budget_warning::apply(&mut response, &value);
+    }
     // The grace-window signal: a request served by the retired digest tells its
     // holder that the key is about to stop working.
     if resolved.used_previous {

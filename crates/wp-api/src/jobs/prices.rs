@@ -99,10 +99,13 @@ pub async fn tick(state: &AppState) -> Tick {
 async fn write(state: &AppState, at: NaiveDateTime, catalog: &ParsedCatalog) -> Tick {
     let rows: &[PriceRow] = &catalog.rows;
     match price_store::write(&state.infra.pool, rows, at).await {
-        Ok(upserted) => Tick::Refreshed {
-            rows: rows.len(),
-            upserted,
-        },
+        Ok(upserted) => {
+            state.admin.prices.invalidate().await;
+            Tick::Refreshed {
+                rows: rows.len(),
+                upserted,
+            }
+        }
         Err(err) => Tick::Failed(err),
     }
 }

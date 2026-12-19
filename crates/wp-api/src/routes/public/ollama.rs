@@ -118,15 +118,9 @@ pub async fn ps() -> Response {
 /// `GET /api/tags` — the model list, in Ollama's shape. Public.
 pub async fn tags(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let seams = request_seams(&state, &request);
-    let stored = seams.settings.rows().await;
-    let aliases = stored
-        .as_ref()
-        .and_then(|rows| rows.get(wp_admin::catalog::aliases::SETTING_KEY))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let pool = state.providers.pool.accounts(None).await;
+    let listing = super::models::cached_listing(&state, &seams).await;
     let mut models: Vec<Value> = Vec::new();
-    for account in &pool {
+    for account in &listing.accounts {
         for model in &account.models {
             let tag = format!("{model}:latest");
             if !models.iter().any(|entry| entry["model"] == json!(tag)) {
@@ -134,7 +128,7 @@ pub async fn tags(State(state): State<Arc<AppState>>, request: Request) -> Respo
             }
         }
     }
-    for alias in wp_admin::catalog::aliases::parse_aliases(&aliases) {
+    for alias in &listing.aliases {
         let tag = format!("{}:latest", alias.alias);
         if alias.enabled && !models.iter().any(|entry| entry["model"] == json!(tag)) {
             models.push(tag_entry(&alias.alias));
@@ -146,6 +140,7 @@ pub async fn tags(State(state): State<Arc<AppState>>, request: Request) -> Respo
 /// `POST /api/show` — one model's details. Public, like `/api/tags`.
 pub async fn show(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let limit = state.max_body_bytes() as usize;
+    let seams = request_seams(&state, &request);
     let body = match json_body(request, limit).await {
         Ok(body) => body,
         Err(err) => return err.into_response(),
@@ -156,16 +151,33 @@ pub async fn show(State(state): State<Arc<AppState>>, request: Request) -> Respo
         .unwrap_or_default()
         .trim_end_matches(":latest")
         .to_owned();
-    let pool = state.providers.pool.accounts(None).await;
-    let known = pool
+    let listing = super::models::cached_listing(&state, &seams).await;
+    let resolved = {
+        let index = wp_admin::catalog::aliases::index(&listing.aliases);
+        wp_admin::catalog::aliases::resolve(&index, &requested).cloned()
+    };
+    let target = resolved
+        .as_ref()
+        .map_or(requested.as_str(), |alias| alias.target.as_str());
+    let known = listing
+        .accounts
         .iter()
-        .any(|account| account.models.iter().any(|model| model == &requested));
+        .any(|account| account.models.iter().any(|model| model == target))
+        || listing
+            .catalog
+            .entries()
+            .iter()
+            .any(|entry| entry.id == target);
     if !known {
-        return Json(json!({ "error": format!("model '{requested}' not found") })).into_response();
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("model '{requested}' not found") })),
+        )
+            .into_response();
     }
-    Json(json!({
+    let mut response = json!({
         "license": "",
-        "modelfile": format!("FROM {requested}"),
+        "modelfile": format!("FROM {target}"),
         "parameters": "num_ctx 8192",
         "template": "{{ .Prompt }}",
         "details": {
@@ -177,8 +189,15 @@ pub async fn show(State(state): State<Arc<AppState>>, request: Request) -> Respo
             "quantization_level": "Q4_K_M",
         },
         "model_info": { "general.architecture": "llama", "llama.context_length": 8192, "context_length": 8192 },
-    }))
-    .into_response()
+    });
+    if let Some(alias) = &resolved {
+        response["waypoint_alias"] = json!(true);
+        response["waypoint_target"] = json!(alias.target);
+        if let Some(provider) = alias.provider {
+            response["waypoint_provider"] = json!(provider.as_str());
+        }
+    }
+    Json(response).into_response()
 }
 
 /// RFC 3339 UTC, which is what `created_at` is on this surface.

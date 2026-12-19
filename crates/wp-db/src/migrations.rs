@@ -20,6 +20,12 @@
 /// The init migration, verbatim.
 pub const INIT_SQL: &str = include_str!("../migrations/0001_init.sql");
 
+/// The additive half: what the database has and `0001` never created.
+pub const PARITY_SQL: &str = include_str!("../migrations/0002_schema_parity.sql");
+
+/// Trigram indexes for the leading-wildcard conversation search.
+pub const TRGM_SQL: &str = include_str!("../migrations/0003_conversation_search_trgm.sql");
+
 /// The 30 tables, in the order the migration creates them.
 ///
 /// Kept as a list rather than a count so a rename cannot silently pass: `users` becoming
@@ -245,5 +251,67 @@ mod tests {
         }
         let ddl = squashed();
         assert!(ddl.contains("created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP"));
+    }
+
+    /// `0002` runs against a live database, so it must never destroy anything: it is the
+    /// file that closes the gap, not the one that rewrites the shape. The single `DROP` it
+    /// may carry is the two-column unique that forbids a model holding both an `all` and a
+    /// `chat` row — an index, not data.
+    #[test]
+    fn the_parity_migration_is_additive_and_idempotent() {
+        let sql: String = PARITY_SQL
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for forbidden in ["DROP TABLE", "DROP COLUMN", "DELETE FROM", "TRUNCATE"] {
+            assert!(
+                !sql.to_ascii_uppercase().contains(forbidden),
+                "0002 must not carry {forbidden}"
+            );
+        }
+        for statement in sql.match_indices("CREATE TABLE") {
+            let rest = &sql[statement.0..];
+            assert!(
+                rest.starts_with("CREATE TABLE IF NOT EXISTS"),
+                "every table is created idempotently"
+            );
+        }
+        for table in [
+            "catalog_providers",
+            "codex_sign_ins",
+            "conversation_runs",
+            "notifications",
+            "plugins",
+            "provider_logos",
+        ] {
+            assert!(
+                sql.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")),
+                "0002 is missing {table}"
+            );
+        }
+        // The two camelCase columns and the skill counter are what the shipped queries
+        // select; `cache_read`/`used_count` are 0001's names and are never read.
+        for column in ["\"cacheRead\"", "\"cacheWrite\"", "\"usedCount\"", "\"scope\""] {
+            assert!(sql.contains(&format!("ADD COLUMN IF NOT EXISTS {column}")), "{column}");
+        }
+    }
+
+    /// Only a GIN trigram index on the query's exact expressions avoids a sequential scan.
+    #[test]
+    fn the_search_trigram_migration_is_idempotent_and_matches_the_query() {
+        for expected in [
+            "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+            "CREATE INDEX IF NOT EXISTS conversations_title_trgm_idx",
+            "ON conversations USING GIN (lower(title) gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS conversation_messages_content_trgm_idx",
+            "ON conversation_messages USING GIN (lower(content) gin_trgm_ops);",
+        ] {
+            assert!(TRGM_SQL.contains(expected), "0003 is missing: {expected}");
+        }
+        let sql = TRGM_SQL.to_ascii_uppercase();
+        for forbidden in ["DROP ", "DELETE FROM", "TRUNCATE"] {
+            assert!(!sql.contains(forbidden), "0003 must not carry {forbidden}");
+        }
     }
 }

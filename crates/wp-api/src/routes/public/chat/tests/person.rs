@@ -9,6 +9,9 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use wp_features::person::{
+    PersonContext, PersonalizationBlock, PersonalizationState, QuickAnswer, SkillEntry,
+};
 
 use crate::routes::public::harness::{
     app, bearer, chat_body, post, seams_with_person, send, state_with, RecordingAdapter, Rows,
@@ -92,4 +95,93 @@ async fn personalize_false_keeps_the_memory_out_of_the_request() {
         !rendered.contains("prefers rust"),
         "the switch must reach the assembly: {rendered}"
     );
+}
+
+fn person_with_memory_skill_and_direct() -> Arc<StubPerson> {
+    StubPerson::holding(PersonContext {
+        personalization: PersonalizationState::Present(PersonalizationBlock {
+            enabled: true,
+            ..PersonalizationBlock::default()
+        }),
+        memories: vec!["prefers rust".to_owned()],
+        skills: vec![SkillEntry {
+            slug: "deploy".to_owned(),
+            name: "Deploy".to_owned(),
+            description: "ship it".to_owned(),
+            content: "deploy the service carefully".to_owned(),
+            active: true,
+        }],
+        quick_answers: vec![QuickAnswer {
+            id: "qa-1".to_owned(),
+            title: "Greeting".to_owned(),
+            body: "canned answer".to_owned(),
+            triggers: vec!["hello".to_owned()],
+            direct: true,
+            command: None,
+        }],
+        ..PersonContext::default()
+    })
+}
+
+async fn ask_with_person(
+    question: &str,
+    personalize: Option<bool>,
+    person: &Arc<StubPerson>,
+) -> (StatusCode, String, Vec<Option<bool>>, usize) {
+    let adapter = RecordingAdapter::answering("fine");
+    let rows = Arc::new(Rows::default());
+    let state = Arc::new(state_with(adapter.clone(), rows, model()));
+    let token = bearer(&state);
+    let mut body = chat_body(model(), false);
+    body["messages"] = serde_json::json!([{ "role": "user", "content": question }]);
+    if let Some(value) = personalize {
+        body["personalize"] = serde_json::json!(value);
+    }
+    let response = send(
+        &app(state, seams_with_person(person.clone())),
+        post("/v1/chat/completions", &body, Some(&token)),
+    )
+    .await;
+    let asked = person
+        .asked_personalize
+        .lock()
+        .expect("lock")
+        .clone();
+    let rendered = adapter
+        .requests()
+        .iter()
+        .map(|seen| format!("{:?}", seen.messages))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (response.status, rendered, asked, adapter.buffered_calls())
+}
+
+/// `personalize: false` tells the seam to load skills only, and the route keeps skills while
+/// suppressing the person blocks and direct quick answers.
+#[tokio::test]
+async fn personalize_false_asks_skills_only_and_keeps_the_skill() {
+    let person = person_with_memory_skill_and_direct();
+    let (status, rendered, asked, buffered) =
+        ask_with_person("hello /skill deploy", Some(false), &person).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(asked, [Some(false)], "the seam was asked for skills only");
+    assert_eq!(buffered, 1, "a direct quick answer must not short-circuit");
+    assert!(rendered.contains("deploy the service carefully"), "{rendered}");
+    assert!(!rendered.contains("prefers rust"), "{rendered}");
+    assert!(!rendered.contains("canned answer"), "{rendered}");
+}
+
+/// `personalize` absent or true preserves the full context load.
+#[tokio::test]
+async fn personalize_none_and_true_ask_for_the_full_context() {
+    for (personalize, expected) in [(None, None), (Some(true), Some(true))] {
+        let person = person_with_memory_skill_and_direct();
+        let (status, rendered, asked, buffered) =
+            ask_with_person("rust /skill deploy", personalize, &person).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(asked, [expected]);
+        assert_eq!(buffered, 1);
+        assert!(rendered.contains("prefers rust"), "{rendered}");
+        assert!(rendered.contains("deploy the service carefully"), "{rendered}");
+    }
 }

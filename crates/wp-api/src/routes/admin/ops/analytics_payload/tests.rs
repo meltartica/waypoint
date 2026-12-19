@@ -175,9 +175,12 @@ fn a_request_row_carries_every_field_the_log_table_reads() {
     };
     let page = wp_admin::analytics::RequestPage {
         items: vec![item],
-        total: 1,
-        page: 2,
+        total: wp_admin::analytics::TOTAL_CAP,
+        total_capped: true,
+        page: 1,
         page_size: 50,
+        next_cursor: Some("v1.o.1.req-1".to_owned()),
+        prev_cursor: Some("v1.n.2.req-2".to_owned()),
     };
     let body = request_page(&page);
     let row = &body["items"][0];
@@ -206,7 +209,11 @@ fn a_request_row_carries_every_field_the_log_table_reads() {
     }
     assert_eq!(row["provider"], "openai");
     assert_eq!(body["pageSize"], 50);
-    assert_eq!(body["total"], 1);
+    assert_eq!(body["page"], 1);
+    assert_eq!(body["total"], wp_admin::analytics::TOTAL_CAP);
+    assert_eq!(body["totalCapped"], true);
+    assert_eq!(body["nextCursor"], "v1.o.1.req-1");
+    assert_eq!(body["prevCursor"], "v1.n.2.req-2");
 }
 
 /// `Totals` here is only used to build fixtures; the assertion keeps it in scope so the

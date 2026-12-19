@@ -98,7 +98,7 @@ pub async fn messages(
 
     let personalize = body.get("personalize").and_then(Value::as_bool);
     let question = wp_features::person::last_user_text(&chat.messages);
-    let context = seams.people.context(caller.user_id.clone()).await;
+    let context = seams.people.context(caller.user_id.clone(), personalize).await;
     let personal = wp_features::person::personal_prompt(&context, &question, personalize);
 
     // Invariant 14: a stored answer ends the turn here, in Anthropic's own envelope, with

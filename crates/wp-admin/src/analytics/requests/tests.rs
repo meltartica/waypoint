@@ -43,7 +43,13 @@ fn throughput_is_measured_over_the_whole_request() {
     assert_eq!(tokens_per_second(100, 0), None, "no duration is not an infinite rate");
 
     let names = NameIndex::default();
-    let page = shape_page(&[item("success", Some(200), 100, 2_000)], &names, 1, 1, 50);
+    let meta = PageMeta {
+        total: 1,
+        page: 1,
+        page_size: 50,
+        ..PageMeta::default()
+    };
+    let page = shape_page(&[item("success", Some(200), 100, 2_000)], &names, meta);
     assert_eq!(page.items[0].tokens_per_second, Some(50.0));
     assert_eq!(page.items[0].ttft_ms, Some(1_800), "the wait is reported separately");
 }
@@ -58,18 +64,43 @@ fn a_row_without_a_status_code_derives_one() {
     assert_eq!(status_code_of("failed", Some(502)), 502, "the stored code is the truth");
 
     let names = NameIndex::default();
+    let meta = PageMeta {
+        total: 2,
+        page: 1,
+        page_size: 50,
+        ..PageMeta::default()
+    };
     let page = shape_page(
         &[item("failed", None, 0, 400), item("success", None, 10, 1_000)],
         &names,
-        2,
-        1,
-        50,
+        meta,
     );
     assert_eq!(page.items[0].status_code, 500);
     assert_eq!(page.items[1].status_code, 200);
     assert_eq!(page.total, 2);
     assert_eq!(page.len(), 2);
     assert!(!page.is_empty());
+}
+
+/// Paging metadata survives shaping unchanged: capped totals, legacy page keys and both
+/// cursor tokens are wire fields the browser reads.
+#[test]
+fn paging_metadata_is_carried_through() {
+    let names = NameIndex::default();
+    let meta = PageMeta {
+        total: TOTAL_CAP,
+        total_capped: true,
+        page: 1,
+        page_size: 25,
+        next_cursor: Some("v1.o.1.req-1".to_owned()),
+        prev_cursor: Some("v1.n.2.req-2".to_owned()),
+    };
+    let page = shape_page(&[item("success", Some(200), 10, 1_000)], &names, meta.clone());
+    assert_eq!(page.total, TOTAL_CAP);
+    assert!(page.total_capped, "10000+ is a lower bound, not an exact count");
+    assert_eq!(page.next_cursor, meta.next_cursor);
+    assert_eq!(page.prev_cursor, meta.prev_cursor);
+    assert_eq!(page.page_size, 25);
 }
 
 /// The display name comes from the price snapshot, keyed on the billing id, and a

@@ -64,7 +64,11 @@ struct Wire {
     settings: Arc<std::sync::RwLock<Snapshot>>,
     settings_env: Arc<dyn Env + Send + Sync>,
     benches: Arc<Mutex<wp_admin::health::BenchTable>>,
+    spend: Arc<dyn wp_admin::budgets::check::SpendSource + Send + Sync>,
+    budgets: Arc<wiring::budget::BudgetService>,
+    prices: Arc<wiring::price_cache::PriceCache>,
     account_pool: Arc<dyn AccountPool>,
+    catalog_cache: Arc<wiring::catalog_cache::CatalogCache>,
     search_config: wp_features::search::SearchConfig,
     search: Arc<wiring::search_http::SearchHttpClient>,
     sandbox: Arc<SandboxClient<ReqwestSandboxHttp>>,
@@ -110,6 +114,12 @@ impl Wire {
             Arc::new(StateLimits { settings: settings.clone() });
         let (captcha_config, captcha) = wiring::captcha::from_env();
         let oidc_config = wp_auth::oidc::config_from_lookup(|name| std::env::var(name).ok());
+        let spend: Arc<dyn wp_admin::budgets::check::SpendSource + Send + Sync> =
+            Arc::new(wiring::spend_source::SpendReader::new(pool.clone()));
+        let budgets = Arc::new(wiring::budget::BudgetService::new(
+            Arc::new(wiring::budget::PgBudgetReader::new(pool.clone())),
+            spend.clone(),
+        ));
         Ok(Self {
             secret,
             registry,
@@ -117,7 +127,13 @@ impl Wire {
             settings,
             settings_env,
             benches,
+            spend,
+            budgets,
+            prices: Arc::new(wiring::price_cache::PriceCache::from_pool(pool.clone())),
             account_pool: Arc::new(wiring::routing::PgAccountPool::new(pool.clone())),
+            catalog_cache: Arc::new(wiring::catalog_cache::CatalogCache::new(
+                config.catalog_ttl_ms,
+            )),
             search_config,
             search,
             sandbox: wiring::sandbox_http::client(config.python_sandbox_url.clone()),
@@ -145,7 +161,10 @@ impl Wire {
             oidc_config: self.oidc_config.clone(),
             keys: Arc::new(wiring::key_store::PgKeySource::new(pool.clone())),
             grants: Arc::new(wiring::key_store::PgGrantSource::new(pool.clone())),
-            key_policy: Arc::new(wiring::key_policy::DefaultKeyPolicy::without_budget()),
+            key_policy: Arc::new(wiring::key_policy::DefaultKeyPolicy::new(
+                self.budgets.clone(),
+                Arc::new(wiring::key_policy::RateWindows::new()),
+            )),
         }
     }
 
@@ -160,6 +179,7 @@ impl Wire {
             router: self.router.clone(),
             observer: self.observer.clone(),
             pool: self.account_pool.clone(),
+            catalog_cache: self.catalog_cache.clone(),
         }
     }
 
@@ -179,8 +199,6 @@ impl Wire {
                 Arc::new(wiring::mcp_servers::PgMcpServers::new(pool.clone())),
                 reqwest::Client::new(),
             )),
-            cache: Arc::new(wiring::cache_store::SqlCacheStore::new(pool.clone())),
-            replay: Arc::new(wiring::replay_store::SqlReplayStore::new(pool.clone())),
             sandbox: self.sandbox.clone(),
             search: self.search.clone(),
             webhooks: Arc::new(wiring::webhook_http::WebhookClient::new()),
@@ -191,15 +209,20 @@ impl Wire {
 
     /// The dashboard's own readers: settings, spend, rows, catalogue.
     fn admin(&self, pool: &PgPool) -> AdminState {
+        let sink = Arc::new(wiring::row_sink::PgRowSink::new(pool.clone()));
+        let row_queue = wiring::row_queue::RowQueue::start(sink.clone());
         AdminState {
             settings: self.settings.clone(),
             settings_env: self.settings_env.clone(),
             setting_store: Arc::new(Mutex::new(wiring::setting_store::PgSettingStore::new(
                 pool.clone(),
             ))),
-            spend: Arc::new(wiring::spend_source::SpendReader::new(pool.clone())),
+            spend: self.spend.clone(),
+            budgets: self.budgets.clone(),
+            prices: self.prices.clone(),
             quota: Arc::new(wiring::quota_reader::HttpQuotaReader::new()),
-            rows: Arc::new(wiring::row_sink::PgRowSink::new(pool.clone())),
+            rows: sink,
+            row_queue: Some(row_queue),
             catalog: Arc::new(wiring::catalog_source::HttpCatalogSource::new()),
             clock: wiring::clock::admin_clock(),
             benches: self.benches.clone(),

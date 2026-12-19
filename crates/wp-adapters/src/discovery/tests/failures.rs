@@ -13,14 +13,18 @@ use crate::discovery::{is_discoverable, DiscoveryError};
 fn a_provider_without_a_catalogue_sends_nothing() {
     let harness = Harness::answering(200, "{}");
     let error = harness
-        .fetch(ProviderName::OpencodeZen, &account(ProviderName::OpencodeZen))
+        .fetch(ProviderName::DeepseekWeb, &account(ProviderName::DeepseekWeb))
         .expect_err("no catalogue");
 
     assert!(matches!(error, DiscoveryError::NoCatalogue { .. }), "{error:?}");
     assert_eq!(error.code(), "NO_CATALOGUE");
     assert_eq!(harness.transport.requests().len(), 0, "a request was sent to nowhere");
-    assert!(!is_discoverable(&spec(ProviderName::OpencodeZen)));
+    assert!(!is_discoverable(&spec(ProviderName::DeepseekWeb)));
     assert!(is_discoverable(&spec(ProviderName::Openai)));
+    assert!(
+        is_discoverable(&spec(ProviderName::OpencodeZen)),
+        "OpenCode Zen exposes its account-scoped /models to a bearer key"
+    );
 }
 
 /// A missing key is refused locally, with the credential named.
@@ -78,7 +82,11 @@ fn disabled_and_unservable_rows_are_dropped() {
     let harness = Harness::answering(200, body);
     let found = harness.fetch(ProviderName::Openai, &account(ProviderName::Openai)).expect("a catalogue");
 
-    assert_eq!(found.models, vec!["kept".to_owned()]);
+    assert_eq!(
+        found.models,
+        vec!["kept".to_owned(), "hidden".to_owned()],
+        "hidden Codex rows are callable on free accounts; visibility is not entitlement"
+    );
     assert!(found.latency_ms > 0, "the clock advanced, so the round trip has a duration");
 }
 

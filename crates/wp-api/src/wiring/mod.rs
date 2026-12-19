@@ -13,13 +13,14 @@
 //! | [`account_store`] | `wp_auth::AccountStore` | `users` |
 //! | [`captcha`] | `wp_auth::CaptchaVerifier` | Cap HTTP |
 //! | [`oidc`] | transport, state rows, tickets, the sweep | `reqwest` + `oidc_states`, `login_tickets` |
-//! | [`cache_store`] | `wp_features::cache::CacheStore` | `prompt_cache_entries` |
-//! | [`replay_store`] | `wp_features::replay::ReplayStore` | `request_bodies` |
 //! | [`setting_store`] | `wp_admin::settings::SettingStore` | `system_settings` |
 //! | [`spend_source`] | `wp_admin::budgets::SpendSource` | `requests` |
+//! | [`budget`] | the shared three-scope budget evaluator | `budget.instance`, `users` + `requests` |
+//! | [`price_cache`] | the `model_prices` snapshot | process memory, 10 s |
 //! | [`quota_reader`] | `wp_admin::quota::QuotaReader` | provider usage APIs |
 //! | [`row_sink`] | `wp_admin::reqlog::RowSink` | `requests` (the single writer) |
 //! | [`catalog_source`] | `wp_admin::pricing::CatalogSource` | models.dev |
+//! | [`catalog_cache`] | the built `/v1/models` listing | process memory, 10 s |
 //! | [`sandbox_http`], [`search_http`], [`webhook_http`], [`mcp_http`], [`spawner`] | the outbound seams | `reqwest` / `tokio::process` |
 //! | [`chat_executor`] | `wp_features::ChatExecutor` | the provider router |
 //! | [`tool_runner`] | `wp_features::ToolRunner` | MCP + search + sandbox |
@@ -39,8 +40,9 @@
 
 pub mod account_store;
 pub mod audit_sink;
-pub mod cache_store;
 pub mod captcha;
+pub mod budget;
+pub mod catalog_cache;
 pub mod catalog_source;
 pub mod chat_executor;
 pub mod clock;
@@ -54,10 +56,11 @@ pub mod mcp_servers;
 pub mod observer;
 pub mod oidc;
 pub mod page_probe;
+pub mod price_cache;
 pub mod price_store;
 pub mod quota_reader;
 pub mod request_log;
-pub mod replay_store;
+pub mod row_queue;
 pub mod row_sink;
 pub mod routing;
 pub mod sandbox_http;

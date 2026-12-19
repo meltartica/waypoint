@@ -44,7 +44,7 @@ pub fn bearer(state: &AppState) -> String {
 }
 
 /// One recorded usage row, reduced to the columns the invariants assert on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Recorded {
     /// `requests.outcome`.
     pub outcome: Option<String>,
@@ -62,6 +62,10 @@ pub struct Recorded {
     pub input_tokens: u32,
     /// `requests.upstream_attempts`: accounts tried, and rounds in a tool-using turn.
     pub upstream_attempts: Option<u32>,
+    /// `requests.cost` in USD, from the shared price snapshot.
+    pub cost: f64,
+    /// `requests.unpriced`: no catalog price matched.
+    pub unpriced: bool,
 }
 
 /// A row sink that keeps what it was given.
@@ -95,6 +99,8 @@ impl RowSink for Rows {
             error: row.error.map(str::to_owned),
             input_tokens: row.input_tokens,
             upstream_attempts: row.upstream_attempts,
+            cost: row.cost,
+            unpriced: row.unpriced,
         };
         Box::pin(async move {
             let id = {

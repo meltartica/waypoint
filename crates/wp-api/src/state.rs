@@ -21,23 +21,23 @@
 //! |---|---|
 //! | [`AuthState`] | identity: sessions, accounts, captcha, OIDC, keys, grants |
 //! | [`ProviderState`] | the registry, the router and its HTTP seams |
-//! | [`FeatureState`] | what a **model** can reach: MCP, search, sandbox, cache, replay, hooks |
+//! | [`FeatureState`] | what a **model** can reach: MCP, search, sandbox, cache, hooks |
 //! | [`AdminState`] | what an **operator** looks at: settings, money, quota, usage rows, benches |
 //! | [`InfraState`] | the process: the pool, the config, the counters, the clock |
 //!
 //! ## The one deliberate deviation from "`Arc<dyn ...>` for every seam"
 //!
-//! Eight of `wp-features`' seams (`ChatExecutor`, `ToolRunner`, `CacheStore`,
-//! `ReplayStore`, `SandboxHttp`, `SearchHttp`, `WebhookHttp`, `Spawner`,
-//! `HttpTransportClient`, `mcp::Transport`) are declared `async fn in trait`, which
-//! is **not object-safe** — `Arc<dyn CacheStore>` does not compile. That is not an
-//! oversight in that crate: the agent loop takes its two collaborators as generic
-//! parameters (`run_loop<E: ChatExecutor, R: ToolRunner>`), which is why the cycle
-//! with `wp-adapters` never closes.
+//! Several of `wp-features`' seams (`ChatExecutor`, `ToolRunner`, `SandboxHttp`,
+//! `SearchHttp`, `WebhookHttp`, `Spawner`, `HttpTransportClient`, `mcp::Transport`)
+//! are declared `async fn in trait`, which is **not object-safe** —
+//! `Arc<dyn ChatExecutor>` does not compile. That is not an oversight in that crate:
+//! the agent loop takes its two collaborators as generic parameters
+//! (`run_loop<E: ChatExecutor, R: ToolRunner>`), which is why the cycle with
+//! `wp-adapters` never closes.
 //!
 //! So those are held as their **concrete wiring type** behind an `Arc`, while every
 //! object-safe seam (`wp-auth`, `wp-adapters`, `wp-admin`) is `Arc<dyn ...>`. A
-//! handler gets the same ergonomics either way: `state.features.cache.find(..)` and
+//! handler gets the same ergonomics either way: `state.features.tools.run(..)` and
 //! `state.auth.session_store.find(..)` are both a method call on a `&self` field.
 
 use std::sync::{Arc, Mutex, RwLock};
@@ -62,10 +62,8 @@ use crate::middleware::admission::{Admission, AdmissionSnapshot, Limits};
 use crate::middleware::audit::AuditSink;
 use crate::middleware::protocol_auth::{GrantSource, KeyPolicy, KeySource};
 use crate::startup::{Config, ReplicaRole};
-use crate::wiring::cache_store::SqlCacheStore;
 use crate::wiring::chat_executor::RouterChatExecutor;
 use crate::wiring::mcp_http::ReqwestTransportClient;
-use crate::wiring::replay_store::SqlReplayStore;
 use crate::wiring::routing::AccountPool;
 use crate::wiring::search_http::SearchHttpClient;
 use crate::wiring::setting_store::PgSettingStore;
@@ -124,6 +122,8 @@ pub struct ProviderState {
     pub observer: Arc<dyn RouteObserver>,
     /// The active account pool, with the models each account claims.
     pub pool: Arc<dyn AccountPool>,
+    /// The built `/v1/models` listing, so an unauthenticated burst does not rebuild it.
+    pub catalog_cache: Arc<crate::wiring::catalog_cache::CatalogCache>,
 }
 
 /// What a **model** can reach.
@@ -132,10 +132,6 @@ pub struct FeatureState {
     pub chat: Arc<RouterChatExecutor>,
     /// One gateway-owned tool call: MCP, web search, python.
     pub tools: Arc<GatewayToolRunner>,
-    /// `prompt_cache_entries`. `hits` survives a re-store.
-    pub cache: Arc<SqlCacheStore>,
-    /// `request_bodies`. A **failed** request stores one too.
-    pub replay: Arc<SqlReplayStore>,
     /// The python sandbox client. **No route**: the container is the boundary.
     pub sandbox: Arc<wp_features::sandbox::SandboxClient<wp_features::sandbox::ReqwestSandboxHttp>>,
     /// Web search: SearXNG by default, Firecrawl when a key is set.
@@ -158,10 +154,16 @@ pub struct AdminState {
     pub setting_store: Arc<Mutex<PgSettingStore>>,
     /// Recorded spend, for the three budget scopes.
     pub spend: Arc<dyn SpendSource + Send + Sync>,
+    /// The shared budget evaluator and its spend/instance caches.
+    pub budgets: Arc<crate::wiring::budget::BudgetService>,
+    /// The shared `model_prices` snapshot; refreshed by sync, read per row write.
+    pub prices: Arc<crate::wiring::price_cache::PriceCache>,
     /// A provider's remaining allowance, where one is published.
     pub quota: Arc<dyn QuotaReader + Send + Sync>,
     /// The single writer of a `requests` row.
     pub rows: Arc<dyn RowSink + Send + Sync>,
+    /// The production queue in front of `rows`; `None` in tests so rows write synchronously.
+    pub row_queue: Option<Arc<crate::wiring::row_queue::RowQueue>>,
     /// The models.dev payload, for the price refresh.
     pub catalog: Arc<dyn CatalogSource + Send + Sync>,
     /// Server-local wall clock: a month budget resets on the calendar month.
@@ -194,8 +196,7 @@ impl InfraState {
     /// wants a cheap number, and a clock that stepped backwards must not make a
     /// revoked session look live again.
     pub fn now_ms(&self) -> i64 {
-        self.started_ms
-            .saturating_add(self.started.elapsed().as_millis() as i64)
+        self.started_ms.saturating_add(self.started.elapsed().as_millis() as i64)
     }
 
     /// Unix **seconds**, which is what a JWT's `exp` claim is in.
@@ -250,10 +251,7 @@ impl AppState {
 
     /// The settings snapshot, read-locked.
     pub fn settings(&self) -> std::sync::RwLockReadGuard<'_, Snapshot> {
-        self.admin
-            .settings
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.admin.settings.read().unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// The effective concurrent-generation cap.

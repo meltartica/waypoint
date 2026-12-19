@@ -191,7 +191,10 @@ pub async fn update(
         return error.into_response();
     }
     match seams.keys.update(caller.user_id.clone(), id, body).await {
-        Some(stored) => ok(stored),
+        Some(stored) => {
+            state.admin.budgets.invalidate().await;
+            ok(stored)
+        }
         None => CallerError::not_found("Key not found").into_response(),
     }
 }

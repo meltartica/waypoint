@@ -169,6 +169,8 @@ pub fn credential_headers(provider: ProviderName, account: &Account) -> Vec<(Str
         }
         // The inference credential is minted, not stored.
         ProviderName::GithubCopilot => Vec::new(),
+        // OpenCode accounts signed in with OAuth carry access_token; service keys carry api_key.
+        ProviderName::OpencodeZen | ProviderName::OpencodeGo => vec![bearer(&crate::session::opencode::bearer(account))],
         _ => vec![bearer(&key)],
     }
 }

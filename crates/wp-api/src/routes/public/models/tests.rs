@@ -56,6 +56,41 @@ async fn the_public_model_listing_leaks_no_credential() {
     );
 }
 
+/// The measured regression: two requests inside the TTL cost **one** pool read.
+///
+/// `GET /v1/models` is unauthenticated and rebuilt the listing per caller. At 100 concurrent
+/// callers that was 46% Postgres CPU against 36% for the TypeScript gateway, whose listing
+/// comes out of a ten-second cache; `CatalogCache` is the port of it.
+#[tokio::test]
+async fn a_second_request_inside_the_ttl_reuses_the_listing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::routes::public::harness::{get, send};
+
+    struct CountingPool(Arc<AtomicUsize>);
+
+    impl AccountPool for CountingPool {
+        fn accounts<'a>(
+            &'a self,
+            tenant: Option<&'a str>,
+        ) -> BoxFuture<'a, Vec<wp_adapters::RoutingAccount>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            PlantingPool.accounts(tenant)
+        }
+    }
+
+    let mut state = crate::wiring::testing::state();
+    let reads = Arc::new(AtomicUsize::new(0));
+    state.providers.pool = Arc::new(CountingPool(reads.clone()));
+    let app = crate::routes::router(Arc::new(state));
+
+    for _ in 0..2 {
+        let response = send(&app, get("/v1/models", None)).await;
+        assert_eq!(response.status, StatusCode::OK);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "one pool read, two requests");
+}
+
 /// A pool holding one account with every credential field populated.
 struct PlantingPool;
 
@@ -138,7 +173,8 @@ async fn an_enabled_alias_is_listed_as_a_waypoint_model() {
     let mut state = crate::wiring::testing::state();
     state.providers.pool = Arc::new(PlantingPool);
     let state = Arc::new(state);
-    let listing = catalog(&state).await;
+    let seams = crate::routes::public::harness::seams();
+    let listing = catalog(&state, &seams).await;
     // The stored blob is an **array** of rows: `parse_aliases` is the one definition of its
     // shape (`wp_admin::catalog::aliases`, whose own tests pin it), and a map keyed by alias
     // name parses to nothing at all.

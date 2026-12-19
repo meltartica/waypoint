@@ -15,7 +15,7 @@
 
 use std::time::Instant;
 
-use wp_admin::pricing::Cost;
+use wp_admin::pricing::{compute_cost, Cost, UsageCounters};
 use wp_admin::reqlog::{to_new_request, RequestLogEntry};
 use wp_db::models::request::{RequestStatus, StreamOutcome};
 use wp_types::{Caller, ProviderName, TokenUsage};
@@ -123,6 +123,24 @@ impl Row {
         );
         entry.usage = report.usage;
         entry.cost = Cost::UNPRICED;
+        if status_code.is_some_and(|code| code < 400) {
+            let usage = UsageCounters {
+                input_tokens: report.usage.input_tokens,
+                output_tokens: report.usage.output_tokens,
+                cache_read_tokens: report.usage.cache_read_tokens.unwrap_or(0),
+                cache_write_tokens: report.usage.cache_write_tokens.unwrap_or(0),
+            };
+            // A read failure is recorded as unpriced, like a missing catalogue row: a
+            // usage write is never worth failing an answer the caller already received.
+            let price = state
+                .admin
+                .prices
+                .lookup(report.provider, &self.model)
+                .await
+                .ok()
+                .flatten();
+            entry.cost = compute_cost(price.as_ref(), report.provider, &usage);
+        }
         entry.latency_ms = self.started.elapsed().as_millis() as u32;
         entry.ttft_ms = report.ttft_ms;
         entry.status = if status_code.is_some_and(|code| code < 400) {
@@ -137,6 +155,12 @@ impl Row {
         entry.outcome = Some(report.outcome);
         entry.upstream_attempts = report.attempts;
         entry.no_log = self.caller.no_log;
+        if let Some(queue) = &state.admin.row_queue {
+            if !entry.no_log {
+                queue.enqueue(entry);
+            }
+            return;
+        }
         // `insert` on the `Send + Sync` object rather than `record(&dyn RowSink, ..)`: the
         // coercion to a plain trait object drops the auto traits and makes the future
         // non-`Send`, which a handler cannot await.

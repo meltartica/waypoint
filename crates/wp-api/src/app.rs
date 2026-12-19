@@ -86,8 +86,6 @@ pub const MOUNTS: &[Mount] = &[
     mount("/quick-answers", "quick-answers"),
     mount("/scheduled-tasks", "scheduled-tasks"),
     mount("/mcp", "mcp"),
-    mount("/cache", "cache"),
-    mount("/requests", "replay"),
     mount("/tokens", "tokens + billing"),
     mount("/budgets", "budgets"),
     mount("/notifications", "notifications"),

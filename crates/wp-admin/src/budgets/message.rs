@@ -172,18 +172,10 @@ pub fn enforce(statuses: &[BudgetStatus]) -> Enforcement {
         };
     }
     if let Some(status) = tightest(false) {
-        let money = usd_pair(status.limit_usd, status.spent_usd);
+        let message = budget_message(status);
         return Enforcement::Warn {
-            header: (
-                WARNING_HEADER.to_owned(),
-                format!(
-                    "{} of {} used for this {}",
-                    money.spent,
-                    money.limit,
-                    status.period.as_str()
-                ),
-            ),
-            message: budget_message(status),
+            header: (WARNING_HEADER.to_owned(), message.clone()),
+            message,
         };
     }
     Enforcement::Pass
@@ -245,7 +237,8 @@ mod tests {
         match warned {
             Enforcement::Warn { header, message } => {
                 assert_eq!(header.0, "X-Waypoint-Budget-Warning");
-                assert_eq!(header.1, "$25.00 of $20.00 used for this month");
+                assert_eq!(header.1, message, "the header carries the same sentence TS sends");
+                assert!(header.1.starts_with("Spend limit reached for your account: $25.00 of $20.00"));
                 assert!(message.contains("your account"));
             }
             other => panic!("expected a warning, got {other:?}"),

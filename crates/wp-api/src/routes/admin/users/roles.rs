@@ -82,6 +82,18 @@ pub(crate) fn catalog_json() -> Value {
     json!({ "permissions": permissions, "templates": templates })
 }
 
+#[derive(sqlx::FromRow)]
+struct ListRow {
+    #[sqlx(flatten)]
+    row: RoleRow,
+    holder_count: i64,
+}
+
+const LIST_SQL: &str = "SELECT r.*, COALESCE(h.holder_count, 0)::int8 AS holder_count \
+    FROM roles r LEFT JOIN (SELECT role_id, count(*)::int8 AS holder_count \
+    FROM users GROUP BY role_id) h ON h.role_id = r.id \
+    ORDER BY r.system DESC, r.name ASC";
+
 /// The role table.
 ///
 /// Gated on `users.view`, which is what the route table declares: listing the roles a user may
@@ -92,12 +104,12 @@ pub(crate) fn catalog_json() -> Value {
 /// cannot check and the route test could not see, because both were written from the
 /// same wrong idea.
 pub(crate) async fn list(_: UsersView, State(state): State<Arc<AppState>>) -> Reply {
-    let rows = sqlx::query_as::<_, RoleRow>("SELECT * FROM roles ORDER BY system DESC, name ASC")
+    let rows = sqlx::query_as::<_, ListRow>(LIST_SQL)
         .fetch_all(&state.infra.pool)
         .await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
-        items.push(role_json(row, holders(&state, &row.id).await?));
+        items.push(role_json(&row.row, row.holder_count));
     }
     Ok(ok(json!({ "roles": items, "catalog": catalog_json() })))
 }

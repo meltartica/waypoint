@@ -27,21 +27,19 @@ rand.workspace = true
 #   subtle            constant-time equality, instead of a hand-rolled XOR loop
 #                     the optimiser is free to rewrite into an early exit.
 #   bcrypt            pure-Rust password hashing, so BCRYPT_COST has a reader.
-#   tokio             the lease is async and needs a timer; `macros` for
-#                     `select!`. Deliberately only the features used here.
+#   tokio             backoff sleeps and `select!` against a cancellation token;
+#                     `macros` for `select!`. Deliberately only the features used.
 #   tokio-util        `CancellationToken`, the Rust spelling of `AbortSignal`.
-#   redis             the lease store (SET PX NX + two Lua scripts).
 #   tracing-subscriber  the logger facade has to install a subscriber.
 subtle.workspace = true
 bcrypt.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "macros"] }
 tokio-util.workspace = true
-redis.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-# `test-util` gives `#[tokio::test(start_paused = true)]`, so the lease renewal
-# tests prove the timer without sleeping for real seconds.
+# `test-util` gives `#[tokio::test(start_paused = true)]`, so the backoff tests prove the
+# delay without sleeping for real seconds.
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
 
 [lints]

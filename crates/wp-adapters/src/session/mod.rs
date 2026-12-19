@@ -20,7 +20,10 @@
 pub mod opencode;
 pub mod web;
 
-pub use opencode::{headers as opencode_headers, session_id as opencode_session_id, SESSION_HEADER};
+pub use opencode::{
+    headers as opencode_headers, is_free_model as is_free_opencode_model,
+    session_id as opencode_session_id, SESSION_HEADER,
+};
 pub use web::{WebSession, WebSessionManager};
 
 use wp_types::{Account, IsoDate};

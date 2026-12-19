@@ -121,17 +121,45 @@ pub struct LoggedRequest {
     pub timestamp: NaiveDateTime,
 }
 
+/// The most rows `total` counts exactly. A wider range stops at this cap and says so
+/// (`total_capped`) instead of counting every matching row on every page request; the UI
+/// renders it as `10,000+`.
+pub const TOTAL_CAP: u64 = 10_000;
+
 /// One page of the log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestPage {
     /// The rows, newest first.
     pub items: Vec<LoggedRequest>,
-    /// The total number of matching rows, not the page length.
+    /// The total number of matching rows, capped at [`TOTAL_CAP`].
     pub total: u64,
-    /// Which page this is, 1-based.
+    /// True when the range holds at least [`TOTAL_CAP`] rows, so `total` is a lower bound.
+    pub total_capped: bool,
+    /// Which page this is, 1-based. Cursor pages report 1; clients track their own index.
     pub page: u32,
     /// How many rows a page holds.
     pub page_size: u32,
+    /// Opaque token for the next (older) page, when one exists.
+    pub next_cursor: Option<String>,
+    /// Opaque token for the previous (newer) page, when one exists.
+    pub prev_cursor: Option<String>,
+}
+
+/// The paging metadata a route has already resolved for [`shape_page`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PageMeta {
+    /// Matching rows in range, capped at [`TOTAL_CAP`].
+    pub total: u64,
+    /// Whether the range count stopped at [`TOTAL_CAP`].
+    pub total_capped: bool,
+    /// Legacy 1-based page label.
+    pub page: u32,
+    /// Requested page length.
+    pub page_size: u32,
+    /// Token for the next (older) page.
+    pub next_cursor: Option<String>,
+    /// Token for the previous (newer) page.
+    pub prev_cursor: Option<String>,
 }
 
 impl RequestPage {
@@ -226,15 +254,9 @@ pub fn status_code_of(status: &str, stored: Option<u16>) -> u16 {
 
 /// Shape one page of rows.
 ///
-/// The page is already sliced by the query (`skip`/`take`), so this only renders: names
-/// attached, throughput derived, status codes normalised.
-pub fn shape_page(
-    items: &[RequestItem],
-    names: &NameIndex,
-    total: u64,
-    page: u32,
-    page_size: u32,
-) -> RequestPage {
+/// The page is already sliced by the query, so this only renders: names attached,
+/// throughput derived, status codes normalised, and paging metadata copied through.
+pub fn shape_page(items: &[RequestItem], names: &NameIndex, meta: PageMeta) -> RequestPage {
     RequestPage {
         items: items
             .iter()
@@ -267,11 +289,17 @@ pub fn shape_page(
                 timestamp: item.timestamp,
             })
             .collect(),
-        total,
-        page,
-        page_size,
+        total: meta.total,
+        total_capped: meta.total_capped,
+        page: meta.page,
+        page_size: meta.page_size,
+        next_cursor: meta.next_cursor,
+        prev_cursor: meta.prev_cursor,
     }
 }
 
+mod cursor;
 #[cfg(test)]
 mod tests;
+
+pub use cursor::{Cursor, CursorDirection};

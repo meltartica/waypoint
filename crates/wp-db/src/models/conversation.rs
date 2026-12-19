@@ -1,4 +1,4 @@
-//! `conversations` and `saved_prompts`: the chat history's two list columns.
+//! `conversations` and `conversation_folders`: the chat history's list columns.
 //!
 //! ## The rule that lives on the row, not in a handler
 //!
@@ -40,28 +40,6 @@ pub struct ConversationRow {
     /// Creation time, UTC.
     pub created_at: NaiveDateTime,
     /// Last **message** time, UTC. See the module doc.
-    pub updated_at: NaiveDateTime,
-}
-
-/// One row of `saved_prompts`.
-///
-/// A snippet, not a template engine: `body` is the text and `title` is what the
-/// picker shows. It lives in this module because it is part of the chat surface
-/// rather than the prompt cache — the cache stores *answers*, and putting a saved
-/// prompt beside it would suggest they expire together.
-#[derive(Debug, Clone, FromRow)]
-pub struct SavedPromptRow {
-    /// Row id.
-    pub id: String,
-    /// Owner.
-    pub user_id: String,
-    /// What the picker shows.
-    pub title: String,
-    /// The prompt text.
-    pub body: String,
-    /// Creation time, UTC.
-    pub created_at: NaiveDateTime,
-    /// Last edit, UTC.
     pub updated_at: NaiveDateTime,
 }
 

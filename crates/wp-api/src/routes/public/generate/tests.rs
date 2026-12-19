@@ -105,3 +105,134 @@ fn the_adapter_context_is_scoped_to_the_caller() {
     };
     assert_eq!(adapter_context(&caller).scope(), "user-7");
 }
+
+mod budget_and_price {
+    use std::sync::Arc;
+
+    use axum::http::StatusCode;
+    use futures::future::BoxFuture;
+    use serde_json::{json, Value};
+
+    use crate::routes::public::harness::{
+        app, bearer, chat_body, post, seams, send, state_with, RecordingAdapter, Rows,
+    };
+    use crate::wiring::budget::{BudgetReader, BudgetService, UserBudget};
+    use crate::wiring::price_cache::PriceCache;
+    use wp_admin::budgets::check::SpendSource;
+    use wp_admin::budgets::BudgetScope;
+    use wp_admin::pricing::PriceRow;
+    use wp_admin::Error;
+
+    struct FixedUser(Value);
+
+    impl BudgetReader for FixedUser {
+        fn user<'a>(
+            &'a self,
+            _user_id: &'a str,
+        ) -> BoxFuture<'a, Result<Option<UserBudget>, Error>> {
+            let budget = self.0.clone();
+            Box::pin(async move {
+                Ok(Some(UserBudget {
+                    email: "user@example.test".into(),
+                    budget,
+                }))
+            })
+        }
+
+        fn instance<'a>(&'a self) -> BoxFuture<'a, Result<Option<Value>, Error>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct FixedSpend(f64);
+
+    impl SpendSource for FixedSpend {
+        fn spend(
+            &self,
+            _scope: BudgetScope,
+            _id: Option<&str>,
+            _start: chrono::NaiveDateTime,
+        ) -> BoxFuture<'_, Result<f64, Error>> {
+            let spent = self.0;
+            Box::pin(async move { Ok(spent) })
+        }
+    }
+
+    fn budgeted(adapter: Arc<RecordingAdapter>, rows: Arc<Rows>, cap: Value) -> crate::state::AppState {
+        let mut state = state_with(adapter, rows, "gpt-4o");
+        state.admin.budgets = Arc::new(BudgetService::new(
+            Arc::new(FixedUser(cap)),
+            Arc::new(FixedSpend(6.0)),
+        ));
+        state
+    }
+
+    #[tokio::test]
+    async fn a_completed_row_is_priced_from_the_shared_snapshot() {
+        let rows = Arc::new(Rows::default());
+        let mut state = state_with(RecordingAdapter::answering("hi"), rows.clone(), "gpt-4o");
+        state.admin.prices = Arc::new(PriceCache::seeded(vec![PriceRow::priced(
+            "openai", "gpt-4o", "GPT-4o", 2.0, 10.0,
+        )]));
+        let state = Arc::new(state);
+        let token = bearer(&state);
+        let response = send(
+            &app(state, seams()),
+            post("/v1/chat/completions", &chat_body("gpt-4o", false), Some(&token)),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let recorded = rows.recorded();
+        assert_eq!(recorded.len(), 1);
+        let expected = (7.0 * 2.0 + 3.0 * 10.0) / 1_000_000.0;
+        assert!((recorded[0].cost - expected).abs() < 1e-12, "cost {}", recorded[0].cost);
+        assert!(!recorded[0].unpriced);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_budget_is_a_429_in_the_protocol_envelope_with_no_row() {
+        let rows = Arc::new(Rows::default());
+        let cap = json!({"limitUsd": 5.0, "period": "month", "action": "block"});
+        let state = Arc::new(budgeted(RecordingAdapter::answering("hi"), rows.clone(), cap));
+        let token = bearer(&state);
+        let response = send(
+            &app(state, seams()),
+            post("/v1/chat/completions", &chat_body("gpt-4o", false), Some(&token)),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers.get("retry-after").is_none(), "a cap has no Retry-After");
+        assert_eq!(response.json()["error"]["code"], "budget_exceeded");
+        assert_eq!(rows.count(), 0, "a refused request writes no usage row");
+    }
+
+    #[tokio::test]
+    async fn a_warn_budget_stamps_the_header_on_buffered_and_streamed_responses() {
+        for stream in [false, true] {
+            let rows = Arc::new(Rows::default());
+            let cap = json!({"limitUsd": 5.0, "period": "month", "action": "warn"});
+            let state = Arc::new(budgeted(RecordingAdapter::answering("hi"), rows, cap));
+            let token = bearer(&state);
+            let response = send(
+                &app(state, seams()),
+                post(
+                    "/v1/chat/completions",
+                    &chat_body("gpt-4o", stream),
+                    Some(&token),
+                ),
+            )
+            .await;
+            assert_eq!(response.status, StatusCode::OK, "stream={stream}");
+            let warning = response
+                .headers
+                .get("x-waypoint-budget-warning")
+                .expect("warning header")
+                .to_str()
+                .expect("ascii header");
+            assert!(
+                warning.starts_with("Spend limit reached for your account: $6.00 of $5.00 used for this month."),
+                "{warning}"
+            );
+        }
+    }
+}

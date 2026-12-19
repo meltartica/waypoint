@@ -65,3 +65,13 @@ fn the_templates_are_the_three_seeded_roles() {
         assert!(!row["label"].as_str().unwrap_or_default().is_empty(), "{row} has no label");
     }
 }
+
+/// The roles list joins grouped holder counts in the base query, preserving the old order.
+#[test]
+fn list_loads_holder_counts_in_one_statement() {
+    let sql = super::LIST_SQL;
+    assert!(sql.contains("SELECT r.*"), "{sql}");
+    assert!(sql.contains("FROM users GROUP BY role_id"), "{sql}");
+    assert!(sql.contains("AS holder_count"), "{sql}");
+    assert!(sql.contains("ORDER BY r.system DESC, r.name ASC"), "{sql}");
+}

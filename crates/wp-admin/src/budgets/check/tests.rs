@@ -1,23 +1,23 @@
 //! Tests for spend evaluation: the documented TTL and the cache direction.
 
 use super::*;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct StagedSource {
-    calls: Cell<usize>,
+    calls: AtomicUsize,
     values: Vec<f64>,
 }
 
 impl StagedSource {
     fn new(values: &[f64]) -> Self {
         Self {
-            calls: Cell::new(0),
+            calls: AtomicUsize::new(0),
             values: values.to_vec(),
         }
     }
 
     fn calls(&self) -> usize {
-        self.calls.get()
+        self.calls.load(Ordering::SeqCst)
     }
 }
 
@@ -28,9 +28,9 @@ impl SpendSource for StagedSource {
         _id: Option<&str>,
         _start: NaiveDateTime,
     ) -> BoxFuture<'_, Result<f64, Error>> {
-        let index = self.calls.get().min(self.values.len() - 1);
+        let index = self.calls().min(self.values.len() - 1);
         let value = self.values[index];
-        self.calls.set(self.calls.get() + 1);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(value) })
     }
 }

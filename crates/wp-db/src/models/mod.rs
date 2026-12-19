@@ -10,10 +10,9 @@
 //! |---|---|
 //! | identity | `users`, `user_settings`, `sessions`, `roles` |
 //! | credentials and pooling | `accounts`, `provider_configs`, `tenants` |
-//! | keys and usage | `gateway_keys`, `requests`, `request_bodies` |
+//! | keys and usage | `gateway_keys`, `requests` |
 //! | catalogue | `model_prices`, `disabled_models` (and the alias view) |
-//! | chat history | `conversations`, `conversation_messages`, `conversation_folders`, `saved_prompts` |
-//! | person-shaped context | `prompt_cache_entries`, `memories`, `knowledge_entries`, `skills`, `quick_answers`, `user_personalization` |
+//! | chat history | `conversations`, `conversation_messages`, `conversation_folders` |
 //! | operations | `mcp_servers`, `webhooks`, `scheduled_tasks`, `audit_logs`, `system_settings`, `health_checks`, `oidc_states`, `login_tickets` |
 //!
 //! Every row type here is a **faithful mirror of the columns**: snake_case field
@@ -38,11 +37,9 @@ pub mod notification;
 pub mod oidc;
 pub mod personalization;
 pub mod price;
-pub mod prompt_cache;
 pub mod provider_config;
 pub mod quick_answer;
 pub mod request;
-pub mod request_body;
 pub mod role;
 pub mod scheduled_task;
 pub mod session;
@@ -54,7 +51,7 @@ pub mod webhook;
 
 pub use account::AccountRow;
 pub use audit_log::AuditLogRow;
-pub use conversation::{ConversationRow, SavedPromptRow};
+pub use conversation::ConversationRow;
 pub use disabled_model::DisabledModelRow;
 pub use folder::ConversationFolderRow;
 pub use gateway_key::{Budget, BudgetAction, BudgetPeriod, GatewayKeyRow, KeySchedule, RateLimit};
@@ -68,11 +65,9 @@ pub use notification::NotificationRow;
 pub use oidc::{LoginTicketRow, OidcStateRow};
 pub use personalization::UserPersonalizationRow;
 pub use price::{ModelPriceRow, SYNCED_AT};
-pub use prompt_cache::{PromptCacheEntryRow, SELECT_COLUMNS as PROMPT_CACHE_COLUMNS};
 pub use provider_config::ProviderConfigRow;
 pub use quick_answer::QuickAnswerRow;
 pub use request::{RequestRow, RequestStatus, StreamOutcome};
-pub use request_body::RequestBodyRow;
 pub use role::RoleRow;
 pub use scheduled_task::ScheduledTaskRow;
 pub use session::SessionRow;

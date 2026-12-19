@@ -1,8 +1,8 @@
 //! The operator surfaces that are one list and one write each: MCP registrations, the audit
-//! trail, webhooks, usage analytics, the prompt cache, replay, routing and aliases, tenants.
+//! trail, webhooks, usage analytics, routing and aliases, tenants.
 //!
 //! Grouped because each is a handful of handlers over a table whose policy lives in another
-//! crate (`wp-features` for MCP and cache, `wp-admin` for analytics and aliases). The
+//! crate (`wp-features` for MCP, `wp-admin` for analytics and aliases). The
 //! invariants this module tree owns are values, not comments:
 //!
 //! - **MCP**: `enabled` and `invocable` are separate decisions (`invocable` defaults to
@@ -11,15 +11,13 @@
 //! - **No response carries a stored secret**: a webhook answers `hasSecret` only, and an
 //!   audit entry records a key **prefix** ([`webhooks::webhook_json`],
 //!   [`audit::ai_key_prefix`]).
-//! - **The prompt cache's saving is weighted by hits**: `saved_usd` is per entry, so the
-//!   overview reports the store's own figures ([`usage::cache_overview`]).
 //!
 //! The audit trail has **no write or delete route**, by design: a log an operator can edit is
 //! not evidence.
 //!
-//! ## Six files, one per table
+//! ## Five files, one per table
 //!
-//! `mcp`, `audit`, `webhooks`, `usage` (requests, tokens, cache, replay), `system` (routing,
+//! `mcp`, `audit`, `webhooks`, `usage` (requests, tokens), `system` (routing,
 //! aliases, the instance cap, the caller's capabilities) and `tenants`. The split is by the
 //! table a handler writes, which is also the unit an operator thinks in — not a line count.
 
@@ -31,7 +29,6 @@ use axum::Router;
 use crate::state::AppState;
 
 mod analytics_payload;
-mod cache_admin;
 mod audit;
 mod mcp;
 mod mcp_probe;
@@ -58,10 +55,6 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route("/tokens/analytics", get(usage::tokens_analytics))
         .route("/tokens/requests", get(usage::tokens_requests))
         .route("/tokens/export", get(usage::tokens_export))
-        .route("/cache", get(cache_admin::cache_overview).delete(cache_admin::cache_purge))
-        .route("/cache/sweep", post(cache_admin::cache_sweep))
-        .route("/requests/{id}/replayable", get(usage::replay_check))
-        .route("/requests/{id}/replay", post(usage::replay_run))
         .route("/system/capabilities", get(system::capabilities))
         .route("/system/budget", get(system::instance_budget).put(system::instance_cap))
         .route("/system/routing", get(system::routing_get).put(system::routing_put))

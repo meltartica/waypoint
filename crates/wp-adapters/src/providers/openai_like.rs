@@ -97,8 +97,19 @@ impl OpenAiLike {
     ) -> Vec<(String, String)> {
         let mut own = headers::credential_headers(self.options.provider, account);
         if self.options.opencode {
+            if self.options.provider == ProviderName::OpencodeZen
+                && crate::session::is_free_opencode_model(&request.model)
+                && account.access_token.is_none()
+                && account.api_key.is_none()
+            {
+                own.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                own.push((
+                    "Authorization".to_owned(),
+                    format!("Bearer {}", crate::session::opencode::PUBLIC_KEY),
+                ));
+            }
             let id = crate::session::opencode_session_id(request, context.scope());
-            own.extend(crate::session::opencode_headers(&id));
+            own.extend(crate::session::opencode_headers(&id, account.org_id.as_deref()));
         }
         headers::merge(own, account.custom_headers.as_ref())
     }

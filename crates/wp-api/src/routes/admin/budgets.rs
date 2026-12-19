@@ -21,10 +21,9 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::routing::{get, put};
 use axum::{Json, Router};
-use chrono::NaiveDateTime;
 use serde_json::{json, Value};
 use wp_admin::budgets::message::{budget_message, Enforcement};
-use wp_admin::budgets::scope::{parse_budget, period_window, BudgetParse};
+use wp_admin::budgets::scope::{parse_budget, BudgetParse};
 use wp_admin::budgets::{BudgetScope, BudgetStatus};
 use wp_db::models::user::UserRow;
 
@@ -107,32 +106,12 @@ async fn evaluate(
     id: Option<&str>,
     budget: wp_admin::budgets::Budget,
 ) -> Result<BudgetStatus, ApiError> {
-    let now: NaiveDateTime = state.admin.clock.now();
-    let window = period_window(budget.period, now);
-    let spent = state
+    state
         .admin
-        .spend
-        .spend(scope, id, window.start)
+        .budgets
+        .evaluate_scope(scope, id, None, budget, state.admin.clock.now())
         .await
-        .map_err(|err| ApiError::new(502, "UPSTREAM_UNAVAILABLE", err.to_string()))?;
-    Ok(BudgetStatus {
-        scope,
-        id: id.map(str::to_owned),
-        label: None,
-        limit_usd: budget.limit_usd,
-        spent_usd: spent,
-        fraction: if budget.limit_usd > 0.0 {
-            spent / budget.limit_usd
-        } else {
-            0.0
-        },
-        period: budget.period,
-        action: budget.action,
-        period_start: window.start,
-        resets_at: window.resets_at,
-        // `>=`, not `>`: a cap of $20 is spent at $20.
-        exceeded: spent >= budget.limit_usd,
-    })
+        .map_err(|err| ApiError::new(502, "UPSTREAM_UNAVAILABLE", err.to_string()))
 }
 
 async fn list(who: UsageView, State(state): State<Arc<AppState>>) -> Reply {
@@ -205,6 +184,7 @@ async fn set_own(who: UsageView, State(state): State<Arc<AppState>>, Json(body):
             .execute(&state.infra.pool)
             .await?;
     }
+    state.admin.budgets.invalidate().await;
 
     Ok(who.acted(ok(json!({ "ok": true }))))
 }

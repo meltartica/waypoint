@@ -87,8 +87,6 @@ pub const MODULES: &[Module] = &[
             "/quick-answers",
             "/scheduled-tasks",
             "/mcp",
-            "/cache",
-            "/requests",
             "/tokens",
             "/budgets",
             "/notifications",
@@ -109,7 +107,11 @@ pub fn router(state: Arc<AppState>) -> Router {
     let router = health::router();
     let router = public::mount(router);
     let router = admin::mount(router);
-    router.with_state(state)
+    router
+        .with_state(state)
+        .layer(axum::middleware::from_fn(
+            crate::middleware::budget_warning::stamp,
+        ))
 }
 
 #[cfg(test)]

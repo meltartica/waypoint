@@ -92,15 +92,34 @@ impl PgPeople {
 }
 
 impl People for PgPeople {
-    fn context(&self, user_id: String) -> BoxFuture<'_, PersonContext> {
+    fn context(
+        &self,
+        user_id: String,
+        personalize: Option<bool>,
+    ) -> BoxFuture<'_, PersonContext> {
         Box::pin(async move {
             let crypto = cipher();
+            let pool = &self.pool;
+            let user_id = user_id.as_str();
+            if personalize == Some(false) {
+                return PersonContext {
+                    skills: skills_of(pool, user_id, crypto).await,
+                    ..PersonContext::default()
+                };
+            }
+            let (personalization, memories, knowledge, skills, quick_answers) = futures::join!(
+                personalization_of(pool, user_id, crypto),
+                memories_of(pool, user_id, crypto),
+                knowledge_of(pool, user_id, crypto),
+                skills_of(pool, user_id, crypto),
+                answers_of(pool, user_id, crypto),
+            );
             PersonContext {
-                personalization: personalization_of(&self.pool, &user_id, crypto).await,
-                memories: memories_of(&self.pool, &user_id, crypto).await,
-                knowledge: knowledge_of(&self.pool, &user_id, crypto).await,
-                skills: skills_of(&self.pool, &user_id, crypto).await,
-                quick_answers: answers_of(&self.pool, &user_id, crypto).await,
+                personalization,
+                memories,
+                knowledge,
+                skills,
+                quick_answers,
             }
         })
     }

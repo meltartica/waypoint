@@ -149,13 +149,18 @@ impl KeyPolicy for DefaultKeyPolicy {
     fn evaluate<'a>(
         &'a self,
         key: &'a GatewayKeyRow,
-        _input: &'a PolicyInput<'a>,
+        input: &'a PolicyInput<'a>,
     ) -> BoxFuture<'a, PolicyVerdict> {
         Box::pin(async move {
             let now = chrono::Local::now().naive_local();
-            // 1. Budget.
-            if let PolicyVerdict::Refuse(err) = self.budgets.check(key, now).await {
-                return PolicyVerdict::Refuse(err);
+            // 1. Budget, only on generation paths: /models and /health never bill.
+            let mut warning = None;
+            if crate::middleware::generation::is_generation_path(input.path) {
+                match self.budgets.check(key, now).await {
+                    PolicyVerdict::Refuse(err) => return PolicyVerdict::Refuse(err),
+                    PolicyVerdict::Warn(value) => warning = Some(value),
+                    PolicyVerdict::Allow => {}
+                }
             }
             // 2. Rate limit, from the row.
             if let Some(limit) = key.rate_limits.value() {
@@ -180,7 +185,10 @@ impl KeyPolicy for DefaultKeyPolicy {
                     ));
                 }
             }
-            PolicyVerdict::Allow
+            match warning {
+                Some(value) => PolicyVerdict::Warn(value),
+                None => PolicyVerdict::Allow,
+            }
         })
     }
 }

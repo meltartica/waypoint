@@ -77,11 +77,11 @@ impl ReplicaRole {
 /// One step of the boot, so the order is a value a test can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootStep {
+    /// `wp_db::pool::migrate()`: the embedded schema, applied before anything reads a table.
+    SchemaMigrated,
     /// `ensureSystemRoles()`: a fresh database has no roles and setup would fail on the
     /// foreign key.
     RolesSeeded,
-    /// The per-replica loops: catalog sync, quarantine sync, cache sweep.
-    ReplicaLoops,
     /// `loadInstanceSettings()`: **before** the workers.
     SettingsLoaded,
     /// `startBackgroundWork()`: the once-only timers, only under `api`/`all`.
@@ -90,11 +90,13 @@ pub enum BootStep {
 
 /// The four steps `boot` needs, as seams.
 pub trait BootHooks: Send + Sync {
+    /// Apply the embedded migrations. **Fatal**: nothing else can run against a schema this
+    /// build does not describe, and serving through the failure answers "column does not
+    /// exist" to every request.
+    fn migrate_schema(&self) -> BoxFuture<'_, Result<(), String>>;
     /// Seed the three system roles. Best effort: a database blip must not stop the
     /// process from starting, and the next boot retries.
     fn ensure_system_roles(&self) -> BoxFuture<'_, Result<(), String>>;
-    /// Start the loops that act on this process's own caches.
-    fn start_replica_loops(&self) -> BoxFuture<'_, ()>;
     /// Load the settings snapshot, returning how many settings were resolved.
     fn load_instance_settings(&self) -> BoxFuture<'_, usize>;
     /// Start the once-only timers.
@@ -110,9 +112,15 @@ pub struct BootReport {
     pub settings_loaded: usize,
     /// Why role seeding failed, when it did. The process still starts.
     pub roles_error: Option<String>,
+    /// Why the schema could not be migrated, when it could not. The process **stops**.
+    pub schema_error: Option<String>,
 }
 
 /// Run the four steps in the documented order.
+///
+/// The schema comes first: roles seeding, the settings snapshot and every loop read tables.
+/// A migration failure ends the boot with [`BootReport::schema_error`] set and no further
+/// step run, because the remainder would fail one query at a time.
 ///
 /// The background work is gated on `role.runs_background_work()`, and that gate is
 /// **after** the settings load — the price interval and the schedule wording are read
@@ -120,11 +128,18 @@ pub struct BootReport {
 /// the operator's values.
 pub async fn boot(hooks: &dyn BootHooks, role: ReplicaRole) -> BootReport {
     let mut steps = Vec::with_capacity(4);
+    if let Err(schema_error) = hooks.migrate_schema().await {
+        return BootReport {
+            steps,
+            settings_loaded: 0,
+            roles_error: None,
+            schema_error: Some(schema_error),
+        };
+    }
+    steps.push(BootStep::SchemaMigrated);
+
     let roles_error = hooks.ensure_system_roles().await.err();
     steps.push(BootStep::RolesSeeded);
-
-    hooks.start_replica_loops().await;
-    steps.push(BootStep::ReplicaLoops);
 
     let settings_loaded = hooks.load_instance_settings().await;
     steps.push(BootStep::SettingsLoaded);
@@ -133,7 +148,7 @@ pub async fn boot(hooks: &dyn BootHooks, role: ReplicaRole) -> BootReport {
         hooks.start_background_work().await;
         steps.push(BootStep::BackgroundWork);
     }
-    BootReport { steps, settings_loaded, roles_error }
+    BootReport { steps, settings_loaded, roles_error, schema_error: None }
 }
 
 mod config;
@@ -157,9 +172,20 @@ mod tests {
     struct Recorder {
         seen: StdMutex<Vec<&'static str>>,
         roles_fail: bool,
+        migrate_fail: bool,
     }
 
     impl BootHooks for Recorder {
+        fn migrate_schema(&self) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async move {
+                self.seen.lock().expect("lock").push("schema");
+                if self.migrate_fail {
+                    return Err("0001 checksum changed".to_owned());
+                }
+                Ok(())
+            })
+        }
+
         fn ensure_system_roles(&self) -> BoxFuture<'_, Result<(), String>> {
             Box::pin(async move {
                 self.seen.lock().expect("lock").push("roles");
@@ -167,12 +193,6 @@ mod tests {
                     return Err("database down".to_owned());
                 }
                 Ok(())
-            })
-        }
-
-        fn start_replica_loops(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async move {
-                self.seen.lock().expect("lock").push("loops");
             })
         }
 
@@ -200,7 +220,7 @@ mod tests {
         let report = boot(&recorder, ReplicaRole::All).await;
 
         let seen = recorder.seen.lock().expect("lock").clone();
-        assert_eq!(seen, vec!["roles", "loops", "settings", "background"]);
+        assert_eq!(seen, vec!["schema", "roles", "settings", "background"]);
         let settings_at = seen.iter().position(|step| *step == "settings").expect("settings ran");
         let workers_at = seen.iter().position(|step| *step == "background").expect("workers ran");
         assert!(settings_at < workers_at, "settings must load before the workers");
@@ -209,13 +229,33 @@ mod tests {
         assert_eq!(
             report.steps,
             vec![
+                BootStep::SchemaMigrated,
                 BootStep::RolesSeeded,
-                BootStep::ReplicaLoops,
                 BootStep::SettingsLoaded,
                 BootStep::BackgroundWork
             ]
         );
         assert!(report.roles_error.is_none());
+        assert!(report.schema_error.is_none());
+    }
+
+    /// A schema this build cannot apply ends the boot: every later step reads a table, and
+    /// serving through the failure answers "column does not exist" to every request.
+    #[tokio::test]
+    async fn a_failed_migration_stops_the_boot() {
+        let recorder = Recorder { migrate_fail: true, ..Recorder::default() };
+        let report = boot(&recorder, ReplicaRole::All).await;
+
+        assert_eq!(
+            report.schema_error.as_deref(),
+            Some("0001 checksum changed")
+        );
+        assert!(report.steps.is_empty(), "nothing ran after the failure");
+        assert_eq!(
+            recorder.seen.lock().expect("lock").clone(),
+            vec!["schema"],
+            "roles, loops and timers are not reached"
+        );
     }
 
     /// A worker replica owns the timers; an `api` replica must not start a second copy.

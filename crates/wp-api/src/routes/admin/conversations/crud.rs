@@ -23,19 +23,19 @@ use crate::routes::admin::gate::Who;
 use crate::routes::admin::respond::{created, flag, iso, not_found, ok, ok_list, plain, text, Reply};
 use crate::state::AppState;
 
-use super::{count_messages, item, METADATA_SQL};
+use super::{count_messages, item, ConversationListRow, METADATA_SQL};
+
+pub(super) const LIST_SQL: &str = "SELECT c.*, k.message_count FROM conversations c \
+    LEFT JOIN LATERAL (SELECT count(*)::int8 AS message_count FROM conversation_messages m \
+    WHERE m.conversation_id = c.id) k ON true \
+    WHERE c.user_id = $1 ORDER BY c.updated_at DESC LIMIT 200";
 
 pub(crate) async fn list(who: Who, State(state): State<Arc<AppState>>) -> Reply {
-    let rows = sqlx::query_as::<_, ConversationRow>(
-        "SELECT * FROM conversations WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 200",
-    )
-    .bind(who.user_id())
-    .fetch_all(&state.infra.pool)
-    .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        items.push(item(row, count_messages(&state.infra.pool, &row.id).await?));
-    }
+    let rows = sqlx::query_as::<_, ConversationListRow>(LIST_SQL)
+        .bind(who.user_id())
+        .fetch_all(&state.infra.pool)
+        .await?;
+    let items = rows.iter().map(|row| item(&row.row, row.message_count)).collect();
     Ok(ok_list(items))
 }
 

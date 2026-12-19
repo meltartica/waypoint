@@ -40,16 +40,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         $19, $20, $21, $22, $23, $24) \
 RETURNING id";
 
-/// The replay-body insert.
-///
-/// A separate statement rather than a second write in [`record_request`]: the body is
-/// large, arrives in its own table, and the caller decides whether to store one at
-/// all (`noLog` keys store nothing).
-pub const INSERT_BODY_SQL: &str = "\
-INSERT INTO request_bodies (id, request_id, body, bytes, truncated, stripped_parts) \
-VALUES ($1, $2, $3, $4, $5, $6) \
-RETURNING id";
-
 /// Everything one usage row needs.
 ///
 /// Borrowed rather than owned: the caller already holds these as fields of its own
@@ -107,20 +97,40 @@ pub struct NewRequest<'a> {
     pub timestamp: NaiveDateTime,
 }
 
-/// A body to store for a request that can be replayed.
-#[derive(Debug, Clone)]
-pub struct NewRequestBody<'a> {
-    /// The request this body belongs to.
-    pub request_id: &'a str,
-    /// The normalised request, with transport state already stripped.
-    pub body: &'a serde_json::Value,
-    /// Size in bytes, as stored.
-    pub bytes: i32,
-    /// True when the cap cut it. A truncated body is not replayable.
-    pub truncated: bool,
-    /// Parts dropped because they cannot be replayed faithfully.
-    pub stripped_parts: i32,
+/// Bind every column of one row, in the order [`INSERT_SQL`] lists them.
+macro_rules! bind_request {
+    ($query:expr, $id:expr, $entry:expr, $status_code:expr) => {
+        $query
+            .bind($id)
+            .bind($entry.user_id)
+            .bind($entry.provider)
+            .bind($entry.model)
+            .bind(as_i32($entry.input_tokens))
+            .bind(as_i32($entry.output_tokens))
+            .bind(as_i32($entry.cache_read_tokens))
+            .bind(as_i32($entry.cache_write_tokens))
+            .bind($entry.cost)
+            .bind($entry.unpriced)
+            .bind(as_i32($entry.latency_ms))
+            .bind($entry.ttft_ms.map(as_i32))
+            .bind($entry.status.as_str())
+            .bind($status_code)
+            .bind($entry.error.map(truncate_error))
+            .bind($entry.gateway_key_id)
+            .bind($entry.gateway_key_prefix)
+            .bind($entry.user_agent.map(truncate_user_agent))
+            .bind($entry.client_ip)
+            .bind($entry.stream_requested)
+            .bind($entry.outcome)
+            .bind($entry.upstream_attempts.map(as_i32))
+            .bind($entry.quarantined_skips.map(as_i32))
+            .bind($entry.timestamp)
+    };
 }
+
+mod batch;
+
+pub use batch::{batch_insert_sql, record_request_batch};
 
 /// Write one usage row and return its id.
 ///
@@ -132,35 +142,9 @@ pub struct NewRequestBody<'a> {
 /// generator: awaiting it before the terminal frame means the client's stream cannot
 /// close until the database has answered.
 pub async fn record_request(pool: &PgPool, entry: &NewRequest<'_>) -> Result<String> {
-    let status_code = entry
-        .status_code
-        .map_or_else(|| i32::from(default_status_code(entry.status)), i32::from);
-    let id = uuid::Uuid::new_v4().to_string();
-    let returned: String = sqlx::query_scalar(INSERT_SQL)
-        .bind(&id)
-        .bind(entry.user_id)
-        .bind(entry.provider)
-        .bind(entry.model)
-        .bind(as_i32(entry.input_tokens))
-        .bind(as_i32(entry.output_tokens))
-        .bind(as_i32(entry.cache_read_tokens))
-        .bind(as_i32(entry.cache_write_tokens))
-        .bind(entry.cost)
-        .bind(entry.unpriced)
-        .bind(as_i32(entry.latency_ms))
-        .bind(entry.ttft_ms.map(as_i32))
-        .bind(entry.status.as_str())
-        .bind(status_code)
-        .bind(entry.error.map(truncate_error))
-        .bind(entry.gateway_key_id)
-        .bind(entry.gateway_key_prefix)
-        .bind(entry.user_agent.map(truncate_user_agent))
-        .bind(entry.client_ip)
-        .bind(entry.stream_requested)
-        .bind(entry.outcome)
-        .bind(entry.upstream_attempts.map(as_i32))
-        .bind(entry.quarantined_skips.map(as_i32))
-        .bind(entry.timestamp)
+    let id = new_id();
+    let status_code = status_code(entry);
+    let returned: String = bind_request!(sqlx::query_scalar(INSERT_SQL), &id, entry, status_code)
         .fetch_one(pool)
         .await?;
     // `RETURNING id` must be the id just written, not one the writer would have to
@@ -169,23 +153,16 @@ pub async fn record_request(pool: &PgPool, entry: &NewRequest<'_>) -> Result<Str
     Ok(returned)
 }
 
-/// Store a replayable body.
-///
-/// Called on the **failure** path too: the rows someone most wants to retry ("the
-/// account was disabled, run it again") are exactly the ones that failed, and storing
-/// a body only on success leaves those rows with nothing.
-pub async fn record_request_body(pool: &PgPool, body: &NewRequestBody<'_>) -> Result<String> {
-    let id = uuid::Uuid::new_v4().to_string();
-    let returned: String = sqlx::query_scalar(INSERT_BODY_SQL)
-        .bind(&id)
-        .bind(body.request_id)
-        .bind(sqlx::types::Json(body.body))
-        .bind(body.bytes)
-        .bind(body.truncated)
-        .bind(body.stripped_parts)
-        .fetch_one(pool)
-        .await?;
-    Ok(returned)
+/// A fresh primary key for one request row.
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The caller's status code, or the derived default.
+fn status_code(entry: &NewRequest<'_>) -> i32 {
+    entry
+        .status_code
+        .map_or_else(|| i32::from(default_status_code(entry.status)), i32::from)
 }
 
 /// The status code a row gets when the caller supplied none.
@@ -265,7 +242,6 @@ mod tests {
     fn this_module_contains_no_update_or_delete() {
         assert!(!INSERT_SQL.to_ascii_uppercase().contains("UPDATE"));
         assert!(!INSERT_SQL.to_ascii_uppercase().contains("DELETE"));
-        assert!(!INSERT_BODY_SQL.to_ascii_uppercase().contains("UPDATE"));
     }
 
     /// A supplied status wins; a missing one derives from the outcome.

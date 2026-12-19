@@ -26,8 +26,11 @@
 //! - `policy.state == "disabled"`: the owner has not opted in, and such a model answers
 //!   `400 model_not_supported` until they do. Self-correcting: enabling it flips the state
 //!   and the next sync picks it up.
-//! - `visibility == "hide"` (Codex): the account may not route it.
-//! - `supported_in_api == false` (Codex): not callable at all.
+//! - `supported_in_api == false` (Codex): not callable at all. Do **not** drop
+//!   `visibility == "hide"`: live Codex free accounts answer hidden rows like
+//!   `gpt-5.6-terra` and `gpt-reserve` with a normal one-token completion;
+//!   visibility is UI placement, not entitlement. The Check button is the only
+//!   truthful entitlement probe.
 //! - `capabilities.type` present and not `"chat"` (Copilot): capability-driven rather than an
 //!   id allowlist, so a newly entitled model appears with no code change.
 //! - an id containing `embedding`: the only judgement available where the provider says
@@ -53,13 +56,6 @@ pub fn is_disabled(row: &Value) -> bool {
 /// True when a row cannot serve a chat request.
 fn is_unservable(row: &Value) -> bool {
     if is_disabled(row) {
-        return true;
-    }
-    if row
-        .get("visibility")
-        .and_then(Value::as_str)
-        .is_some_and(|visibility| visibility.eq_ignore_ascii_case("hide"))
-    {
         return true;
     }
     if row.get("supported_in_api").and_then(Value::as_bool) == Some(false) {

@@ -3,8 +3,8 @@
 //! Ported from the eleven `apps/api/src/services/*.ts` modules that give a chat
 //! request capabilities rather than a dashboard a screen: MCP (`mcp.ts`,
 //! `mcp-agent.ts`, `routes/mcp.ts`), the python sandbox, web search, attachments,
-//! the prompt cache, person-shaped context, cron plus the task scheduler,
-//! webhooks, legal documents and request replay.
+//! person-shaped context, cron plus the task scheduler,
+//! webhooks and legal documents.
 //!
 //! ## Why this is a crate and not part of `wp-api`
 //!
@@ -33,13 +33,11 @@
 //! | [`sandbox`] | a down sandbox is a tool **result**, never a failed turn |
 //! | [`search`] | search never throws; a failure is `{results: [], note}` |
 //! | [`attach`] | the kind comes from magic bytes, never a filename |
-//! | [`cache`] | exact match, explicit `temperature: 0`, never an empty answer |
 //! | [`person`] | one joined system message in a fixed order; skills survive `personalize: false` |
 //! | [`cron`] | five fields, day-of-month OR day-of-week, no names |
 //! | [`sched`] | a missing model is a recorded failure that still advances the row |
 //! | [`hooks`] | one signed attempt, no retry ladder, never auto-disabled |
 //! | [`legal`] | a stored empty array is authoritative |
-//! | [`replay`] | a bounded body, and a **failed** request stores one too |
 //!
 //! ## Deliberately not here
 //!
@@ -54,13 +52,11 @@
 
 pub mod agent;
 pub mod attach;
-pub mod cache;
 pub mod cron;
 pub mod hooks;
 pub mod legal;
 pub mod mcp;
 pub mod person;
-pub mod replay;
 pub mod sandbox;
 pub mod sched;
 pub mod search;
@@ -72,7 +68,6 @@ pub use agent::{
     MAX_MCP_ROUNDS,
 };
 pub use attach::{ingest_all, ingest_attachment, IngestedAttachment, IngestError};
-pub use cache::{cache_key_for, prompt_text_for, CachedAnswer, StoreOutcome};
 pub use cron::{cron_error, describe_cron, next_cron_time, parse_cron, ParsedCron};
 pub use hooks::{sign_body, Dispatch, WebhookEvent, WebhookEventType, KNOWN_EVENTS};
 pub use legal::{documents_from, parse_sections, LegalDocumentInput, LIMITS as LEGAL_LIMITS};
@@ -81,7 +76,6 @@ pub use mcp::{
     PROTOCOL_VERSION,
 };
 pub use person::{personal_prompt, PersonalPrompt, PersonContext, PersonalizationState};
-pub use replay::{replayable_body, ReplayBody, REPLAY_BODY_MAX_BYTES};
 pub use sandbox::{python_result_to_tool_text, python_tool, PythonRunResult};
 pub use sched::{run_task, select_due, ScheduledTask, TaskUpdate, MAX_PER_SWEEP};
 pub use search::{results_to_tool_text, web_search, web_search_tool, SearchResponse};

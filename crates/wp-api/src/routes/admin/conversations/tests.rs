@@ -45,7 +45,7 @@ fn every_conversation_statement_is_scoped_by_its_owner() {
         let is_read_or_write = ["SELECT", "UPDATE", "DELETE"]
             .iter()
             .any(|verb| statement.starts_with(verb));
-        let names_an_owned_table = ["conversations", "conversation_folders", "saved_prompts"]
+        let names_an_owned_table = ["conversations", "conversation_folders"]
             .iter()
             .any(|table| statement.contains(table));
         if !(is_read_or_write && names_an_owned_table) {
@@ -58,4 +58,30 @@ fn every_conversation_statement_is_scoped_by_its_owner() {
         checked += 1;
     }
     assert!(checked >= 8, "the scan found only {checked} statements");
+}
+
+/// Conversation list, search and folder counts come back in the base statement, not one
+/// count query per row. Shape is what a DB-free test can hold: ordering, limits and the
+/// aggregate column names the row structs deserialize.
+#[test]
+fn list_queries_embed_message_and_folder_counts() {
+    let list = super::crud::LIST_SQL;
+    assert!(list.contains("AS message_count"), "{list}");
+    assert!(list.contains("LEFT JOIN LATERAL"), "{list}");
+    assert!(list.contains("WHERE c.user_id = $1"), "{list}");
+    assert!(list.contains("ORDER BY c.updated_at DESC LIMIT 200"), "{list}");
+
+    let search = super::search::SEARCH_SQL;
+    assert!(search.contains("AS message_count"), "{search}");
+    assert!(search.contains("lower(c.title) LIKE $2"), "{search}");
+    assert!(search.contains("lower(m.content) LIKE $2"), "{search}");
+    assert!(search.contains("WHERE c.user_id = $1"), "{search}");
+    assert!(search.contains("ORDER BY c.updated_at DESC LIMIT 50"), "{search}");
+    assert!(!search.contains("DISTINCT"), "{search}");
+
+    let folders = super::folders::LIST_SQL;
+    assert!(folders.contains("AS chat_count"), "{folders}");
+    assert!(folders.contains("FROM conversation_folders f"), "{folders}");
+    assert!(folders.contains("WHERE f.user_id = $1"), "{folders}");
+    assert!(folders.contains("ORDER BY f.position ASC, f.name ASC"), "{folders}");
 }

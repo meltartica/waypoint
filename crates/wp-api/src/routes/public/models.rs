@@ -32,29 +32,31 @@
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use bytes::Bytes;
 use serde_json::{json, Value};
 use wp_admin::catalog::aliases::{parse_aliases, ModelAlias, SETTING_KEY};
 use wp_admin::catalog::{build_model_catalog, CatalogEntry, CatalogInput, ModelCatalog};
 
 use crate::state::AppState;
+use crate::wiring::catalog_cache::{
+    cache_control_for, ttl_from_env, CatalogListing,
+};
 
-use super::seams::request_seams;
+use super::seams::{request_seams, Seams};
 
-/// The catalogue and the claimed ids it could not name.
-///
-/// One pool read, so the two halves cannot disagree about what an account claims.
-struct Listing {
-    catalog: ModelCatalog,
-    /// Entries for ids an active account claims that no catalogue entry covers.
-    claimed: Vec<Value>,
-}
-
-/// Build the listing from the sources this surface may read: accounts and nothing else.
-async fn catalog(state: &AppState) -> Listing {
+/// Build the listing from the sources these surfaces may read: accounts and aliases.
+async fn catalog(state: &AppState, seams: &Seams) -> CatalogListing {
     let pool = state.providers.pool.accounts(None).await;
+    let stored = seams.settings.rows().await;
+    let aliases = stored
+        .as_ref()
+        .and_then(|rows| rows.get(SETTING_KEY))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let accounts: Vec<wp_admin::catalog::AccountModelList> = pool
         .iter()
         .map(|account| {
@@ -72,8 +74,8 @@ async fn catalog(state: &AppState) -> Listing {
         now_unix,
     });
     let mut claimed: Vec<Value> = Vec::new();
-    for account in &pool {
-        let provider = account.account.provider;
+    for account in &accounts {
+        let provider = account.provider;
         for model in &account.models {
             let id = model.trim();
             if id.is_empty() || catalog.find(provider, id).is_some() {
@@ -98,7 +100,39 @@ async fn catalog(state: &AppState) -> Listing {
             }));
         }
     }
-    Listing { catalog, claimed }
+    let aliases = parse_aliases(&aliases);
+    let mut data: Vec<Value> = catalog.entries().iter().map(entry_json).collect();
+    data.extend(claimed.iter().cloned());
+    data.extend(
+        aliases
+            .iter()
+            .filter(|alias| alias.enabled)
+            .map(|alias| alias_json(alias, &catalog)),
+    );
+    let body = serde_json::to_string(&json!({ "object": "list", "data": data }))
+        .unwrap_or_else(|_| "{\"object\":\"list\",\"data\":[]}".to_owned());
+    let etag: Arc<str> = format!("W/\"{}\"", wp_core::sha256_hex(&body)).into();
+    CatalogListing {
+        catalog,
+        claimed,
+        accounts,
+        aliases,
+        openai_body: Bytes::from(body),
+        openai_etag: etag,
+        cache_control: cache_control_for(ttl_from_env()).into(),
+    }
+}
+
+/// The shared cached listing every public model surface reads.
+pub(crate) async fn cached_listing(
+    state: &AppState,
+    seams: &Seams,
+) -> Arc<CatalogListing> {
+    state
+        .providers
+        .catalog_cache
+        .listing(catalog(state, seams))
+        .await
 }
 
 /// One catalog entry as OpenAI's `model` object.
@@ -156,26 +190,62 @@ fn alias_json(alias: &ModelAlias, catalog: &ModelCatalog) -> Value {
     object
 }
 
+/// RFC 7232 weak comparison for `If-None-Match`; `*` matches any representation.
+fn etag_matches(header: Option<&HeaderValue>, etag: &str) -> bool {
+    let Some(raw) = header.and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    let strip = |value: &str| value.trim().trim_start_matches("W/").to_owned();
+    let wanted = strip(etag);
+    raw.split(',')
+        .any(|candidate| candidate.trim() == "*" || strip(candidate) == wanted)
+}
+
 /// `GET /v1/models`.
 pub async fn list(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let seams = request_seams(&state, &request);
-    let stored = seams.settings.rows().await;
-    let aliases = stored
-        .as_ref()
-        .and_then(|rows| rows.get(SETTING_KEY))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let Listing { catalog, claimed } = catalog(&state).await;
-    let mut data: Vec<Value> = catalog.entries().iter().map(entry_json).collect();
-    data.extend(claimed);
-    data.extend(
-        parse_aliases(&aliases)
-            .iter()
-            .filter(|alias| alias.enabled)
-            .map(|alias| alias_json(alias, &catalog)),
-    );
-    Json(json!({ "object": "list", "data": data })).into_response()
+    let listing = cached_listing(&state, &seams).await;
+    let not_modified = etag_matches(request.headers().get(header::IF_NONE_MATCH), &listing.openai_etag);
+    let status = if not_modified {
+        StatusCode::NOT_MODIFIED
+    } else {
+        StatusCode::OK
+    };
+    let builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json; charset=UTF-8")
+        .header(header::CACHE_CONTROL, listing.cache_control.as_ref())
+        .header(header::ETAG, listing.openai_etag.as_ref())
+        .header(header::VARY, "Accept-Encoding");
+    let response = if not_modified {
+        builder.body(Body::empty())
+    } else {
+        builder.body(Body::from(listing.openai_body.clone()))
+    };
+    response.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod etag_tests {
+    use super::etag_matches;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn weak_and_list_validators_match_and_strong_mismatch_does_not() {
+        let tag = "W/\"abc\"";
+        assert!(etag_matches(Some(&HeaderValue::from_static("W/\"abc\"")), tag));
+        assert!(etag_matches(Some(&HeaderValue::from_static("\"abc\"")), tag));
+        assert!(etag_matches(
+            Some(&HeaderValue::from_static("\"other\", W/\"abc\"")),
+            tag
+        ));
+        assert!(etag_matches(Some(&HeaderValue::from_static("*")), tag));
+        assert!(!etag_matches(Some(&HeaderValue::from_static("\"other\"")), tag));
+        assert!(!etag_matches(None, tag));
+    }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod cache_tests;

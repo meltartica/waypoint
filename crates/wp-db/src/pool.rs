@@ -163,12 +163,71 @@ pub async fn ping(pool: &PgPool) -> Result<()> {
 /// missing from a container image.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-/// Refuse to run migrations that this build does not know about.
+/// The version of the one migration that a database older than this crate already has.
 ///
-/// Called by the one startup path that migrates, after checking
-/// `WAYPOINT_ROLE`: a worker replica must not race the api replica through a
+/// `0001_init.sql` is the schema `prisma db push` used to build; such a database has every
+/// object it creates but no `_sqlx_migrations` row. See [`adopt_legacy`].
+pub const LEGACY_BASELINE: i64 = 1;
+
+/// Record the baseline migration as applied on a database this crate did not create.
+///
+/// The stack's database was built by `prisma db push` before this crate owned the schema:
+/// every object `0001` creates is there and `_sqlx_migrations` is not, so `Migrator::run`
+/// would stop on the first `CREATE TABLE`. Writing the row is what a baseline is — the schema
+/// is already in place — and the checksum comes from the embedded file, so a later edit to
+/// `0001` still fails loudly instead of being applied over a schema it does not describe.
+///
+/// A no-op everywhere else: an empty database (no `roles`) and an already-migrated database
+/// (the table exists) both skip it. `ON CONFLICT DO NOTHING` makes two replicas starting
+/// together harmless; `Migrator::run` takes its own advisory lock around what follows.
+async fn adopt_legacy(pool: &PgPool) -> Result<()> {
+    let legacy: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.roles') IS NOT NULL \
+         AND to_regclass('public._sqlx_migrations') IS NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !legacy {
+        return Ok(());
+    }
+    let baseline = MIGRATOR
+        .iter()
+        .find(|migration| migration.version == LEGACY_BASELINE)
+        .expect("migrations/0001_init.sql is embedded at compile time");
+    // The table sqlx itself would create, verbatim: this runs before the migrator, so nothing
+    // else has made it yet.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (\
+         version BIGINT PRIMARY KEY, description TEXT NOT NULL, \
+         installed_on TIMESTAMPTZ NOT NULL DEFAULT now(), success BOOLEAN NOT NULL, \
+         checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES ($1, $2, true, $3, 0) ON CONFLICT (version) DO NOTHING",
+    )
+    .bind(baseline.version)
+    .bind(baseline.description.as_ref())
+    .bind(baseline.checksum.as_ref())
+    .execute(pool)
+    .await?;
+    tracing::info!(
+        version = baseline.version,
+        "adopted a database created before this crate owned the schema"
+    );
+    Ok(())
+}
+
+/// Apply the embedded migrations, baselining a database that predates them.
+///
+/// Refuses to run migrations that this build does not know about, and refuses a changed
+/// checksum. Safe to call from every replica: sqlx takes a Postgres advisory lock for the
+/// duration, so a `worker` starting beside an `api` waits instead of racing it through a
 /// schema change.
 pub async fn migrate(pool: &PgPool) -> Result<()> {
+    adopt_legacy(pool).await?;
     MIGRATOR.run(pool).await?;
     Ok(())
 }
@@ -228,12 +287,16 @@ mod tests {
         assert_eq!(redact_url("postgres://db/waypoint"), "postgres://db/waypoint");
     }
 
-    /// The migration directory is embedded at compile time; if `0001_init.sql`
-    /// were renamed or deleted this test fails to build the assertion instead of
-    /// failing at a deploy.
+    /// The migration directory is embedded at compile time; if a file were renamed or deleted
+    /// this test fails to build the assertion instead of failing at a deploy.
     #[test]
-    fn the_init_migration_is_embedded() {
-        assert_eq!(MIGRATOR.iter().count(), 1);
-        assert!(MIGRATOR.version_exists(1));
+    fn the_migrations_are_embedded() {
+        let versions: Vec<i64> = MIGRATOR.iter().map(|migration| migration.version).collect();
+        assert_eq!(
+            versions,
+            vec![1, 2, 3],
+            "0001 baseline, 0002 parity half, 0003 conversation search trigram indexes"
+        );
+        assert!(MIGRATOR.version_exists(LEGACY_BASELINE));
     }
 }

@@ -5,8 +5,8 @@
 //! prompt cache reused. Without it nothing fails — the request is just slower — which
 //! is why it is worth a named header rather than a comment.
 //!
-//! There is no public catalogue: `/models` needs the session credential, so
-//! `models_url` is `None` and discovery is `Custom`.
+//! The account's API key lists its own `/models` (Bearer key); the catalogue is
+//! account-scoped, so models.dev's wider `opencode` set must not be advertised.
 
 use wp_types::ProviderName;
 
@@ -29,8 +29,8 @@ pub fn spec() -> ProviderSpec {
             "OpenCode Zen",
             "https://opencode.ai/zen/v1",
         )],
-        models_url: None,
-        discovery: DiscoveryKind::Custom,
+        models_url: Some("https://opencode.ai/zen/v1/models".to_owned()),
+        discovery: DiscoveryKind::Bearer { path: None },
         quota: None,
         capabilities: ProviderCapabilities::new(true, true, true),
     }

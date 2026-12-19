@@ -20,11 +20,44 @@
 use sha2::{Digest, Sha256};
 use wp_types::{content_to_text, ChatRequest, MessageRole};
 
-/// The header OpenCode reads the id from.
+/// The headers OpenCode Go/Zen greet with routing and limits.
 pub const SESSION_HEADER: &str = "x-opencode-session";
+/// The session identifier header the desktop client sends.
+pub const SESSION_ID_HEADER: &str = "x-opencode-session-id";
+/// The affinity header the desktop client sends alongside the session id.
+pub const AFFINITY_HEADER: &str = "x-session-affinity";
+/// The project header the desktop client sends.
+pub const PROJECT_HEADER: &str = "x-opencode-project";
+/// The workspace header inference uses when the account has an organization.
+pub const ORG_HEADER: &str = "x-opencode-org-id";
+/// Default project id for a client with no workspace project.
+pub const PROJECT: &str = "global";
+/// The client identity header OpenCode Go/Zen greet with routing and limits.
+pub const CLIENT_HEADER: &str = "x-opencode-client";
+/// The client kind sent beside that header.
+pub const CLIENT: &str = "desktop";
+/// The exact desktop client identity observed on OpenCode's own request path.
+pub const USER_AGENT: &str = "opencode/latest/2.6.4/desktop";
+/// The literal key the official client sends for free Zen models.
+pub const PUBLIC_KEY: &str = "public";
 
-/// The user agent OpenCode expects instead of the generic SDK one.
-pub const USER_AGENT: &str = "waypoint/1.0";
+/// Preferred inference credential: OAuth access token first, then service API key.
+pub fn bearer(account: &wp_types::Account) -> String {
+    account
+        .access_token
+        .clone()
+        .or_else(|| account.api_key.clone())
+        .unwrap_or_default()
+}
+
+/// Cheap classification matching the current OpenCode free-model names.
+/// shortcut: suffix/known-list heuristic; if OpenCode adds a free model without
+/// `-free` or a known id, read it from the price snapshot instead.
+pub fn is_free_model(model: &str) -> bool {
+    model.ends_with("-free") || model == "big-pickle" || model == "grok-code"
+}
+
+const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /// Derive the session id for a conversation.
 ///
@@ -43,16 +76,33 @@ pub fn session_id(request: &ChatRequest, scope: &str) -> String {
     hasher.update([0]);
     hasher.update(opening.as_bytes());
     let digest = hasher.finalize();
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("wp-{}", &hex[..32])
+    let mut hex = String::with_capacity(12);
+    for byte in &digest[..6] {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    let random: String = digest[6..20]
+        .iter()
+        .map(|byte| BASE62[usize::from(byte % 62)] as char)
+        .collect();
+    format!("ses_{hex}{random}")
 }
 
 /// The headers every OpenCode chat request carries.
-pub fn headers(session_id: &str) -> Vec<(String, String)> {
-    vec![
-        (SESSION_HEADER.to_owned(), session_id.to_owned()),
+pub fn headers(session_id: &str, org_id: Option<&str>) -> Vec<(String, String)> {
+    let mut out = vec![
+        ("Accept".to_owned(), "*/*".to_owned()),
         ("User-Agent".to_owned(), USER_AGENT.to_owned()),
-    ]
+        (CLIENT_HEADER.to_owned(), CLIENT.to_owned()),
+        (SESSION_HEADER.to_owned(), session_id.to_owned()),
+        (SESSION_ID_HEADER.to_owned(), session_id.to_owned()),
+        (AFFINITY_HEADER.to_owned(), session_id.to_owned()),
+        ("X-Session-Id".to_owned(), session_id.to_owned()),
+        (PROJECT_HEADER.to_owned(), PROJECT.to_owned()),
+    ];
+    if let Some(org) = org_id.filter(|value| !value.is_empty()) {
+        out.push((ORG_HEADER.to_owned(), org.to_owned()));
+    }
+    out
 }
 
 fn first_text(request: &ChatRequest, role: MessageRole) -> String {
@@ -104,18 +154,41 @@ mod tests {
         assert_ne!(session_id(&opening, "u1"), session_id(&opening, "u2"));
         let other = request(&[(MessageRole::User, "different")]);
         assert_ne!(session_id(&opening, "u1"), session_id(&other, "u1"));
-        assert!(session_id(&opening, "u1").starts_with("wp-"));
-        assert_eq!(session_id(&opening, "u1").len(), 35);
+        assert!(session_id(&opening, "u1").starts_with("ses_"));
+        assert_eq!(session_id(&opening, "u1").len(), 30);
+        assert_eq!(
+            session_id(&request(&[(MessageRole::User, "hello")]), "u1"),
+            "ses_4fc33037e467RcjEJ1hYLlXqKU",
+            "must match the TypeScript adapter's session id byte-for-byte"
+        );
     }
 
     #[test]
     fn the_headers_name_the_session_and_the_client() {
-        let headers = headers("wp-abc");
+        let headers = headers("ses_abc", Some("wrk_123"));
         assert!(headers
             .iter()
-            .any(|(name, value)| name == SESSION_HEADER && value == "wp-abc"));
+            .any(|(name, value)| name == SESSION_HEADER && value == "ses_abc"));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == SESSION_ID_HEADER && value == "ses_abc"));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == AFFINITY_HEADER && value == "ses_abc"));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == "X-Session-Id" && value == "ses_abc"));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == CLIENT_HEADER && value == CLIENT));
         assert!(headers
             .iter()
             .any(|(name, value)| name == "User-Agent" && value == USER_AGENT));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == PROJECT_HEADER && value == PROJECT));
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == ORG_HEADER && value == "wrk_123"));
     }
 }

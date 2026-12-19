@@ -44,7 +44,7 @@ use wp_stream::Cancellation;
 
 use crate::middleware::generation::KeyClaim;
 use crate::middleware::auth::{caller_from, looks_like_jwt, resolve_grants, KeyIdentity};
-use crate::middleware::protocol_auth::{PolicyInput, PolicyVerdict};
+use crate::middleware::protocol_auth::PolicyInput;
 use crate::state::AppState;
 
 use super::{CallerError, SessionClaim};
@@ -107,6 +107,7 @@ async fn dashboard(state: &Arc<AppState>, parts: &mut Parts, token: &str) -> Res
         .verify(token)
         .await
         .map_err(CallerError::from)?;
+    crate::middleware::budget_warning::guard_dashboard_parts(state, parts, &verified.user_id).await.map_err(CallerError::from)?;
     let grants = resolve_grants(state, &verified.user_id).await;
     let caller = caller_from(&grants, &verified.user_id, None);
     parts.extensions.insert(caller.clone());
@@ -131,10 +132,8 @@ async fn gateway(state: &Arc<AppState>, parts: &mut Parts, presented: &str) -> R
         path: parts.uri.path(),
         method: &parts.method,
     };
-    if let PolicyVerdict::Refuse(err) = state.auth.key_policy.evaluate(key, &input).await {
-        // A policy refusal keeps its own status, code and `Retry-After`.
-        return Err(err.into());
-    }
+    let verdict = state.auth.key_policy.evaluate(key, &input).await;
+    let warning = crate::middleware::budget_warning::decode(verdict).map_err(CallerError::from)?;
     let claim = claim_slot(state, parts, &key.id, key.max_sessions);
     if let KeyClaim::Refused { in_flight, limit } = claim {
         return Err(CallerError::new(
@@ -143,6 +142,7 @@ async fn gateway(state: &Arc<AppState>, parts: &mut Parts, presented: &str) -> R
             format!("This key is at its limit of {limit} concurrent requests ({in_flight} in flight)."),
         ));
     }
+    crate::middleware::budget_warning::attach(parts, warning);
     let grants = resolve_grants(state, &key.user_id).await;
     let identity = KeyIdentity {
         id: &key.id,

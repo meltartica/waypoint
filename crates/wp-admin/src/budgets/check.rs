@@ -44,7 +44,7 @@ pub const BUDGET_CACHE_TTL_SECS: i64 = 10;
 ///
 /// Injected so a test states the numbers instead of owning a database, and so the TTL
 /// behaviour can be asserted by counting calls.
-pub trait SpendSource {
+pub trait SpendSource: Send + Sync {
     /// The sum of `cost` for one scope since `start`.
     fn spend(
         &self,

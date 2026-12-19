@@ -106,6 +106,22 @@ async fn one_bad_row_does_not_wedge_the_drain() {
     assert_eq!(sink.rows.borrow().len(), 2);
 }
 
+/// A pop hands out entries in order and a written entry is counted once.
+#[test]
+fn pop_takes_the_oldest_entry_and_mark_written_counts_it() {
+    let mut queue = Queue::new(10);
+    queue.push(entry("first"));
+    queue.push(entry("second"));
+    let first = queue.pop().expect("one waiting");
+    assert_eq!(first.model, "first");
+    assert_eq!(queue.pending(), 1);
+    queue.mark_written();
+    assert_eq!(queue.stats().written, 1);
+    let second = queue.pop().expect("one waiting");
+    assert_eq!(second.model, "second");
+    assert!(queue.pop().is_none());
+}
+
 /// A flush stops at the deadline and says how much is left, rather than hanging a
 /// container restart.
 #[tokio::test]

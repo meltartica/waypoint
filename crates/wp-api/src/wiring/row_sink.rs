@@ -28,7 +28,7 @@ use std::sync::Arc;
 use chrono::NaiveDateTime;
 use futures::future::BoxFuture;
 use sqlx::PgPool;
-use wp_admin::reqlog::RowSink;
+use wp_admin::reqlog::{BatchOutcome, RowSink};
 use wp_admin::Error;
 use wp_db::models::request::RequestStatus;
 use wp_db::queries::request_log::NewRequest;
@@ -144,6 +144,32 @@ impl RowSink for PgRowSink {
                 })
         })
     }
+
+    /// One multi-row `INSERT` for the whole batch. A rejected statement wrote nothing,
+    /// so the outer `Err` lets the queue retry the rows one at a time and isolate a bad
+    /// row instead of dropping its neighbours.
+    fn insert_batch<'a>(
+        &'a self,
+        rows: Vec<NewRequest<'a>>,
+    ) -> BoxFuture<'a, BatchOutcome>
+    where
+        Self: Sync,
+    {
+        if rows.is_empty() {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
+        let owned: Vec<OwnedRow> = rows.into_iter().map(OwnedRow::take).collect();
+        let pool = self.pool.clone();
+        Box::pin(async move {
+            let borrowed: Vec<NewRequest<'_>> = owned.iter().map(OwnedRow::borrow).collect();
+            match wp_db::queries::request_log::record_request_batch(&pool, &borrowed).await {
+                Ok(ids) => Ok(ids.into_iter().map(Ok).collect()),
+                Err(err) => Err(Error::Unavailable {
+                    what: format!("the usage row batch was not written: {err}"),
+                }),
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +182,15 @@ mod tests {
         let sql = wp_db::queries::request_log::INSERT_SQL;
         assert!(sql.contains("INSERT INTO requests"));
         assert!(sql.contains("\"timestamp\""), "the camelCase column must be quoted");
-        assert!(sql.contains("RETURNING id"), "the row id is what a replay body needs");
+        assert!(sql.contains("RETURNING id"), "the row id must be the one written");
+    }
+
+    #[test]
+    fn the_batch_statement_is_one_multi_row_insert() {
+        let batch = wp_db::queries::request_log::batch_insert_sql(3);
+        assert_eq!(batch.matches("INSERT INTO requests").count(), 1);
+        assert_eq!(batch.matches('$').count(), 3 * 24);
+        assert!(batch.contains("$1, $2"));
+        assert!(batch.ends_with("RETURNING id"));
     }
 }

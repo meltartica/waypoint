@@ -62,6 +62,19 @@ pub struct Config {
     /// different reason: its flow state was a module-level `Map`, so two replicas each held
     /// half the sign-ins.
     pub callback_port: Option<u16>,
+    /// How long the built `/v1/models` listing is held. `MODEL_CATALOG_TTL_MS`.
+    ///
+    /// The same variable the TypeScript gateway reads. `0` disables the cache, so every
+    /// call rebuilds; absent means [`crate::wiring::catalog_cache::DEFAULT_TTL_MS`].
+    pub catalog_ttl_ms: u64,
+    /// Which pool shape the URL points at: `WAYPOINT_POOL_MODE=pgbouncer` disables the
+    /// prepared-statement cache, which a transaction-mode pooler cannot keep.
+    pub pool_mode: wp_db::PoolMode,
+    /// Connections this process may hold. `DATABASE_POOL_MAX`.
+    pub pool_max: u32,
+    /// Where DDL runs when `WAYPOINT_DATABASE_URL` goes through the pooler.
+    /// `WAYPOINT_DIRECT_DATABASE_URL`; nothing else reads it.
+    pub direct_database_url: Option<String>,
 }
 
 impl Config {
@@ -109,6 +122,17 @@ impl Config {
             // asks the OS for anything, which would put a callback on a port nobody
             // registered.
             callback_port: read(Self::CALLBACK_PORT_ENV).and_then(|raw| raw.parse().ok()),
+            catalog_ttl_ms: read(crate::wiring::catalog_cache::TTL_ENV)
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(crate::wiring::catalog_cache::DEFAULT_TTL_MS),
+            pool_mode: match read("WAYPOINT_POOL_MODE").as_deref() {
+                Some(mode) if mode.eq_ignore_ascii_case("pgbouncer") => wp_db::PoolMode::Pgbouncer,
+                _ => wp_db::PoolMode::Direct,
+            },
+            pool_max: read("DATABASE_POOL_MAX")
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(10),
+            direct_database_url: read("WAYPOINT_DIRECT_DATABASE_URL"),
         }
     }
 
@@ -129,6 +153,10 @@ impl Config {
             // A test that binds 1455 would collide with the developer's own Codex sign-in,
             // so the callback listener is off unless a test asks for it.
             callback_port: None,
+            catalog_ttl_ms: crate::wiring::catalog_cache::DEFAULT_TTL_MS,
+            pool_mode: wp_db::PoolMode::Direct,
+            pool_max: 10,
+            direct_database_url: None,
         }
     }
 }

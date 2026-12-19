@@ -16,6 +16,23 @@ fn an_api_key_provider_sends_its_key_to_the_catalogue() {
     assert_eq!(request.headers.iter().find(|(k, _)| k == "Authorization"), Some(&("Authorization".to_owned(), "Bearer key-1".to_owned())));
 }
 
+/// OpenCode Zen and Go list the models their own API key can serve; models.dev's
+/// wider set must not be the only source.
+#[test]
+fn opencode_zen_and_go_ask_their_account_scoped_catalogue_with_bearer() {
+    for (provider, expected) in [
+        (ProviderName::OpencodeZen, "https://opencode.ai/zen/v1/models"),
+        (ProviderName::OpencodeGo, "https://opencode.ai/zen/go/v1/models"),
+    ] {
+        let harness = Harness::answering(200, r#"{"data":[{"id":"glm-5-free"}]}"#);
+        let found = harness.fetch(provider, &account(provider)).expect("a catalogue");
+        assert_eq!(found.models, vec!["glm-5-free".to_owned()]);
+        let request = harness.transport.only();
+        assert_eq!(request.url, expected);
+        assert_eq!(harness.transport.header("Authorization").as_deref(), Some("Bearer key-1"));
+    }
+}
+
 /// An account endpoint replaces the base, and the version prefix is not doubled.
 ///
 /// The TS version concatenated, so a mirror at `…/v1` asked for `/v1/v1/models` and the 404

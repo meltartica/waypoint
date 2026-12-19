@@ -93,6 +93,7 @@ async fn sync(_: PricesSync, State(state): State<Arc<AppState>>) -> Reply {
     let written = price_store::write(&state.infra.pool, &parsed.rows, synced_at)
         .await
         .map_err(refused)?;
+    state.admin.prices.invalidate().await;
     Ok(ok(report(&payload, &parsed, written, synced_at)))
 }
 

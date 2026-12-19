@@ -234,6 +234,13 @@ pub fn to_new_request(entry: &RequestLogEntry) -> Option<NewRequest<'_>> {
     })
 }
 
+/// The outcome of [`RowSink::insert_batch`].
+///
+/// The outer `Err` means the whole batch statement failed before any row was written, so
+/// the caller may retry its rows one at a time. An `Ok` carries one result per row, in the
+/// order given to `insert_batch`.
+pub type BatchOutcome = Result<Vec<Result<String, Error>>, Error>;
+
 /// Where a usage row goes.
 ///
 /// A trait rather than a `PgPool` for the same reason as every other injection point in
@@ -242,6 +249,29 @@ pub fn to_new_request(entry: &RequestLogEntry) -> Option<NewRequest<'_>> {
 pub trait RowSink {
     /// Insert one row and return its id.
     fn insert(&self, row: NewRequest<'_>) -> BoxFuture<'_, Result<String, Error>>;
+
+    /// Insert rows in order, isolating each row's result.
+    ///
+    /// The default writes them one at a time through [`RowSink::insert`], so a sink that
+    /// only implements that method still works. A sink that can issue one multi-row
+    /// statement overrides this and returns an outer `Err` only when the batch wrote
+    /// nothing, which lets the caller fall back to [`RowSink::insert`] per row without
+    /// duplicating a row that already landed.
+    fn insert_batch<'a>(
+        &'a self,
+        rows: Vec<NewRequest<'a>>,
+    ) -> BoxFuture<'a, BatchOutcome>
+    where
+        Self: Sync,
+    {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(rows.len());
+            for row in rows {
+                results.push(self.insert(row).await);
+            }
+            Ok(results)
+        })
+    }
 }
 
 /// Write one usage row.

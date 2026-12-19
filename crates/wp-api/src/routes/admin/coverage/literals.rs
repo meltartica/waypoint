@@ -35,12 +35,11 @@ async fn check_all_answers_as_itself_and_not_as_an_id() {
     assert!(response.contains("DATABASE_UNAVAILABLE"), "{response}");
 }
 
-/// **Invariant 3, conversations.** `folders`, `prompts` and `search` are literals registered
+/// **Invariant 3, conversations.** `folders` and `search` are literals registered
 /// ahead of `{id}`. Each is proved by a response only its own handler can produce:
 ///
 /// - `POST /conversations/folders` with no body is a **400** validation refusal; routed to
 ///   `{id}` it would be a 405, because `{id}` has no POST;
-/// - `POST /conversations/prompts/all` likewise;
 /// - `GET /conversations/search` with an empty query answers **200** with an empty list
 ///   without touching the database, where `{id}` would 503.
 #[tokio::test]
@@ -49,10 +48,6 @@ async fn the_conversation_literals_are_read_as_handlers_and_not_as_ids() {
 
     let (status, response) = fire(&router, &state, "POST", "/conversations/folders", Some(json!({}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "folders create: {response}");
-    assert!(response.contains("VALIDATION_ERROR"), "{response}");
-
-    let (status, response) = fire(&router, &state, "POST", "/conversations/prompts/all", Some(json!({}))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "saved prompt create: {response}");
     assert!(response.contains("VALIDATION_ERROR"), "{response}");
 
     let (status, response) = fire(&router, &state, "GET", "/conversations/search?q=", None).await;

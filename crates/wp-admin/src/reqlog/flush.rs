@@ -133,6 +133,16 @@ impl Queue {
         self.pending.len()
     }
 
+    /// Take the oldest waiting entry, if any.
+    pub fn pop(&mut self) -> Option<RequestLogEntry> {
+        self.pending.pop_front()
+    }
+
+    /// Count a popped entry as written, for a writer that awaits outside the queue lock.
+    pub fn mark_written(&mut self) {
+        self.written += 1;
+    }
+
     /// Write everything queued, then resolve.
     pub async fn drain(&mut self, sink: &dyn RowSink) -> DrainReport {
         let mut report = DrainReport {

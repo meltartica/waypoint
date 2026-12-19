@@ -127,8 +127,11 @@ pub(super) fn request_page(page: &RequestPage) -> Value {
     json!({
         "items": page.items.iter().map(request_item).collect::<Vec<Value>>(),
         "total": page.total,
+        "totalCapped": page.total_capped,
         "page": page.page,
         "pageSize": page.page_size,
+        "nextCursor": page.next_cursor,
+        "prevCursor": page.prev_cursor,
     })
 }
 

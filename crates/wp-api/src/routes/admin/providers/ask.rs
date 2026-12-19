@@ -4,13 +4,12 @@
 //! their envelopes, while this one owns the *request*: which account's credential, which
 //! header dialect, and which of two sources answers when the provider publishes no list.
 //!
-//! ## Three providers publish no catalogue a credential can read
+//! ## One provider publishes no catalogue a credential can read
 //!
-//! `opencode_zen`, `opencode_go` and `deepseek_web` declare `DiscoveryKind::Custom` with
-//! `models_url: None`: there is no URL to ask, so the sync answered `NO_CATALOGUE` and told
-//! the operator to type model ids by hand. The list exists anyway — **models.dev carries it,
-//! keyed by the same billing id the price snapshot already uses** — so the sync takes it from
-//! there instead of asking a human to retype a catalogue.
+//! `deepseek_web` declares `DiscoveryKind::Custom` with `models_url: None`, so the
+//! sync answers `NO_CATALOGUE` instead of inventing a URL shape. Every other
+//! provider now has a credential-readable `/models`; OpenCode Zen and Go use
+//! `DiscoveryKind::Bearer` so an API key gets that account's actual models.
 //!
 //! The fallback is not a new source of truth. `wp_admin::catalog::filter_sync_models` keeps
 //! only ids the price snapshot can name, and that snapshot *is* the models.dev payload, so an

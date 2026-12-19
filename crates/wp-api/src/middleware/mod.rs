@@ -24,6 +24,7 @@
 pub mod admission;
 pub mod audit;
 pub mod auth;
+pub mod budget_warning;
 pub mod cors;
 pub mod generation;
 pub mod json_body;

@@ -89,7 +89,7 @@ async fn sync(
     let (found, origin) = candidate(&state, &spec, &account).await?;
     let prices = load_prices(&state).await;
     let snapshot = price_snapshot(&state).await;
-    let Some(models) = filter_sync_models(name, &found.models, &prices) else {
+    let Some(mut models) = filter_sync_models(name, &found.models, &prices) else {
         // Nothing matched: the stored list stays, and the operator is told why rather
         // than shown a successful sync that changed nothing.
         return Ok(raw(json!({
@@ -106,6 +106,17 @@ async fn sync(
                         Refresh prices and sync again.",
         })));
     };
+    // Mistral fronts DeepSeek/GLM ids its own `/models` omits; only that provider
+    // extends its list from the models.dev price snapshot. Account-scoped
+    // providers (Codex, OpenCode) keep exactly what they returned.
+    if name == ProviderName::Mistral {
+        let billing = wp_admin::pricing::price_provider(name);
+        for row in prices.iter().filter(|row| row.billing == billing) {
+            if !models.contains(&row.model) {
+                models.push(row.model.clone());
+            }
+        }
+    }
     sqlx::query(WRITE_MODELS)
         .bind(name.as_str())
         .bind(serde_json::to_value(&models).unwrap_or(Value::Null))

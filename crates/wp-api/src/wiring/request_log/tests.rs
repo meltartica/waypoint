@@ -86,6 +86,46 @@ fn the_log_statements_quote_the_camel_case_column() {
     // The count and the page must filter identically, or the pager divides by a number that
     // does not describe the rows it is paging.
     assert!(COUNT_SQL.contains("user_id = $2"), "{COUNT_SQL}");
+    for sql in [first_sql(), older_sql(), newer_sql()] {
+        assert!(sql.contains("\"timestamp\""), "{sql}");
+        assert!(sql.contains("user_id = $2"), "{sql}");
+        assert!(!sql.contains(" timestamp "), "{sql}");
+    }
+}
+
+/// Paging steps strictly past the `(timestamp, id)` boundary in both directions and never
+/// offsets. Equal timestamps use `id` so a page cannot repeat or skip rows written in the
+/// same millisecond.
+#[test]
+fn the_page_queries_are_keyset_on_timestamp_then_id() {
+    let first = first_sql();
+    assert!(first.contains("ORDER BY \"timestamp\" DESC, id DESC LIMIT $3"), "{first}");
+
+    let older = older_sql();
+    assert!(
+        older.contains("(\"timestamp\" < $3 OR (\"timestamp\" = $3 AND id < $4))"),
+        "{older}"
+    );
+    assert!(older.contains("ORDER BY \"timestamp\" DESC, id DESC LIMIT $5"), "{older}");
+
+    let newer = newer_sql();
+    assert!(
+        newer.contains("(\"timestamp\" > $3 OR (\"timestamp\" = $3 AND id > $4))"),
+        "{newer}"
+    );
+    assert!(newer.contains("ORDER BY \"timestamp\" ASC, id ASC LIMIT $5"), "{newer}");
+
+    for sql in [&first, &older, &newer] {
+        assert!(!sql.contains("OFFSET"), "{sql}");
+    }
+}
+
+/// The total count stops at the documented cap instead of scanning a whole range.
+#[test]
+fn the_total_count_is_bounded_by_the_cap() {
+    assert!(COUNT_SQL.contains("FROM ( SELECT 1 FROM requests"), "{COUNT_SQL}");
+    assert!(COUNT_SQL.contains("LIMIT $3"), "{COUNT_SQL}");
+    assert_eq!(TOTAL_CAP, 10_000);
 }
 
 /// A provider id this build does not recognise is still readable as data.

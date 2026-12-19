@@ -242,9 +242,43 @@ async fn opencode_sends_its_session_header_on_a_streamed_request() {
     );
     assert_eq!(
         wp_adapters::headers::get(&sent.headers, "user-agent"),
-        Some("waypoint/1.0")
+        Some("opencode/latest/2.6.4/desktop")
     );
+    assert_eq!(
+        wp_adapters::headers::get(&sent.headers, "x-opencode-client"),
+        Some("desktop")
+    );
+    assert_eq!(
+        wp_adapters::headers::get(&sent.headers, "x-opencode-project"),
+        Some("global")
+    );
+    let session = wp_adapters::headers::get(&sent.headers, "x-opencode-session").expect("session");
+    assert_eq!(wp_adapters::headers::get(&sent.headers, "x-opencode-session-id"), Some(session));
+    assert_eq!(wp_adapters::headers::get(&sent.headers, "x-session-affinity"), Some(session));
+    assert_eq!(wp_adapters::headers::get(&sent.headers, "x-session-id"), Some(session));
     assert_eq!(sent.url, "https://opencode.ai/zen/v1/chat/completions");
+}
+
+#[tokio::test]
+async fn opencode_zen_free_models_use_the_public_key_and_full_client_headers() {
+    use futures::StreamExt;
+    let http = Arc::new(FakeTransport::new());
+    http.push_stream(&["data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n".to_owned()]);
+    let registry = build_registry(env(http.clone()));
+    let adapter = registry.adapter(ProviderName::OpencodeZen).expect("zen");
+    let mut request = codex_request();
+    request.model = "deepseek-v4.1-flash-free".to_owned();
+    let mut zen = account("e", ProviderName::OpencodeZen);
+    zen.api_key = None;
+    zen.access_token = None;
+    zen.org_id = Some("wrk_test".to_owned());
+    let context = AdapterContext::scoped("user-1");
+    let mut events = adapter.stream(&request, &zen, &context);
+    while events.next().await.is_some() {}
+    let sent = http.last();
+    assert_eq!(wp_adapters::headers::get(&sent.headers, "authorization"), Some("Bearer public"));
+    assert_eq!(wp_adapters::headers::get(&sent.headers, "accept"), Some("*/*"));
+    assert_eq!(wp_adapters::headers::get(&sent.headers, "x-opencode-org-id"), Some("wrk_test"));
 }
 
 /// Invariant 10: a provider's `/models` is a catalogue, not an entitlement list.

@@ -13,10 +13,6 @@
 //! | [`credentials`] | alert on a credential expiring inside 24 h | 6 h |
 //! | [`oidc`] | delete spent `OidcState` and `LoginTicket` rows | 15 min |
 //!
-//! The per-replica cache sweep is [`cache`] and belongs to the **API** role, not here: it
-//! sweeps the prompt cache of the process that serves the requests, and a worker's own
-//! cache is empty by construction.
-//!
 //! ## No leases
 //!
 //! The TypeScript held a Redis lease around each loop, because two replicas would
@@ -39,7 +35,6 @@
 //! `main` can drain on `SIGTERM`, and reports each loop's state so a worker whose loop
 //! died is visible instead of answering `ok` forever.
 
-pub mod cache;
 pub mod credentials;
 pub mod oidc;
 pub mod prices;

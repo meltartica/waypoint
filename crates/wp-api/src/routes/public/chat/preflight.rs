@@ -40,7 +40,7 @@ pub(super) async fn preflight(
 ) -> Option<Response> {
     let personalize = body.get("personalize").and_then(Value::as_bool);
     let question = wp_features::person::last_user_text(&request.messages);
-    let context = seams.people.context(user_id.to_owned()).await;
+    let context = seams.people.context(user_id.to_owned(), personalize).await;
     let personal = wp_features::person::personal_prompt(&context, &question, personalize);
 
     // Invariant 14: a direct answer ends the turn here, with zero usage and no provider call.

@@ -28,38 +28,55 @@ use crate::state::AppState;
 
 use super::guards::{can_administer, guard_assign_role, guard_delete_user};
 
+#[derive(sqlx::FromRow)]
+struct ListRow {
+    #[sqlx(flatten)]
+    user: UserRow,
+    role_ref_id: Option<String>,
+    role_name: Option<String>,
+    role_label: Option<String>,
+    role_permissions: Option<Vec<String>>,
+    gateway_key_count: i64,
+}
+
+const LIST_SQL: &str = "SELECT u.*, r.id AS role_ref_id, r.name AS role_name, \
+    r.label AS role_label, r.permissions AS role_permissions, \
+    COALESCE(k.key_count, 0)::int8 AS gateway_key_count \
+    FROM users u LEFT JOIN roles r ON r.id = u.role_id \
+    LEFT JOIN (SELECT user_id, count(*)::int8 AS key_count FROM gateway_keys GROUP BY user_id) k \
+    ON k.user_id = u.id ORDER BY u.created_at ASC";
+
 /// The people, with the two figures that make a quota column mean something.
 pub(crate) async fn list(_: UsersView, State(state): State<Arc<AppState>>) -> Reply {
-    let rows = sqlx::query_as::<_, UserRow>("SELECT * FROM users ORDER BY created_at ASC")
+    let rows = sqlx::query_as::<_, ListRow>(LIST_SQL)
         .fetch_all(&state.infra.pool)
         .await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
-        let role = sqlx::query_as::<_, RoleRow>("SELECT * FROM roles WHERE id = $1")
-            .bind(&row.role_id)
-            .fetch_optional(&state.infra.pool)
-            .await?;
-        let keys = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*)::int8 FROM gateway_keys WHERE user_id = $1",
-        )
-        .bind(&row.id)
-        .fetch_one(&state.infra.pool)
-        .await?;
+        let role = row.role_ref_id.as_ref().map(|id| {
+            let is_wildcard = row
+                .role_permissions
+                .as_deref()
+                .is_some_and(|permissions| permissions.iter().any(|p| p == WILDCARD));
+            json!({
+                "id": id,
+                "name": row.role_name.as_deref().unwrap_or_default(),
+                "label": row.role_label.as_deref().unwrap_or_default(),
+                "isWildcard": is_wildcard,
+            })
+        });
         items.push(json!({
-            "id": row.id,
-            "name": row.name,
-            "email": row.email,
-            "tenantId": row.tenant_id,
-            "createdAt": iso(row.created_at),
-            "role": role.as_ref().map(|role| json!({
-                "id": role.id, "name": role.name, "label": role.label,
-                "isWildcard": role.is_wildcard(),
-            })),
-            "gatewayKeyCount": keys,
+            "id": row.user.id,
+            "name": row.user.name,
+            "email": row.user.email,
+            "tenantId": row.user.tenant_id,
+            "createdAt": iso(row.user.created_at),
+            "role": role,
+            "gatewayKeyCount": row.gateway_key_count,
             // Null when no cap is set, which is different from a zero cap.
             "quota": {
-                "budget": row.budget.value(),
-                "rateLimits": row.rate_limits.value(),
+                "budget": row.user.budget.value(),
+                "rateLimits": row.user.rate_limits.value(),
             },
         }));
     }
@@ -105,6 +122,7 @@ pub(crate) async fn set_quota(
             .execute(&state.infra.pool)
             .await?;
     }
+    state.admin.budgets.invalidate().await;
     Ok(who.acted(ok(json!({"id": id}))))
 }
 
@@ -187,4 +205,20 @@ pub(crate) async fn remove(
         .execute(&state.infra.pool)
         .await?;
     Ok(who.acted(plain()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LIST_SQL;
+
+    /// The people list joins role and grouped gateway-key counts in one statement, keeping
+    /// the old ordering and the nullable left-joined role.
+    #[test]
+    fn list_loads_roles_and_key_counts_in_one_statement() {
+        assert!(LIST_SQL.contains("SELECT u.*"), "{LIST_SQL}");
+        assert!(LIST_SQL.contains("LEFT JOIN roles r ON r.id = u.role_id"), "{LIST_SQL}");
+        assert!(LIST_SQL.contains("gateway_keys GROUP BY user_id"), "{LIST_SQL}");
+        assert!(LIST_SQL.contains("AS gateway_key_count"), "{LIST_SQL}");
+        assert!(LIST_SQL.contains("ORDER BY u.created_at ASC"), "{LIST_SQL}");
+    }
 }

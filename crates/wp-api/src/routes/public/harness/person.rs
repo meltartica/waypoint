@@ -26,6 +26,8 @@ pub struct StubPerson {
     pub context: PersonContext,
     /// The users the context was asked about, so a test can prove the id travelled.
     pub asked: Mutex<Vec<String>>,
+    /// The `personalize` value of each ask, in order.
+    pub asked_personalize: Mutex<Vec<Option<bool>>>,
 }
 
 impl StubPerson {
@@ -67,6 +69,7 @@ impl StubPerson {
         Arc::new(Self {
             context,
             asked: Mutex::new(Vec::new()),
+            asked_personalize: Mutex::new(Vec::new()),
         })
     }
 }
@@ -83,13 +86,21 @@ fn enabled() -> PersonalizationState {
 }
 
 impl People for StubPerson {
-    fn context(&self, user_id: String) -> BoxFuture<'_, PersonContext> {
+    fn context(
+        &self,
+        user_id: String,
+        personalize: Option<bool>,
+    ) -> BoxFuture<'_, PersonContext> {
         let context = self.context.clone();
         Box::pin(async move {
             self.asked
                 .lock()
                 .expect("a poisoned spy still records")
                 .push(user_id);
+            self.asked_personalize
+                .lock()
+                .expect("a poisoned spy still records")
+                .push(personalize);
             context
         })
     }

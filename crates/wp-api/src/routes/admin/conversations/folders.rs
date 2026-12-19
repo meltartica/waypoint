@@ -21,26 +21,35 @@ use crate::routes::admin::gate::Who;
 use crate::routes::admin::respond::{conflict, created, invalid, not_found, ok, ok_list, plain, text, Reply};
 use crate::state::AppState;
 
+#[derive(sqlx::FromRow)]
+struct ListRow {
+    #[sqlx(flatten)]
+    row: ConversationFolderRow,
+    chat_count: i64,
+}
+
+pub(super) const LIST_SQL: &str = "SELECT f.*, COALESCE(k.chat_count, 0)::int8 AS chat_count \
+    FROM conversation_folders f \
+    LEFT JOIN LATERAL (SELECT count(*)::int8 AS chat_count FROM conversations c \
+    WHERE c.folder_id = f.id AND c.user_id = f.user_id) k ON true \
+    WHERE f.user_id = $1 ORDER BY f.position ASC, f.name ASC";
+
 pub(crate) async fn list(who: Who, State(state): State<Arc<AppState>>) -> Reply {
-    let rows = sqlx::query_as::<_, ConversationFolderRow>(
-        "SELECT * FROM conversation_folders WHERE user_id = $1 ORDER BY position ASC, name ASC",
-    )
-    .bind(who.user_id())
-    .fetch_all(&state.infra.pool)
-    .await?;
-    let mut items = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let count = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*)::int8 FROM conversations WHERE folder_id = $1 AND user_id = $2",
-        )
-        .bind(&row.id)
+    let rows = sqlx::query_as::<_, ListRow>(LIST_SQL)
         .bind(who.user_id())
-        .fetch_one(&state.infra.pool)
+        .fetch_all(&state.infra.pool)
         .await?;
-        items.push(json!({
-            "id": row.id, "name": row.name, "position": row.position, "count": count,
-        }));
-    }
+    let items = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.row.id,
+                "name": row.row.name,
+                "position": row.row.position,
+                "count": row.chat_count,
+            })
+        })
+        .collect();
     Ok(ok_list(items))
 }
 

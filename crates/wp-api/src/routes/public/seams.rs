@@ -220,7 +220,15 @@ pub trait Settings: Send + Sync {
 pub trait People: Send + Sync {
     /// The context, or the empty one when a read failed — a failed read means OFF, never
     /// stale personal text fed to a model as instructions.
-    fn context(&self, user_id: String) -> BoxFuture<'_, PersonContext>;
+    ///
+    /// `personalize == Some(false)` needs **skills only**: the assembler suppresses the
+    /// person blocks and quick answers, while skills still apply. `None` and `Some(true)`
+    /// load the full context.
+    fn context(
+        &self,
+        user_id: String,
+        personalize: Option<bool>,
+    ) -> BoxFuture<'_, PersonContext>;
 }
 
 /// Everything a public handler may need from storage.

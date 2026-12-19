@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use sqlx::PgPool;
@@ -37,10 +37,8 @@ use crate::startup::Config;
 use crate::state::{
     AdminState, AppState, AuthState, FeatureState, InfraState, ProviderState,
 };
-use crate::wiring::cache_store::SqlCacheStore;
 use crate::wiring::chat_executor::RouterChatExecutor;
 use crate::wiring::mcp_http::ReqwestTransportClient;
-use crate::wiring::replay_store::SqlReplayStore;
 use crate::wiring::routing::PgAccountPool;
 use crate::wiring::search_http::SearchHttpClient;
 use crate::wiring::setting_store::PgSettingStore;
@@ -52,11 +50,15 @@ use crate::wiring::webhook_http::WebhookClient;
 /// `wp_db::build` uses `connect_lazy_with`, so this allocates and parses the URL and
 /// opens nothing. A test that awaited a query would fail — and none does.
 pub(crate) fn lazy_pool() -> PgPool {
-    wp_db::build(
-        "postgres://waypoint@127.0.0.1:1/waypoint",
-        &wp_db::PoolSettings::default(),
-    )
-    .expect("a parseable URL builds a lazy pool")
+    // Every personal-surface coverage fire reaches a missing database and waits for
+    // the production acquire timeout (5 s each). Offline tests must fail in
+    // milliseconds; the connection still never succeeds.
+    let settings = wp_db::PoolSettings {
+        acquire_timeout: Duration::from_millis(50),
+        ..wp_db::PoolSettings::default()
+    };
+    wp_db::build("postgres://waypoint@127.0.0.1:1/waypoint", &settings)
+        .expect("a parseable URL builds a lazy pool")
 }
 
 /// A session store that answers from memory.
@@ -199,12 +201,14 @@ pub(crate) fn state_with(audit: Arc<dyn AuditSink>) -> AppState {
             router,
             observer,
             pool: pool_source.clone(),
+            catalog_cache: Arc::new(crate::wiring::catalog_cache::CatalogCache::new(
+                config.catalog_ttl_ms,
+            )),
         },
         features: FeatureState {
             chat,
             tools: Arc::new(GatewayToolRunner::without_servers(sandbox.clone(), search.clone())),
-            cache: Arc::new(SqlCacheStore::new(pool.clone())),
-            replay: Arc::new(SqlReplayStore::new(pool.clone())),
+
             sandbox,
             search,
             webhooks: Arc::new(WebhookClient::new()),
@@ -216,8 +220,14 @@ pub(crate) fn state_with(audit: Arc<dyn AuditSink>) -> AppState {
             settings_env,
             setting_store: Arc::new(Mutex::new(PgSettingStore::new(pool.clone()))),
             spend: Arc::new(crate::wiring::spend_source::SpendReader::new(pool.clone())),
+            budgets: Arc::new(crate::wiring::budget::BudgetService::new(
+                Arc::new(crate::wiring::budget::NoBudgets),
+                Arc::new(crate::wiring::spend_source::SpendReader::new(pool.clone())),
+            )),
+            prices: Arc::new(crate::wiring::price_cache::PriceCache::seeded(Vec::new())),
             quota: Arc::new(crate::wiring::quota_reader::HttpQuotaReader::new()),
             rows: Arc::new(crate::wiring::row_sink::PgRowSink::new(pool.clone())),
+            row_queue: None,
             catalog: Arc::new(crate::wiring::catalog_source::HttpCatalogSource::new()),
             clock: crate::wiring::clock::admin_clock(),
             benches,
@@ -316,4 +326,5 @@ pub(crate) fn access_token(
         .expect("claims serialize");
     wp_auth::jwt::sign(&state.auth.secret, &payload)
 }
+
 

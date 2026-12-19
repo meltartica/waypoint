@@ -29,8 +29,8 @@ pub fn spec() -> ProviderSpec {
             "OpenCode Go",
             "https://opencode.ai/zen/go/v1",
         )],
-        models_url: None,
-        discovery: DiscoveryKind::Custom,
+        models_url: Some("https://opencode.ai/zen/go/v1/models".to_owned()),
+        discovery: DiscoveryKind::Bearer { path: None },
         quota: Some(QuotaSource::OpencodeGo),
         capabilities: ProviderCapabilities::new(true, true, true),
     }

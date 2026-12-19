@@ -125,8 +125,9 @@ fn every_catalogue_envelope_is_read() {
     );
 }
 
-/// A row is dropped only when the provider says it cannot serve: an absent entitlement
-/// signal is not evidence either way, and guessing would hide a working model.
+/// A row is dropped only when the provider says it cannot serve: visibility is UI placement
+/// (Codex free accounts answer `visibility: "hide"` rows), and an absent entitlement signal
+/// is not evidence either way.
 #[test]
 fn a_row_the_provider_calls_unusable_is_dropped() {
     let payload = json!([{
@@ -145,7 +146,10 @@ fn a_row_the_provider_calls_unusable_is_dropped() {
         "id": "gpt-4o"
     }]);
     let ids = catalogue_ids(&payload);
-    assert_eq!(ids, vec!["chat".to_string(), "gpt-4o".to_string()]);
+    assert_eq!(
+        ids,
+        vec!["hidden".to_string(), "chat".to_string(), "gpt-4o".to_string()]
+    );
 }
 
 /// The disabled filter is about opting in, and a declarative discovery kind has no shape to

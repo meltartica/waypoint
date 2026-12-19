@@ -7,13 +7,15 @@
 //!
 //! ## All four steps are real
 //!
+//! - `migrate_schema` applies the migrations embedded in `wp-db`, and is the only fatal
+//!   step: roles seeding, the settings snapshot and every loop read a table, so a schema
+//!   this build cannot apply ends the boot instead of turning every request into `column
+//!   does not exist`.
 //! - `ensure_system_roles` seeds the three built-in roles through
 //!   [`crate::wiring::role_seed`]. Without it a fresh database has a `roles` table and no
 //!   rows, and because registration refuses once any user exists the instance has no way
 //!   in. A failure is reported, never fatal: a database blip must not become a crash loop
 //!   when the next boot retries.
-//! - `start_replica_loops` starts the prompt-cache sweep, which belongs to whichever
-//!   process serves requests (**not** to the worker, whose cache nobody reads).
 //! - `load_instance_settings` reads `system_settings` into the snapshot, so an operator's
 //!   stored value wins over the environment default it was seeded from. A read failure
 //!   keeps the environment defaults in force and reports `0`, which is visible in the boot
@@ -81,6 +83,34 @@ impl BootSteps {
 }
 
 impl BootHooks for BootSteps {
+    fn migrate_schema(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // A transaction-mode pooler cannot run this: the migrator takes a session-scoped
+            // advisory lock and applies DDL. With the `pooling` profile the app talks to
+            // pgbouncer, so `WAYPOINT_DIRECT_DATABASE_URL` names Postgres itself and the
+            // migration borrows exactly one connection from it and gives it back.
+            let direct = self
+                .state
+                .as_ref()
+                .and_then(|state| state.infra.config.direct_database_url.clone());
+            match direct {
+                Some(url) => {
+                    let settings = wp_db::PoolSettings {
+                        max_connections: 1,
+                        ..wp_db::PoolSettings::for_mode(wp_db::PoolMode::Direct)
+                    };
+                    let pool = wp_db::build(&url, &settings).map_err(|err| err.to_string())?;
+                    let outcome = wp_db::pool::migrate(&pool).await.map_err(|err| err.to_string());
+                    pool.close().await;
+                    outcome
+                }
+                None => wp_db::pool::migrate(&self.pool)
+                    .await
+                    .map_err(|err| err.to_string()),
+            }
+        })
+    }
+
     fn ensure_system_roles(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let report = crate::wiring::role_seed::seed(&self.pool).await?;
@@ -97,29 +127,6 @@ impl BootHooks for BootSteps {
         })
     }
 
-    fn start_replica_loops(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            let Some(state) = self.state.clone() else {
-                tracing::warn!("no state to start the per-replica loops over");
-                return;
-            };
-            let loop_name = "cache";
-            let every = jobs::cache::EVERY;
-            let first = jobs::cache::FIRST;
-            tokio::spawn(async move {
-                let mut ticker = tokio::time::interval_at(
-                    tokio::time::Instant::now() + first,
-                    every,
-                );
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    ticker.tick().await;
-                    let swept = jobs::cache::tick(&state).await;
-                    tracing::debug!(loop_name, swept, "the prompt-cache sweep finished");
-                }
-            });
-        })
-    }
 
     fn load_instance_settings(&self) -> BoxFuture<'_, usize> {
         Box::pin(async move {

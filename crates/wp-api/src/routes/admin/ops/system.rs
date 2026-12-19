@@ -53,7 +53,7 @@ pub(crate) async fn capabilities(who: Who) -> Reply {
     })))
 }
 
-const BUDGET_KEY: &str = "gateway.instanceBudget";
+const BUDGET_KEY: &str = crate::wiring::budget::INSTANCE_BUDGET_KEY;
 const UPSERT: &str = "INSERT INTO system_settings (key, value, updated_at) VALUES ($1,$2, now()) \
                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()";
 
@@ -89,6 +89,7 @@ pub(crate) async fn instance_cap(
                 }))
                 .execute(&state.infra.pool)
                 .await?;
+            state.admin.budgets.invalidate().await;
             Ok(who.acted(ok(body)))
         }
         Ok(None) => {
@@ -96,6 +97,7 @@ pub(crate) async fn instance_cap(
                 .bind(BUDGET_KEY)
                 .execute(&state.infra.pool)
                 .await?;
+            state.admin.budgets.invalidate().await;
             Ok(who.acted(ok(Value::Null)))
         }
         Err(err) => Err(ApiError::from(err)),

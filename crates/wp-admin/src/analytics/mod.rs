@@ -26,7 +26,10 @@ pub mod tokens;
 use chrono::{Duration, NaiveDateTime};
 
 pub use csv::{csv_header, csv_row, csv_value, export_columns, ExportKind};
-pub use requests::{shape_page, LoggedRequest, NameIndex, RequestItem, RequestPage};
+pub use requests::{
+    shape_page, Cursor, CursorDirection, LoggedRequest, NameIndex, PageMeta, RequestItem,
+    RequestPage, TOTAL_CAP,
+};
 pub use tokens::{cache_read_share, totals, Totals};
 
 /// A window selector for usage.

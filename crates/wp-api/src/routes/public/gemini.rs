@@ -107,7 +107,7 @@ pub async fn generate(
 
     let personalize = body.get("personalize").and_then(Value::as_bool);
     let question = wp_features::person::last_user_text(&chat.messages);
-    let context = seams.people.context(caller.user_id.clone()).await;
+    let context = seams.people.context(caller.user_id.clone(), personalize).await;
     let personal = wp_features::person::personal_prompt(&context, &question, personalize);
     if let Some(direct) = &personal.direct {
         return direct_answer(&chat, &direct.body, path.method);
@@ -167,15 +167,9 @@ fn direct_answer(chat: &wp_types::ChatRequest, body: &str, method: gemini::Metho
 /// `GET /v1beta/models` — the Gemini-shaped listing. Public, like `/v1/models`.
 pub async fn list_models(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let seams = request_seams(&state, &request);
-    let stored = seams.settings.rows().await;
-    let aliases = stored
-        .as_ref()
-        .and_then(|rows| rows.get(wp_admin::catalog::aliases::SETTING_KEY))
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let _ = aliases;
-    let pool = state.providers.pool.accounts(None).await;
-    let models: Vec<Value> = pool
+    let listing = super::models::cached_listing(&state, &seams).await;
+    let mut models: Vec<Value> = listing
+        .accounts
         .iter()
         .flat_map(|account| {
             account.models.iter().map(move |model| {
@@ -183,11 +177,32 @@ pub async fn list_models(State(state): State<Arc<AppState>>, request: Request) -
                     "name": format!("models/{model}"),
                     "displayName": model,
                     "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
-                    "provider": account.account.provider.as_str(),
+                    "provider": account.provider.as_str(),
                 })
             })
         })
         .collect();
+    for alias in listing.aliases.iter().filter(|alias| alias.enabled) {
+        let target = listing
+            .catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.id == alias.target);
+        let described = alias.description.as_deref().filter(|text| !text.is_empty());
+        let mut entry = json!({
+            "name": format!("models/{}", alias.alias),
+            "displayName": described
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{} ({})", alias.alias, alias.target)),
+            "inputTokenLimit": target.and_then(|entry| entry.context_limit).unwrap_or(0),
+            "outputTokenLimit": target.and_then(|entry| entry.output_limit).unwrap_or(0),
+            "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+        });
+        if let Some(description) = described {
+            entry["description"] = json!(description);
+        }
+        models.push(entry);
+    }
     let _: ProviderName = ProviderName::Google;
     Json(json!({ "models": models })).into_response()
 }

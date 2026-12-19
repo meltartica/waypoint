@@ -42,6 +42,20 @@ async fn main() -> ExitCode {
     serve(state, config, background).await
 }
 
+/// The pool shape the deployment asked for.
+///
+/// `WAYPOINT_POOL_MODE=pgbouncer` turns the prepared-statement cache off, because a
+/// transaction-mode pooler hands a client a different server session between statements and
+/// a cached statement is then either missing or already taken. `DATABASE_POOL_MAX` is the
+/// ceiling this process holds; replicas x this has to fit inside Postgres's
+/// `max_connections`.
+fn pool_settings(config: &Config) -> wp_db::PoolSettings {
+    wp_db::PoolSettings {
+        max_connections: config.pool_max,
+        ..wp_db::PoolSettings::for_mode(config.pool_mode)
+    }
+}
+
 /// Everything that must succeed before a single request is answered.
 ///
 /// `None` means a precondition failed and has already been logged. Returning the state
@@ -61,7 +75,7 @@ async fn prepare(
         tracing::error!("set WAYPOINT_DATABASE_URL (or DATABASE_URL) to a postgres:// URL");
         return None;
     };
-    let pool = match wp_db::build(&url, &wp_db::PoolSettings::default()) {
+    let pool = match wp_db::build(&url, &pool_settings(config)) {
         Ok(pool) => pool,
         Err(err) => {
             tracing::error!("the database URL is not usable: {err}");
@@ -80,6 +94,13 @@ async fn prepare(
     // The order is load-bearing and lives in `startup::boot`.
     let hooks = BootSteps::from_state(&state);
     let report = boot(&hooks, config.role).await;
+    if let Some(error) = &report.schema_error {
+        // Fatal on purpose: a schema this build cannot apply fails every query and every
+        // request with `column does not exist`, which reads as a broken application rather
+        // than a migration that did not run. The exit lets compose restart and retry.
+        tracing::error!(%error, "the database schema could not be migrated");
+        return None;
+    }
     if let Some(error) = &report.roles_error {
         // Best effort: a fresh database with no roles still serves, and the next boot
         // retries. Stopping here turns a transient blip into a crash loop.
@@ -152,9 +173,12 @@ async fn serve(
         });
 
     // This process's job on the way out is to stop accepting, stop the timers and say so.
-    // The usage and audit queues are drained by whatever else is still running.
+    // The audit sink flushes on its own; usage rows queued on the tail are drained here.
     if let Some(background) = background {
         background.stop();
+    }
+    if let Some(queue) = &state.admin.row_queue {
+        queue.shutdown().await;
     }
     tracing::info!("shutting down");
     ExitCode::SUCCESS
@@ -271,4 +295,23 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     tracing::info!("a shutdown signal arrived");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pooling profile exists because a transaction-mode pooler cannot keep a prepared
+    /// statement, and a direct connection wants the cache. Getting this backwards is
+    /// "prepared statement already exists" under load, not a failed start.
+    #[test]
+    fn the_pool_mode_decides_the_statement_cache() {
+        let mut config = Config::for_tests();
+        config.pool_max = 4;
+        assert!(pool_settings(&config).statement_cache.capacity() > 0);
+        assert_eq!(pool_settings(&config).max_connections, 4);
+
+        config.pool_mode = wp_db::PoolMode::Pgbouncer;
+        assert_eq!(pool_settings(&config).statement_cache.capacity(), 0);
+    }
 }
