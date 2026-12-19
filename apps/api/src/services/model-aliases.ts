@@ -91,12 +91,19 @@ export function parseAliases(stored: unknown): ModelAlias[] {
 
 const TTL_MS = Number(process.env.MODEL_ALIAS_TTL_MS ?? 10_000);
 let cached: { aliases: Map<string, ModelAlias>; at: number } | null = null;
+let revision = 0;
+
+/** Bumped on every alias write so derived response caches can key on it. */
+export function modelAliasRevision(): number {
+  return revision;
+}
 
 function index(aliases: ModelAlias[]): Map<string, ModelAlias> {
   return new Map(aliases.map((a) => [a.alias.toLowerCase(), a]));
 }
 
 export function invalidateModelAliases(): void {
+  revision++;
   cached = null;
 }
 

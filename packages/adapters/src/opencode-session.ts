@@ -1,3 +1,10 @@
+/**
+ * OpenCode Go/Zen client identity and session headers.
+ *
+ * Mirrors OpenCode's `session/model-request.ts`: a stable `ses_<12hex><14base62>`
+ * session id on three affinity headers, the exact desktop User-Agent and client
+ * header, project header, and the literal `public` bearer for free Zen models.
+ */
 import { createHash } from "node:crypto";
 import type { ChatRequest } from "@waypoint/types";
 
@@ -7,12 +14,40 @@ import type { ChatRequest } from "@waypoint/types";
  * caches: https://opencode.ai/docs/go/#where-can-i-use-it
  */
 export const OPENCODE_SESSION_HEADER = "x-opencode-session";
+export const OPENCODE_SESSION_ID_HEADER = "x-opencode-session-id";
+export const OPENCODE_AFFINITY_HEADER = "x-session-affinity";
+export const OPENCODE_PROJECT_HEADER = "x-opencode-project";
+export const OPENCODE_ORG_HEADER = "x-opencode-org-id";
+export const OPENCODE_PROJECT = "global";
+
+/** The desktop client identity OpenCode Go/Zen greet with routing and limits. */
+export const OPENCODE_CLIENT_HEADER = "x-opencode-client";
+export const OPENCODE_CLIENT = "desktop";
+export const OPENCODE_USER_AGENT = "opencode/latest/2.6.4/desktop";
+export const OPENCODE_PUBLIC_KEY = "public";
+
+const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/** OpenCode ids are `ses_` + 12 lowercase hex chars + 14 base62 chars. */
+function sessionSuffix(digest: Buffer): string {
+  const hex = digest.subarray(0, 6).toString("hex");
+  let random = "";
+  for (let i = 6; i < 20; i++) random += BASE62[digest[i] % 62];
+  return hex + random;
+}
 
 /**
- * OpenCode asks clients to identify themselves instead of sending the generic
- * SDK user agent (the OpenAI SDK would report `OpenAI/JS <version>`).
+ * The OpenCode client uses the literal `public` key when no account is signed
+ * in; free Zen models accept that credential, while a service-account key is
+ * refused their quota. Paid models keep the account's real key.
  */
-export const WAYPOINT_USER_AGENT = "waypoint/1.0";
+export function isFreeOpenCodeModel(model: string): boolean {
+  return model.endsWith("-free") || model === "big-pickle" || model === "grok-code";
+}
+
+export function isFreeOpenCodeRequest(request: ChatRequest): boolean {
+  return isFreeOpenCodeModel(request.model);
+}
 
 /**
  * Derive a stable session id for a conversation.
@@ -28,8 +63,8 @@ export function opencodeSessionId(request: ChatRequest, scope = ""): string {
   const opening = request.messages.find((m) => m.role === "user")?.content ?? "";
   const digest = createHash("sha256")
     .update(`${scope}\u0000${system}\u0000${opening}`)
-    .digest("hex");
-  return `wp-${digest.slice(0, 32)}`;
+    .digest();
+  return `ses_${sessionSuffix(digest)}`;
 }
 
 /**
@@ -37,9 +72,16 @@ export function opencodeSessionId(request: ChatRequest, scope = ""): string {
  * `opencodeSessionId` for real conversations, or a one-off id for synthetic
  * probes (e.g. a model test) that are not part of a conversation.
  */
-export function opencodeHeaders(sessionId: string): Record<string, string> {
+export function opencodeHeaders(sessionId: string, orgId?: string | null): Record<string, string> {
   return {
+    "Accept": "*/*",
+    "User-Agent": OPENCODE_USER_AGENT,
+    "x-opencode-client": OPENCODE_CLIENT,
     [OPENCODE_SESSION_HEADER]: sessionId,
-    "User-Agent": WAYPOINT_USER_AGENT,
+    [OPENCODE_SESSION_ID_HEADER]: sessionId,
+    [OPENCODE_AFFINITY_HEADER]: sessionId,
+    "X-Session-Id": sessionId,
+    [OPENCODE_PROJECT_HEADER]: OPENCODE_PROJECT,
+    ...(orgId ? { [OPENCODE_ORG_HEADER]: orgId } : {}),
   };
 }

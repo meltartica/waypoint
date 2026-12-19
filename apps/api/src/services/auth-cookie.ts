@@ -51,7 +51,9 @@ function domainAttribute(): string {
   // A leading dot is the legacy spelling of "this domain and its subdomains"; browsers ignore
   // it, so it is stripped rather than rejected - an operator copying `.example.com` out of an
   // old document should not silently get a different scope.
-  return domain ? `; Domain=${domain.replace(/^\./, "")}` : "";
+  // Return a bare attribute fragment: the callers join with "; ", so a leading
+  // semicolon here produced `; ; Domain=...` and browsers dropped the Domain.
+  return domain ? `Domain=${domain.replace(/^\./, "")}` : "";
 }
 
 /**

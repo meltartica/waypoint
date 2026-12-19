@@ -105,6 +105,17 @@ export interface ProviderCapabilities {
   streamUsage: boolean;
 }
 
+/**
+ * Providers whose own `/models` lists only their first-party brand while the API
+ * also fronts other vendors named only by models.dev (Mistral serves DeepSeek/
+ * GLM/Zai ids its catalogue omits). Account-scoped providers (Codex, OpenCode
+ * Zen/Go) return their full entitlement list, so models.dev must not add ids
+ * there.
+ */
+export function catalogueIncludesModelsDevIds(provider: string): boolean {
+  return provider === "mistral";
+}
+
 export interface ProviderSpec {
   id: ProviderName;
   /** Shown in the dashboard. */

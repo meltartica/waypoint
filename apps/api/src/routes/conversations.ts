@@ -1,5 +1,5 @@
 /**
- * Conversations and saved prompts.
+ * Conversations, folders and messages.
  *
  * Everything here is scoped to the calling user. A conversation is private: the
  * `userId` filter is applied on every read **and** every write, so knowing an id
@@ -57,60 +57,9 @@ function folderItem(row: {
   };
 }
 
-// ─── Saved prompts ────────────────────────────────────────────────
-//
-// Registered BEFORE `/:id`. Hono dispatches to the first matching pattern, so a
-// wildcard declared earlier swallows these: `GET /prompts/all` would be read as
-// a conversation whose id is "prompts". This is the same ordering trap that made
-// `POST /mcp/check-all` answer 406 earlier in this project, and it is invisible
-// until the route is called.
-
-conversationRoutes.get("/prompts/all", async (c) => {
-  const userId = c.get("userId") as string;
-  const prompts = await prisma.savedPrompt.findMany({
-    where: { userId },
-    orderBy: { updatedAt: "desc" },
-  });
-  return c.json({ success: true, data: prompts });
-});
-
-conversationRoutes.post("/prompts/all", async (c) => {
-  const userId = c.get("userId") as string;
-  const body = await c.req.json().catch(() => ({}));
-  const parsed = z
-    .object({ title: z.string().min(1).max(120), body: z.string().min(1).max(20_000) })
-    .safeParse(body);
-
-  if (!parsed.success) {
-    return c.json(
-      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
-      400,
-    );
-  }
-
-  const prompt = await prisma.savedPrompt.create({
-    data: { userId, title: parsed.data.title, body: parsed.data.body },
-  });
-  return c.json({ success: true, data: prompt }, 201);
-});
-
-conversationRoutes.delete("/prompts/:promptId", async (c) => {
-  const userId = c.get("userId") as string;
-  const promptId = c.req.param("promptId");
-
-  const result = await prisma.savedPrompt.deleteMany({ where: { id: promptId, userId } });
-  if (result.count === 0) {
-    return c.json({ success: false, error: { code: "NOT_FOUND", message: "Prompt not found." } }, 404);
-  }
-  return c.json({ success: true });
-});
-
-// ─── Folders ──────────────────────────────────────────────────────
-//
-// Registered BEFORE `/:id`, for exactly the reason the prompts above are: Hono
-// dispatches to the first matching pattern, so `GET /conversations/folders`
-// declared after `GET /:id` would be read as one conversation whose id is
-// "folders" — a 404 that looks like a missing row rather than a routing mistake.
+// Registered BEFORE `/:id`: Hono dispatches to the first matching pattern, so
+// `GET /conversations/folders` declared after `GET /:id` would be read as one
+// conversation whose id is "folders" - a 404 that looks like a missing row.
 
 /** This user's folders, in the order they chose, each with its chat count. */
 conversationRoutes.get("/folders", async (c) => {

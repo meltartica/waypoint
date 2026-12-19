@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { Prisma } from "@prisma/client";
 import {
+  catalogueIncludesModelsDevIds,
   CODEX_CLIENT_VERSION,
   oauthManager,
   providerSpec,
@@ -259,41 +260,6 @@ providerRoutes.post("/:provider/models/sync", requirePermission("accounts.manage
       });
     }
 
-    /*
-     * CROSS-SYNC: the provider's own list and models.dev's are UNIONED, not replaced.
-     *
-     * The provider's `/models` lists what it serves under its own brand and never the ids it fronts
-     * for other vendors - Mistral returns 25, models.dev lists 58 for the same provider, and the
-     * difference is DeepSeek/GLM/Qwen. Writing only the API's 25 on every sync therefore DELETED the
-     * catalogue's ids from `Account.models` each time, which is the flicker: the list is right until
-     * a sync lands, then the models.dev-only ids vanish (and routing loses the account for them,
-     * because `capableAccounts` matches on this column).
-     *
-     * Price rows are the models.dev side of the join and are already vetted: `syncPrices` writes only
-     * what the catalogue knows. The union is stable in both directions - a price sync adds ids, a
-     * model sync keeps them.
-     */
-    const catalogIds = await prisma.modelPrice.findMany({
-      where: { provider: mappedProvider },
-      select: { model: true },
-    });
-    const merged = [...new Set([...models, ...catalogIds.map((row) => row.model)])];
-
-    // Save models to DB
-    await prisma.account.update({
-      where: { id: account.id },
-      data: { models: merged },
-    });
-
-    /*
-     * The catalogue is assembled FROM `Account.models`, so the write above makes it stale - and the
-     * page refetches immediately after a sync. Without this the response still came from the cached
-     * build, which filtered the just-synced ids out (it did not know them yet): the UI showed the
-     * PREVIOUS list right after syncing, and the new models appeared only once the TTL expired,
-     * which reads as "the sync did not save".
-     */
-    invalidateModelCatalog();
-
     // An empty result has two very different causes, and they were previously
     // indistinguishable: the provider listed nothing (or the response shape
     // changed), or it listed models the catalog cannot name. Only the second is
@@ -326,6 +292,23 @@ providerRoutes.post("/:provider/models/sync", requirePermission("accounts.manage
      * as the first, so pressing it again looked like it had done something. The honest answer for
      * unchanged data is "nothing new", and it is the one an operator checks a sync by.
      */
+    // Mistral resells DeepSeek/GLM ids that its own `/models` omits; extend its
+    // catalogue from the price snapshot. Account-scoped providers (Codex/OpenCode)
+    // keep exactly the ids their provider returned.
+    const catalogIds = catalogueIncludesModelsDevIds(provider)
+      ? await prisma.modelPrice.findMany({
+          where: { provider: mappedProvider },
+          select: { model: true },
+        })
+      : [];
+    const merged = [...new Set([...models, ...catalogIds.map((row) => row.model)])];
+    // Sync every account of this provider. The catalogue is assembled from
+    // Account.models, so invalidate after writing the final list.
+    await prisma.account.updateMany({
+      where: { provider },
+      data: { models: merged },
+    });
+    invalidateModelCatalog();
     const known = new Set(previous);
     const added = merged.filter((id) => !known.has(id));
 
@@ -653,10 +636,12 @@ async function fetchModelsFromProvider(account: ModelSourceAccount): Promise<Fet
           ? data.data
           : [];
     return rows
-      // `visibility: "hide"` marks a model the account may not route, and
-      // `supported_in_api: false` marks one that is not callable at all.
+      // `supported_in_api: false` is a hard "not callable" marker. Do NOT drop
+      // `visibility: "hide"` here: on live Codex free accounts hidden rows such
+      // as `gpt-5.6-terra` and `gpt-reserve` answer normally (probed 200 with a
+      // one-token completion). Visibility is UI placement, not entitlement; the
+      // model Check button is the only truthful entitlement probe.
       .filter((row) => {
-        if (String(row?.visibility ?? "").toLowerCase() === "hide") return false;
         if (row?.supported_in_api === false) return false;
         return true;
       })

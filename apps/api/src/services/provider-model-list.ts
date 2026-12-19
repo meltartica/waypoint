@@ -96,9 +96,9 @@ export async function listProviderModels(provider: string): Promise<{
     // fields and nothing else, and a disabled model has no catalog entry to
     // spread (see below), so both sources have to produce the same object.
     /*
-     * The union of what the account synced and what models.dev lists for this provider. The provider's
-     * own `/models` does not include the ids it fronts for other vendors (Mistral serves DeepSeek and
-     * Qwen ids that only models.dev knows about), and this page is where an operator looks for them.
+     * The catalog now holds only ids real accounts synced: the provider's own `/models` is the
+     * entitlement list, and models.dev supplies names/prices rather than extra ids no account can
+     * route.
      */
     const catalogIds = [...byId.keys()];
     const details: ProviderModelDetail[] = [...new Set([...syncedIds, ...catalogIds])]

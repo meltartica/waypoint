@@ -92,6 +92,16 @@ export interface OpenAICompatibleOptions {
    * that has both still spends the key first.
    */
   authToken?: (account: Account) => string | undefined;
+  /**
+   * Per-request bearer override. OpenCode's free Zen models use the literal
+   * `public` key from the official client, while paid models keep the account key.
+   */
+  apiKeyFor?: (request: ChatRequest, account: Account) => string | undefined;
+  /**
+   * OpenCode's own client does not send the OpenAI SDK's `x-stainless-*`
+   * fingerprint headers; stripping them keeps the spoof wire-identical.
+   */
+  stripSdkHeaders?: boolean;
 }
 
 export class OpenAICompatibleAdapter implements ProviderAdapter {
@@ -112,8 +122,20 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
 
   private client(request: ChatRequest, account: Account): OpenAI {
     const extra = this.options.headers?.(request, account);
+    const fetchImpl = this.options.stripSdkHeaders
+      ? (input: RequestInfo | URL, init?: RequestInit) => {
+          const headers = new Headers(init?.headers);
+          for (const name of [...headers.keys()]) {
+            if (name.toLowerCase().startsWith("x-stainless-")) headers.delete(name);
+          }
+          return fetch(input, { ...init, headers });
+        }
+      : undefined;
     return new OpenAI({
-      apiKey: this.options.authToken ? this.options.authToken(account) : account.apiKey ?? undefined,
+      apiKey:
+        this.options.apiKeyFor?.(request, account) ??
+        (this.options.authToken ? this.options.authToken(account) : account.apiKey ?? undefined),
+      ...(fetchImpl ? { fetch: fetchImpl as typeof fetch } : {}),
       ...(account.endpoint ?? this.options.defaultEndpoint
         ? { baseURL: account.endpoint ?? this.options.defaultEndpoint ?? undefined }
         : {}),

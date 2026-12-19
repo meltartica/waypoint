@@ -73,7 +73,6 @@ model User {
    */
   accountsCreated     Account[]            @relation("AccountCreatedBy")
   conversations       Conversation[]
-  savedPrompts        SavedPrompt[]
   conversationFolders ConversationFolder[]
   webhooks            Webhook[]
   loginTickets        LoginTicket[]
@@ -404,28 +403,6 @@ model ConversationMessage {
 
   @@index([conversationId, createdAt])
   @@map("conversation_messages")
-}
-
-/**
- * A reusable prompt, insertable into the composer.
- * `body` is the prompt text; `title` is what the picker shows. Kept per-user and
- * deliberately plain — a saved prompt is a snippet, not a template engine, and
- * adding variables would make the common case (paste a paragraph you reuse)
- * worse to author.
- */
-model SavedPrompt {
-  id     String @id @default(cuid())
-  userId String @map("user_id")
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  title String
-  body  String
-
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-
-  @@index([userId, updatedAt(sort: Desc)])
-  @@map("saved_prompts")
 }
 
 /**

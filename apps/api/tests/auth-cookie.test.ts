@@ -45,6 +45,7 @@ describe("refreshCookie", () => {
     expect(cookie.startsWith("wp_refresh=token-abc")).toBe(true);
     expect(attrs.Path).toBe("/api/auth");
     expect(attrs.Domain).toBe("wincs.dev");
+    expect(cookie).not.toContain("; ;");
     expect(attrs.HttpOnly).toBeDefined();
 
     delete process.env.AUTH_COOKIE_DOMAIN;

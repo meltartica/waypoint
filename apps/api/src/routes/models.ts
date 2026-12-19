@@ -1,8 +1,22 @@
+/**
+ * `GET /v1/models` — the public OpenAI-compatible listing.
+ *
+ * Owns the serialized response cache and its validators. It keys on the catalog
+ * and alias revisions (plus the catalog TTL), so the 43 KB JSON body is built
+ * once per cache generation and cloned as a string; `If-None-Match` answers 304.
+ */
 import { Hono } from "hono";
-import { buildModelCatalog, type CatalogEntry } from "../services/model-catalog.js";
-import { getAliases } from "../services/model-aliases.js";
+import { buildModelCatalog, modelCatalogRevision, type CatalogEntry } from "../services/model-catalog.js";
+import { aliasIndex, modelAliasRevision } from "../services/model-aliases.js";
+import { etagMatches, listingCacheControl, weakEtag } from "../services/http-cache.js";
 
 export const modelsRoutes = new Hono();
+
+const BODY_TTL_MS = Number(process.env.MODEL_CATALOG_TTL_MS ?? 10_000);
+const CACHE_CONTROL = listingCacheControl(BODY_TTL_MS);
+let bodyCache:
+  | { at: number; catalogRev: number; aliasRev: number; body: string; etag: string }
+  | null = null;
 
 // GET /v1/models — OpenAI-compatible model listing.
 //
@@ -11,45 +25,79 @@ export const modelsRoutes = new Hono();
 // to /v1/chat/completions. Built from the shared catalog so every protocol's
 // listing surface agrees.
 modelsRoutes.get("/models", async (c) => {
-  const catalog = await buildModelCatalog();
+  const catalogRev = modelCatalogRevision();
+  const aliasRev = modelAliasRevision();
+  const cached =
+    BODY_TTL_MS > 0 &&
+    bodyCache &&
+    bodyCache.catalogRev === catalogRev &&
+    bodyCache.aliasRev === aliasRev &&
+    Date.now() - bodyCache.at < BODY_TTL_MS
+      ? bodyCache
+      : null;
 
-  /*
-   * Aliases are LISTED here and only here.
-   *
-   * A client cannot use a name it cannot discover, and "so agents stop hardcoding
-   * model ids" only works if the agent can see the alias. They are kept out of the
-   * dashboard catalog (`buildModelCatalog`) because that catalog is also what
-   * pricing, capability narrowing and the models page read - an alias in there would
-   * be treated as a routable model with no price, and would appear as a second row
-   * for the same thing.
-   *
-   * `owned_by: "waypoint"` and the explicit `waypoint_alias` extension make them
-   * distinguishable from real models rather than looking like a provider's.
-   */
-  const aliases = (await getAliases()).filter((a) => a.enabled);
-  const aliasEntries: CatalogEntry[] = aliases.map((alias) => {
-    const target = catalog.find((entry) => entry.id === alias.target);
-    return {
-      // The alias name is what a client sends, so it is the `id`.
-      id: alias.alias,
-      object: "model",
-      created: target?.created ?? 0,
-      owned_by: "waypoint",
-      name: alias.description ?? `${alias.alias} (${alias.target})`,
-      description: alias.description ?? null,
-      // Capacity and pricing are the TARGET's, so a client sizing a request sees the
-      // real limits rather than nothing.
-      limit: target?.limit,
-      contextWindow: target?.contextWindow,
-      maxOutputTokens: target?.maxOutputTokens,
-      context_length: target?.context_length,
-      max_output_tokens: target?.max_output_tokens,
-      pricing: target?.pricing,
-      waypoint_alias: true,
-      waypoint_target: alias.target,
-      ...(alias.provider ? { waypoint_provider: alias.provider } : {}),
-    } as CatalogEntry;
-  });
+  let body: string;
+  let etag: string;
+  if (cached) {
+    ({ body, etag } = cached);
+  } else {
+    /*
+     * Aliases are listed only here: a client can send an alias only if it can
+     * discover it. They stay out of the dashboard catalog because that catalog
+     * drives pricing/routing and an alias there would appear as an unpriced model.
+     */
+    const catalog = await buildModelCatalog();
+    const aliases = Array.from((await aliasIndex()).values()).filter((a) => a.enabled);
+    const aliasEntries: CatalogEntry[] = aliases.map((alias) => {
+      const target = catalog.find((entry) => entry.id === alias.target);
+      return {
+        // The alias name is what a client sends, so it is the `id`.
+        id: alias.alias,
+        object: "model",
+        created: target?.created ?? 0,
+        owned_by: "waypoint",
+        name: alias.description ?? `${alias.alias} (${alias.target})`,
+        description: alias.description ?? null,
+        // Capacity and pricing are the TARGET's, so a client sizing a request sees the
+        // real limits rather than nothing.
+        limit: target?.limit,
+        contextWindow: target?.contextWindow,
+        maxOutputTokens: target?.maxOutputTokens,
+        context_length: target?.context_length,
+        max_output_tokens: target?.max_output_tokens,
+        pricing: target?.pricing,
+        waypoint_alias: true,
+        waypoint_target: alias.target,
+        ...(alias.provider ? { waypoint_provider: alias.provider } : {}),
+      } as CatalogEntry;
+    });
+    body = JSON.stringify({ object: "list", data: [...catalog, ...aliasEntries] });
+    etag = weakEtag(body);
+    const afterCatalogRev = modelCatalogRevision();
+    const afterAliasRev = modelAliasRevision();
+    if (
+      BODY_TTL_MS > 0 &&
+      afterCatalogRev === catalogRev &&
+      afterAliasRev === aliasRev
+    ) {
+      bodyCache = {
+        at: Date.now(),
+        catalogRev: afterCatalogRev,
+        aliasRev: afterAliasRev,
+        body,
+        etag,
+      };
+    }
+  }
 
-  return c.json({ object: "list", data: [...catalog, ...aliasEntries] });
+  const headers = {
+    "Content-Type": "application/json; charset=UTF-8",
+    "Cache-Control": CACHE_CONTROL,
+    "ETag": etag,
+    "Vary": "Accept-Encoding",
+  };
+  if (etagMatches(c.req.header("if-none-match"), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(body, { status: 200, headers });
 });

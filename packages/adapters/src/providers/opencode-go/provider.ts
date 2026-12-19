@@ -9,8 +9,9 @@ export const opencodeGoSpec: ProviderSpec = {
   credential: "api_key",
   defaultEndpoint: "https://opencode.ai/zen/go/v1",
   endpoints: [{ label: "OpenCode Go", url: "https://opencode.ai/zen/go/v1" }],
-  modelsUrl: null,
-  discovery: { kind: "custom" },
+  // Account-scoped list, same as Zen: never advertise models.dev's wider set.
+  modelsUrl: "https://opencode.ai/zen/go/v1/models",
+  discovery: { kind: "bearer" },
   /**
    * Go is the one OpenCode endpoint with a published remaining-allowance meter,
    * which is why the Quota page has a source for it and not for Zen.
@@ -24,8 +25,10 @@ export const opencodeGoSpec: ProviderSpec = {
       tools: true,
       vision: true,
       streamUsage: true,
-      headers: (request) =>
-        opencodeHeaders(opencodeSessionId(request, request.callerUserId ?? "")),
+      headers: (request, account) =>
+        opencodeHeaders(opencodeSessionId(request, request.callerUserId ?? ""), account.orgId),
+      apiKeyFor: (_request, account) => account.accessToken ?? account.apiKey ?? undefined,
+      stripSdkHeaders: true,
     }),
 };
 

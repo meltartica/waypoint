@@ -8,6 +8,11 @@ import { prisma } from "../services/prisma.js";
 import { invalidateBudgetCache } from "../services/budgets.js";
 import { auditFrom, diff } from "../services/audit.js";
 import { keyUsage, setGraceWindow } from "../services/key-usage.js";
+import {
+  budgetSchema,
+  createGatewayKeySchema,
+  describeIssues,
+} from "./gateway-key-schema.js";
 
 export const gatewayKeyRoutes = new Hono();
 
@@ -77,19 +82,6 @@ gatewayKeyRoutes.post("/gateway-keys/:id/grace", authMiddleware, requirePermissi
   return c.json({ success: true, data: { previousKeyExpiresAt: expiresAt } });
 });
 
-/**
- * A spend cap as this surface accepts it.
- *
- * `period` and `action` have defaults so a caller that only knows the number gets
- * the conservative reading (block, per calendar month) rather than an unbounded
- * one. `limitUsd` is required and must be positive: a limit of 0 has two plausible
- * meanings and is therefore rejected by `parseBudget` on the way back out.
- */
-const budgetSchema = z.object({
-  limitUsd: z.number().positive().max(1_000_000),
-  period: z.enum(["day", "month", "total"]).default("month"),
-  action: z.enum(["warn", "block"]).default("block"),
-});
 
 // Generate a random API key with prefix
 function generateKey(): { key: string; prefix: string; hash: string } {
@@ -140,35 +132,10 @@ gatewayKeyRoutes.post("/gateway-keys", authMiddleware, requirePermission("keys.m
   const userId = c.get("userId") as string;
   const body = await c.req.json();
 
-  const schema = z.object({
-    name: z.string().min(1).max(100),
-    active: z.boolean().default(true),
-    allowedModels: z.union([z.literal("all"), z.array(z.string())]).default("all"),
-    maxSessions: z.number().int().min(0).default(0),
-    rateLimits: z.object({
-      requests: z.number().int().min(1),
-      window: z.string(), // "1s", "1m", "1h", "1d"
-    }).nullable().optional(),
-    schedule: z.object({
-      enabled: z.boolean(),
-      hours: z.tuple([z.number().int().min(0).max(23), z.number().int().min(0).max(23)]),
-      days: z.array(z.number().int().min(0).max(6)),
-    }).nullable().optional(),
-    noLog: z.boolean().default(false),
-    /// Let requests through this key use MCP tools without sending `mcp: true`.
-    mcpDefault: z.boolean().default(false),
-    autoResolve: z.boolean().default(false),
-    configManage: z.boolean().default(false),
-    allowedConnections: z.union([z.literal("all"), z.array(z.string())]).default("all"),
-    /// Spend cap for calls made with this key. Absent means no cap at all.
-    budget: budgetSchema.optional(),
-    expiresAt: z.string().datetime().nullable().optional(),
-  });
-
-  const parsed = schema.safeParse(body);
+  const parsed = createGatewayKeySchema.safeParse(body);
   if (!parsed.success) {
     return c.json(
-      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      { success: false, error: { code: "VALIDATION_ERROR", message: describeIssues(parsed.error) } },
       400,
     );
   }
@@ -276,7 +243,7 @@ gatewayKeyRoutes.patch("/gateway-keys/:id", authMiddleware, requirePermission("k
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     return c.json(
-      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
+      { success: false, error: { code: "VALIDATION_ERROR", message: describeIssues(parsed.error) } },
       400,
     );
   }

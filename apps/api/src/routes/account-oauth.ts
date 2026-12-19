@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
 import {
+  bodyContentType,
   deviceRequestBody,
   flowFor,
   parseDeviceResponse,
@@ -58,7 +59,7 @@ accountOAuthRoutes.post("/:provider/account/start", authMiddleware, async (c) =>
   try {
     const response = await fetch(flow.deviceEndpoint, {
       method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      headers: { "content-type": bodyContentType(flow), accept: "application/json" },
       body: deviceRequestBody(flow),
       signal: AbortSignal.timeout(15_000),
     });
@@ -112,7 +113,7 @@ accountOAuthRoutes.post("/:provider/account/poll", authMiddleware, async (c) => 
   try {
     const response = await fetch(flow.tokenEndpoint, {
       method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      headers: { "content-type": bodyContentType(flow), accept: "application/json" },
       body: pollRequestBody(flow, deviceCode),
       signal: AbortSignal.timeout(15_000),
     });
@@ -131,10 +132,11 @@ accountOAuthRoutes.post("/:provider/account/poll", authMiddleware, async (c) => 
     }
 
     /*
-     * The organization is not derivable from the token, and Mistral's API requires it on every
-     * call. A failure here is not a failed sign-in: a personal account has no organizations, so the
-     * account is still created and the header is simply not sent.
+     * The organization is not derivable from the token for Mistral (fetched from the
+     * workspaces endpoint) or already returned as `org_id` by OpenCode's device grant.
+     * A failure here is not a failed sign-in: a personal account has no organizations.
      */
+    let organizationId = tokens.orgId ?? null;
     if (flow.workspacesUrl) {
       const idToken = tokens.idToken ?? tokens.accessToken;
       const workspaces = await fetch(flow.workspacesUrl, {
@@ -143,15 +145,12 @@ accountOAuthRoutes.post("/:provider/account/poll", authMiddleware, async (c) => 
       })
         .then((res) => res.json())
         .catch(() => null);
-      const { organizationId } = parseWorkspaces(workspaces);
-      const saved = await saveAccount(flow, c.get("userId") as string, tokens);
-      if (organizationId) {
-        await prisma.account.update({ where: { id: saved.accountId }, data: { orgId: organizationId } });
-      }
-      return c.json({ success: true, data: { status: "complete", accountId: saved.accountId } });
+      organizationId = parseWorkspaces(workspaces).organizationId;
     }
-
     const saved = await saveAccount(flow, c.get("userId") as string, tokens);
+    if (organizationId) {
+      await prisma.account.update({ where: { id: saved.accountId }, data: { orgId: organizationId } });
+    }
     return c.json({ success: true, data: { status: "complete", accountId: saved.accountId } });
   } catch (err: any) {
     return c.json(
@@ -212,6 +211,7 @@ accountOAuthRoutes.post("/:provider/account/renew", async (c) => {
       accessToken: bearer,
       refreshToken: tokens.refreshToken ?? account.refreshToken,
       tokenExpiresAt: tokens.expiresAt,
+      ...(tokens.orgId ? { orgId: tokens.orgId } : {}),
     },
     select: { id: true, tokenExpiresAt: true },
   });

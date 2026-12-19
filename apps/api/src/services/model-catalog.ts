@@ -39,6 +39,11 @@ const inFlight = new Map<VisibilityFilter, Promise<CatalogEntry[]>>();
 /** Bumped on invalidation, so a build that raced a write cannot win. */
 let generation = 0;
 
+/** Bumped by every invalidation so derived response caches can key on it. */
+export function modelCatalogRevision(): number {
+  return generation;
+}
+
 /** `0` disables the cache, which is also the escape hatch for a bug hunt. */
 const CACHE_ENABLED = Number(process.env.MODEL_CATALOG_TTL_MS ?? 10_000) > 0;
 
@@ -244,7 +249,8 @@ async function buildModelCatalogUncached(surface: VisibilityFilter): Promise<Cat
     byProvider.set(account.provider, set);
   }
 
-  // models.dev is a SOURCE of ids too, not only of prices - see `catalog-model-ids.ts`.
+  // Only Mistral (resold DeepSeek/GLM ids its `/models` omits) extends from models.dev;
+  // account-scoped providers like Codex/Zen/Go keep only their fetched entitlement list.
   await addCatalogModelIds(byProvider);
 
   const wanted: { id: string; provider: string }[] = [];

@@ -67,8 +67,8 @@ export const CLIENT_PROFILES: ClientProfile[] = [
     id: "opencode",
     label: "OpenCode",
     hint: "For OpenCode Zen and OpenCode Go endpoints.",
-    userAgent: "opencode/{version}",
-    version: "2.4.5",
+    userAgent: "opencode/latest/{version}/desktop",
+    version: "2.6.4",
   },
 ];
 

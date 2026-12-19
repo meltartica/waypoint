@@ -1,11 +1,7 @@
 export { OpenAICompatibleAdapter } from "./openai-compatible.js";
 export type { OpenAICompatibleOptions } from "./openai-compatible.js";
 
-export {
-  PROVIDER_SPECS,
-  PROVIDER_SPECS_BY_ID,
-  providerSpec,
-} from "./providers/index.js";
+export { PROVIDER_SPECS, PROVIDER_SPECS_BY_ID, providerSpec } from "./providers/index.js";
 export type {
   CredentialKind,
   DiscoveryKind,
@@ -15,7 +11,7 @@ export type {
   ProviderSpec,
   QuotaSource,
 } from "./provider-spec.js";
-export { toCatalogEntry } from "./provider-spec.js";
+export { catalogueIncludesModelsDevIds, toCatalogEntry } from "./provider-spec.js";
 
 // The four adapters that keep their own implementation. Everything OpenAI-shaped
 // is built by `OpenAICompatibleAdapter` from a spec instead.
@@ -30,8 +26,18 @@ export {
 } from "./providers/codex/adapter.js";
 
 export {
+  OPENCODE_AFFINITY_HEADER,
+  OPENCODE_CLIENT,
+  OPENCODE_CLIENT_HEADER,
+  OPENCODE_ORG_HEADER,
+  OPENCODE_PROJECT,
+  OPENCODE_PROJECT_HEADER,
+  OPENCODE_PUBLIC_KEY,
   OPENCODE_SESSION_HEADER,
-  WAYPOINT_USER_AGENT,
+  OPENCODE_SESSION_ID_HEADER,
+  OPENCODE_USER_AGENT,
+  isFreeOpenCodeModel,
+  isFreeOpenCodeRequest,
   opencodeSessionId,
   opencodeHeaders,
 } from "./opencode-session.js";

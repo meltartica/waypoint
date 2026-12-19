@@ -27,7 +27,7 @@ describe("resolution", () => {
     const vibe = resolveClientProfile({ clientProfile: "mistral-vibe" });
     expect(vibe.userAgent).toBe("mistral-client-python/Mistral-Vibe/3.2.0");
     const opencode = resolveClientProfile({ clientProfile: "opencode" });
-    expect(opencode.userAgent).toBe("opencode/2.4.5");
+    expect(opencode.userAgent).toBe("opencode/latest/2.6.4/desktop");
     /*
      * A template with no `version` would go out as a literal `{version}` to the vendor, which
      * is a 401 nobody would trace back to this file. The registry keeps `{version}` in the
@@ -52,7 +52,7 @@ describe("precedence, which is where a spoof breaks authentication", () => {
 
   test("the profile beats a caller's custom header", () => {
     const merged = withCustomHeaders({}, account)!;
-    expect(merged["User-Agent"]).toBe("opencode/2.4.5");
+    expect(merged["User-Agent"]).toBe("opencode/latest/2.6.4/desktop");
     // The profile IS the identity being asked for; a tenant header must not outrank it.
     expect(merged["X-Tenant"]).toBe("acme");
   });
@@ -73,7 +73,7 @@ describe("precedence, which is where a spoof breaks authentication", () => {
 
   test("the inline form (fetch call sites) behaves the same way", () => {
     const merged = withCustomHeadersInline({ Accept: "text/event-stream" }, { clientProfile: "opencode" });
-    expect(merged["User-Agent"]).toBe("opencode/2.4.5");
+    expect(merged["User-Agent"]).toBe("opencode/latest/2.6.4/desktop");
     expect(merged.Accept).toBe("text/event-stream");
   });
 

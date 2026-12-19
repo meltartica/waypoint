@@ -33,21 +33,25 @@ describe("the flows this deployment offers", () => {
     expect(flow?.bearer).toBe("id_token");
   });
 
-  test("OpenCode is offered only when the deployment configures it", () => {
-    // No public authorization server exists for it, so there is nothing to hardcode - the same
-    // rule as SSO: unconfigured is a missing button, never a locked door.
-    expect(flowFor("opencode")).toBeNull();
-
-    process.env.OPENCODE_OAUTH_DEVICE_URL = "https://example.test/device";
-    process.env.OPENCODE_OAUTH_TOKEN_URL = "https://example.test/token";
-    process.env.OPENCODE_OAUTH_CLIENT_ID = "opencode-cli";
-    expect(flowFor("opencode")?.bearer).toBe("access_token");
-    expect(providerOAuthFlows().map((f) => f.provider)).toEqual(["mistral", "opencode"]);
-
-    delete process.env.OPENCODE_OAUTH_DEVICE_URL;
-    delete process.env.OPENCODE_OAUTH_TOKEN_URL;
-    delete process.env.OPENCODE_OAUTH_CLIENT_ID;
-    expect(flowFor("opencode")).toBeNull();
+  test("OpenCode's published device flow is available for both OpenCode providers", () => {
+    for (const provider of ["opencode_zen", "opencode_go"]) {
+      const flow = flowFor(provider);
+      expect(flow?.deviceEndpoint).toBe("https://opencode.ai/console/auth/device/code");
+      expect(flow?.tokenEndpoint).toBe("https://opencode.ai/console/auth/device/token");
+      expect(flow?.clientId).toBe("opencode-cli");
+      expect(flow?.bearer).toBe("access_token");
+      expect(flow?.json).toBe(true);
+    }
+    expect(providerOAuthFlows().map((f) => f.provider)).toEqual([
+      "mistral",
+      "opencode_zen",
+      "opencode_go",
+    ]);
+    const body = JSON.parse(deviceRequestBody(flowFor("opencode_zen")!));
+    expect(body).toEqual({ client_id: "opencode-cli", supports_org_scope: true });
+    const poll = JSON.parse(pollRequestBody(flowFor("opencode_zen")!, "dev-1"));
+    expect(poll.grant_type).toBe("urn:ietf:params:oauth:grant-type:device_code");
+    expect(poll.device_code).toBe("dev-1");
   });
 
   test("an unknown provider has no flow", () => {
@@ -99,6 +103,7 @@ describe("parsing the answers", () => {
     expect(tokens.idToken).toBe("id");
     expect(tokens.expiresAt).toBe(Math.floor(now / 1000) + 3600);
     expect(parseTokenResponse({ access_token: "a" }, now).expiresAt).toBeNull();
+    expect(parseTokenResponse({ access_token: "a", org_id: "wrk_1" }).orgId).toBe("wrk_1");
   });
 
   test("pending is an error FIELD with no tokens, not a failed parse", () => {

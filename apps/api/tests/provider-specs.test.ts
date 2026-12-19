@@ -118,7 +118,7 @@ test("a discovery dialect that needs a path has one", () => {
       expect(`${spec.id}:${spec.discovery.path.length > 0}`).toBe(`${spec.id}:true`);
     }
     if (spec.discovery.kind !== "custom") {
-      // A dialect is only usable if there is somewhere to send it.
+      // `discovery: bearer` requires a URL; `custom` providers handle their own.
       expect(`${spec.id}:${spec.modelsUrl !== null}`).toBe(`${spec.id}:true`);
     }
   }

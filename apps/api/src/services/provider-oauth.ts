@@ -38,6 +38,10 @@ export interface ProviderOAuthFlow {
   workspacesUrl?: string;
   /** Which credential the adapter will send as the bearer. */
   bearer: "id_token" | "access_token";
+  /** OpenCode's Console speaks JSON on the device/token endpoints, not form bodies. */
+  json?: boolean;
+  /** Extra fields OpenCode requires on the device request (`supports_org_scope`). */
+  deviceExtra?: Record<string, string | boolean>;
 }
 
 const MISTRAL_DEFAULT_ISSUER = "https://auth.mistral.ai";
@@ -59,41 +63,51 @@ function mistralFlow(): ProviderOAuthFlow {
 }
 
 /**
- * OpenCode's flow, from the deployment.
- *
- * Their CLI discovers the authorization endpoint from their API per integration, so there is
- * nothing to hardcode: an operator who has the values sets all three, and the button appears.
+ * OpenCode's published device flow (`anomalyco/opencode`: client_id
+ * `opencode-cli`, JSON bodies, `supports_org_scope: true`, response carries
+ * `org_id`). Offered for both OpenCode providers; env overrides remain.
  */
-function opencodeFlow(): ProviderOAuthFlow | null {
-  const device = process.env.OPENCODE_OAUTH_DEVICE_URL?.trim();
-  const token = process.env.OPENCODE_OAUTH_TOKEN_URL?.trim();
-  const clientId = process.env.OPENCODE_OAUTH_CLIENT_ID?.trim();
-  if (!device || !token || !clientId) return null;
-  return {
-    provider: "opencode",
+function opencodeFlows(): ProviderOAuthFlow[] {
+  const server = (process.env.OPENCODE_OAUTH_SERVER_URL?.trim() || "https://opencode.ai/console").replace(
+    /\/+$/,
+    "",
+  );
+  const deviceEndpoint =
+    process.env.OPENCODE_OAUTH_DEVICE_URL?.trim() || `${server}/auth/device/code`;
+  const tokenEndpoint = process.env.OPENCODE_OAUTH_TOKEN_URL?.trim() || `${server}/auth/device/token`;
+  const clientId = process.env.OPENCODE_OAUTH_CLIENT_ID?.trim() || "opencode-cli";
+  return ["opencode_zen", "opencode_go"].map((provider) => ({
+    provider,
     label: "OpenCode account",
     clientId,
-    deviceEndpoint: device,
-    tokenEndpoint: token,
-    scope: process.env.OPENCODE_OAUTH_SCOPE?.trim() || "openid profile offline_access",
-    bearer: "access_token",
-  };
+    deviceEndpoint,
+    tokenEndpoint,
+    scope: "",
+    bearer: "access_token" as const,
+    json: true,
+    deviceExtra: { supports_org_scope: true },
+  }));
 }
 
 /** Every flow this deployment can offer, in the order the console lists them. */
 export function providerOAuthFlows(): ProviderOAuthFlow[] {
-  const flows = [mistralFlow()];
-  const opencode = opencodeFlow();
-  if (opencode) flows.push(opencode);
-  return flows;
+  return [mistralFlow(), ...opencodeFlows()];
 }
 
 export function flowFor(provider: string): ProviderOAuthFlow | null {
   return providerOAuthFlows().find((flow) => flow.provider === provider) ?? null;
 }
 
-/** The device grant request, as a form body (the endpoints take `application/x-www-form-urlencoded`). */
+/** Content type for the flow's request bodies (OpenCode Console requires JSON). */
+export function bodyContentType(flow: ProviderOAuthFlow): string {
+  return flow.json ? "application/json" : "application/x-www-form-urlencoded";
+}
+
+/** The device grant request body: JSON for OpenCode, form for Mistral. */
 export function deviceRequestBody(flow: ProviderOAuthFlow): string {
+  if (flow.json) {
+    return JSON.stringify({ client_id: flow.clientId, ...(flow.deviceExtra ?? {}) });
+  }
   const params = new URLSearchParams({ client_id: flow.clientId, scope: flow.scope });
   // Mistral's grant wants the audience it will be spent against; a provider without one must not
   // receive an empty parameter, which some authorization servers reject outright.
@@ -103,12 +117,16 @@ export function deviceRequestBody(flow: ProviderOAuthFlow): string {
 
 /** The poll request: the device code, and nothing else that could identify a user. */
 export function pollRequestBody(flow: ProviderOAuthFlow, deviceCode: string): string {
+  const grant = "urn:ietf:params:oauth:grant-type:device_code";
+  if (flow.json) {
+    return JSON.stringify({ client_id: flow.clientId, device_code: deviceCode, grant_type: grant });
+  }
   const params = new URLSearchParams({
     client_id: flow.clientId,
     device_code: deviceCode,
     // The RFC 8628 grant type. `authorization_code` here is the single most common mistake and the
     // server answers `unsupported_grant_type`, which reads like a wrong endpoint.
-    grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+    grant_type: grant,
   });
   if (flow.audience) params.set("audience", flow.audience);
   return params.toString();
@@ -119,6 +137,8 @@ export interface TokenSet {
   idToken: string | null;
   accessToken: string | null;
   refreshToken: string | null;
+  /** OpenCode's workspace/org id returned directly by the device grant. */
+  orgId?: string | null;
   /** Unix seconds, or null when the provider did not say (then the account never auto-expires). */
   expiresAt: number | null;
   /** Present when the grant is still pending, or when it failed. */
@@ -140,6 +160,7 @@ export function parseTokenResponse(body: unknown, now = Date.now()): TokenSet {
     idToken: text(payload.id_token),
     accessToken: text(payload.access_token),
     refreshToken: text(payload.refresh_token),
+    orgId: text(payload.org_id),
     expiresAt: Number.isFinite(seconds) && seconds > 0 ? Math.floor(now / 1000) + seconds : null,
     error: text(payload.error),
   };
@@ -220,17 +241,26 @@ export async function refreshAccountTokens(
   flow: ProviderOAuthFlow,
   refreshToken: string,
 ): Promise<TokenSet> {
-  const params = new URLSearchParams({
-    grant_type: "refresh_token",
-    refresh_token: refreshToken,
-    client_id: flow.clientId,
-  });
-  if (flow.audience) params.set("audience", flow.audience);
+  const body = flow.json
+    ? JSON.stringify({
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        client_id: flow.clientId,
+      })
+    : (() => {
+        const params = new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          client_id: flow.clientId,
+        });
+        if (flow.audience) params.set("audience", flow.audience);
+        return params.toString();
+      })();
 
   const response = await fetch(flow.tokenEndpoint, {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-    body: params.toString(),
+    headers: { "content-type": bodyContentType(flow), accept: "application/json" },
+    body,
     signal: AbortSignal.timeout(15_000),
   });
   return parseTokenResponse(await response.json().catch(() => null));
