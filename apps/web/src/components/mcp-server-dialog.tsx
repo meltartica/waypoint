@@ -36,6 +36,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import {
   ResponsiveDialog,
@@ -280,13 +281,13 @@ export function McpServerDialog({
         </ResponsiveDialogHeader>
 
         {/*
-          The body is the scroller. `sm:px-0` because the dialog branch already pads
-          its content, while the drawer branch has no padding of its own; the footer
-          bleeds to the dialog's edges and sits inside the drawer's, so it needs no
-          padding either way.
+          The body is a ScrollArea inside a definite `1fr` grid track. `sm:px-0` because
+          the dialog branch already pads its content, while the drawer branch has no
+          padding of its own; `pr-3` keeps cards clear of the scrollbar.
         */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
-          <div className="grid gap-3">
+        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <ScrollArea className="min-h-0 pr-3">
+            <div className="grid gap-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="mcp-name">Name</Label>
@@ -311,7 +312,7 @@ export function McpServerDialog({
 
             {/* Type and its one connection field share a row: the type decides which
                 field is shown, so separating them would hide the link. */}
-            <div className="grid grid-cols-[7rem_1fr] gap-2">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-2">
               <div className="grid gap-1.5">
                 <Label>Type</Label>
                 <Select
@@ -468,6 +469,7 @@ export function McpServerDialog({
               />
             </div>
           </div>
+          </ScrollArea>
         </div>
 
         <ResponsiveDialogFooter>

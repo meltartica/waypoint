@@ -14,7 +14,7 @@
  * Sorting went with the table. The catalogue's useful order is "the one I am looking
  * for", which is what the search box and the provider filter already answer.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AudioLines,
   Brain,
@@ -29,9 +29,11 @@ import {
   Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { providerLabels, providerLogos, toUrlName } from "@/pages/Providers";
 import { remoteLogo } from "@/lib/logos";
+import { splitFreeName } from "@/lib/model-display";
 import type { CatalogModelRow } from "@/hooks/useApi";
 import { toast } from "@/lib/notify";
 
@@ -56,12 +58,15 @@ function price(value: string | undefined): string {
  * negative mark. All declared flags render - a "+2" chip gives no way to tell
  * whether the hidden two are pdf/video or something irrelevant.
  */
-function Features({ row, hideReasoning }: { row: CatalogModelRow; hideReasoning?: boolean }) {
+export function modelCapabilities(
+  row: CatalogModelRow,
+  hideReasoning?: boolean,
+): { label: string; icon: ReactNode }[] {
   const input = row.modalities?.input ?? [];
   const output = row.modalities?.output ?? [];
   const accepts = (m: string) => input.includes(m);
 
-  const flags = [
+  return [
     {
       label: "Reasoning",
       active: row.reasoning && !hideReasoning,
@@ -82,7 +87,13 @@ function Features({ row, hideReasoning }: { row: CatalogModelRow; hideReasoning?
       icon: <ImageIcon className="size-3.5" />,
     },
     { label: "Audio output", active: output.includes("audio"), icon: <AudioLines className="size-3.5" /> },
-  ].filter((flag) => flag.active);
+  ]
+    .filter((flag) => flag.active)
+    .map(({ label, icon }) => ({ label, icon }));
+}
+
+function Features({ row, hideReasoning }: { row: CatalogModelRow; hideReasoning?: boolean }) {
+  const flags = modelCapabilities(row, hideReasoning);
 
   if (flags.length === 0) return null;
 
@@ -189,6 +200,7 @@ function ModelRow({
   // Bundled mark, else the gateway's cache of models.dev's. See `lib/logos.ts`.
   const logo = providerLogos[urlName] ?? remoteLogo(urlName);
   const provider = providerLabels[urlName] ?? row.provider;
+  const shownName = splitFreeName(row.name);
 
   return (
     <div
@@ -218,7 +230,12 @@ function ModelRow({
 
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 truncate text-sm font-medium">{row.name}</span>
+          <span className="min-w-0 truncate text-sm font-medium">{shownName.name}</span>
+          {shownName.free ? (
+            <Badge variant="secondary" className="shrink-0 px-1 text-[10px] font-normal">
+              Free
+            </Badge>
+          ) : null}
         </div>
 
         {/*

@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from "react"
 import { useParams, Link } from "react-router-dom"
 import { useAccounts, useDeleteAccount, useMe, useProviders, useSettings, useToggleModel, useUpdateSettings, useRenewOAuth } from "@/hooks/useApi"
-import { useFillHeight } from "@/hooks/use-fill-height"
 import { hasPermission } from "@waypoint/types"
 import { providerLogos, providerLabels, toApiName, toUrlName } from "./Providers"
 import { remoteLogo } from "@/lib/logos"
@@ -9,7 +8,7 @@ import { AlertTriangle, ArrowLeft, Check, CheckCircle, Clock, Copy, Download, Ke
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
+import { ProviderAccountsSkeleton } from "@/components/page-skeletons"
 import { Switch } from "@/components/ui/switch"
 import {
   DropdownMenu,
@@ -31,6 +30,8 @@ import {
 import { AccountDialog } from "@/components/add-account-dialog"
 import { BulkAddAccountsDialog } from "@/components/bulk-add-accounts-dialog"
 import api from "@/lib/api"
+import { splitFreeName } from "@/lib/model-display"
+import { SurfaceMenu } from "@/components/surface-menu"
 import { toast } from "@/lib/notify"
 
 export default function ProviderDetail() {
@@ -95,9 +96,7 @@ export default function ProviderDetail() {
         <div className="space-y-3">
           <h3 className="text-lg font-semibold">Accounts</h3>
           {isLoading ? (
-            Array.from({ length: 2 }).map((_, i) => (
-              <Skeleton key={i} className="h-20 w-full" />
-            ))
+            <ProviderAccountsSkeleton />
           ) : providerAccounts.length === 0 ? (
             <Card>
               <CardContent>
@@ -395,17 +394,14 @@ function ModelsCard({ providerName }: { providerName: string }) {
   const toggleModel = async (id: string, next: boolean, surface: "all" | "api" | "chat") => {
     const previous = details
     setDetails((rows) =>
-      rows.map((r) =>
-        r.id === id
-          ? {
-              ...r,
-              ...(surface === "api" ? { api: next } : surface === "chat" ? { chat: next } : { api: next, chat: next }),
-              // `enabled` is "on everywhere", which is what the card's opacity reads.
-              enabled:
-                surface === "api" ? next : (r.api ?? true),
-            }
-          : r,
-      ),
+      rows.map((r) => {
+        if (r.id !== id) return r
+        const current = modelSurfaces(r)
+        const api = surface === "chat" ? current.api : next
+        const chat = surface === "api" ? current.chat : next
+        // `enabled` is "on everywhere", which is what the card's opacity reads.
+        return { ...r, api, chat, enabled: api && chat }
+      }),
     )
     try {
       await toggleModelMutation.mutateAsync({ provider: providerName, model: id, enabled: next, surface })
@@ -414,10 +410,6 @@ function ModelsCard({ providerName }: { providerName: string }) {
       toast.error(err.response?.data?.error?.message ?? err.message)
     }
   }
-  // The list was pinned to a flat 400px; cap it at the space it sits in
-  // instead, so it uses a tall window and still scrolls in a short one.
-  const { ref: listRef, style: listStyle } = useFillHeight({ fill: 0.7, min: 240 })
-
   // Load saved models on mount
   useEffect(() => {
     const loadSaved = async () => {
@@ -501,9 +493,18 @@ function ModelsCard({ providerName }: { providerName: string }) {
     void syncModels({ silent: true })
   }, [settings, autoSync])
 
+  // Enabled models first (api or chat on), stable within each group.
+  const orderedModels = models
+    .map((model, index) => {
+      const surfaces = modelSurfaces(details.find((d) => d.id === model))
+      return { model, index, enabled: surfaces.api || surfaces.chat }
+    })
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.index - b.index)
+    .map((entry) => entry.model)
+
   return (
-    <Card>
-      <CardHeader className="pb-3">
+    <Card className="gap-1">
+      <CardHeader>
         <div className="flex items-center justify-between">
           <div>
             <CardTitle className="text-base">Models</CardTitle>
@@ -538,9 +539,9 @@ function ModelsCard({ providerName }: { providerName: string }) {
             </EmptyHeader>
           </Empty>
         ) : (
-          <ScrollArea ref={listRef} className="pr-3" viewportStyle={listStyle}>
-            <div className="space-y-2">
-              {models.map((model) => (
+          <ScrollArea viewportClassName="max-h-[min(40rem,65dvh)]">
+            <div className="space-y-1">
+              {orderedModels.map((model) => (
                 <ModelCard
                   key={model}
                   model={model}
@@ -572,9 +573,16 @@ interface ModelDetail {
    * nothing persisted, so the switch only changed its own opacity.
    */
   enabled?: boolean
-  /** Per-surface state, which the card shows as two switches. */
+  /** Per-surface state, which the surface menu shows as two switches. */
   api?: boolean
   chat?: boolean
+}
+
+function modelSurfaces(detail?: ModelDetail) {
+  return {
+    api: detail?.api ?? detail?.enabled !== false,
+    chat: detail?.chat ?? detail?.enabled !== false,
+  }
 }
 
 function ModelCard({
@@ -599,16 +607,16 @@ function ModelCard({
    * does not route, and `/v1/models` advertises the bare id.
    */
   const displayName = model
+  const shownName = splitFreeName(detail?.name ?? displayName)
   // Server-owned, defaulting to on because `DisabledModel` stores markers: a
   // model nobody has switched off has no row and is advertised normally.
   /*
-   * Two surfaces, two switches. The catalogue's single switch stays global (it writes both), but
+   * One control opens the two surfaces. The catalogue's single switch stays global (it writes both), but
    * a provider card is where an operator looks at ONE credential's catalogue - and a model can be
    * right for agents hitting `/v1` and wrong for the chat sidebar (too expensive per turn, or not
    * something that audience should be picking).
    */
-  const apiEnabled = detail?.api ?? detail?.enabled !== false
-  const chatEnabled = detail?.chat ?? detail?.enabled !== false
+  const { api: apiEnabled, chat: chatEnabled } = modelSurfaces(detail)
   const enabled = apiEnabled || chatEnabled
 
   // Prefer the catalog's own limit, falling back to the alias spellings so the
@@ -639,34 +647,30 @@ function ModelCard({
   }
 
   return (
-    <div className={`flex items-center justify-between rounded-lg border px-3 py-2 ${!enabled ? "opacity-50" : ""}`}>
-      <div className="flex items-center gap-2 min-w-0">
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Switch
-            checked={apiEnabled}
-            onCheckedChange={(next) => onToggle(model, next, "api")}
-            disabled={!canToggle}
-            title="API clients: /v1, /v1beta, /api and /v1/models"
-            aria-label={`${apiEnabled ? "Disable" : "Enable"} ${displayName} for API clients`}
-          />
-          <span className="text-[10px] text-muted-foreground">API</span>
-          <Switch
-            checked={chatEnabled}
-            onCheckedChange={(next) => onToggle(model, next, "chat")}
-            disabled={!canToggle}
-            title="The model picker in the chat sidebar"
-            aria-label={`${chatEnabled ? "Disable" : "Enable"} ${displayName} in chat`}
-          />
-          <span className="text-[10px] text-muted-foreground">Chat</span>
-        </div>
+    <div className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${!enabled ? "opacity-50" : ""}`}>
+      <div className="flex min-w-0 items-center gap-2">
+        <SurfaceMenu
+          name={shownName.name || displayName}
+          api={apiEnabled}
+          chat={chatEnabled}
+          disabled={!canToggle}
+          onToggle={(next, surface) => onToggle(model, next, surface)}
+        />
         <div className="min-w-0">
           {/* Name leads, id follows. The name is what a person recognises; the
               id is the routable string, kept adjacent and monospace because it
               is what gets copied into a client config. */}
-          <div className="truncate text-sm font-medium">{detail?.name ?? displayName}</div>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-xs font-medium leading-4">{shownName.name}</span>
+            {shownName.free ? (
+              <Badge variant="secondary" className="shrink-0 px-1 text-[10px] font-normal">
+                Free
+              </Badge>
+            ) : null}
+          </div>
           {(detail?.name || contextLimit || outputLimit) && (
-            <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-              <span className="font-mono truncate" title={displayName}>
+            <div className="flex flex-wrap items-center gap-x-2 text-[11px] leading-4 text-muted-foreground">
+              <span className="truncate font-mono" title={displayName}>
                 {displayName}
               </span>
               {contextLimit !== undefined && <span>{formatTokens(contextLimit)} ctx</span>}
@@ -675,11 +679,11 @@ function ModelCard({
           )}
         </div>
       </div>
-      <div className="flex items-center gap-1 shrink-0 ml-2">
-        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={handleCopy}>
+      <div className="ml-1 flex shrink-0 items-center gap-0.5">
+        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={handleCopy}>
           {copied ? <Check size={12} className="text-green-500" /> : <Copy size={12} />}
         </Button>
-        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={handleTest} disabled={testState === "testing"}>
+        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={handleTest} disabled={testState === "testing"}>
           {testState === "idle" && <Play size={12} />}
           {testState === "testing" && <Loader2 size={12} className="animate-spin" />}
           {testState === "success" && <CheckCircle size={12} className="text-green-500" />}

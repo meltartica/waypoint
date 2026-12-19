@@ -10,6 +10,7 @@
  * A `ResponsiveDialog`, so it is a bottom sheet on a phone and a dialog on a desktop, with the
  * body as the scroller and the footer pinned (the same shape every other detail view uses).
  */
+import { Brain } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -22,8 +23,9 @@ import {
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog";
-import { ModelId } from "@/components/model-list";
+import { ModelId, modelCapabilities } from "@/components/model-list";
 import type { CatalogModelRow } from "@/hooks/useApi";
+import { splitFreeName } from "@/lib/model-display";
 import { providerLabels, toUrlName } from "@/pages/Providers";
 
 /** Coarse money, to four decimals: a cache read is a fraction of a cent per million. */
@@ -31,7 +33,7 @@ function usd(value: string | undefined | null): string {
   if (!value) return "-";
   const number = Number(value);
   if (!Number.isFinite(number)) return "-";
-  if (number === 0) return "free";
+  if (number === 0) return "Free";
   return `$${number < 1 ? number.toFixed(4) : number.toFixed(2)}`;
 }
 
@@ -57,16 +59,18 @@ export function ModelDetailSheet({
 
   const provider = providerLabels[toUrlName(row.provider)] ?? row.provider;
   const isFree = !row.pricing?.prompt || Number(row.pricing.prompt) === 0;
+  const shownName = splitFreeName(row.name);
+  const capabilities = modelCapabilities(row);
 
   return (
     <ResponsiveDialog open onOpenChange={(open) => !open && onClose()}>
       <ResponsiveDialogContent className="sm:max-w-md">
         <ResponsiveDialogHeader>
           <ResponsiveDialogTitle className="flex flex-wrap items-center gap-2">
-            <span className="truncate">{row.name}</span>
-            {isFree ? (
+            <span className="truncate">{shownName.name}</span>
+            {isFree || shownName.free ? (
               <Badge variant="secondary" className="text-[10px] font-normal">
-                free
+                Free
               </Badge>
             ) : null}
             {!row.enabled ? (
@@ -98,24 +102,31 @@ export function ModelDetailSheet({
 
           <div className="space-y-2">
             <Label className="text-xs text-muted-foreground">Capabilities</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                row.reasoning && "Reasoning",
-                row.toolCall && "Tool calling",
-                row.attachment && "Attachments",
-                ...(row.modalities?.input ?? []).filter((m) => m !== "text").map((m) => `${m} in`),
-                ...(row.modalities?.output ?? []).filter((m) => m !== "text").map((m) => `${m} out`),
-              ]
-                .filter((label): label is string => Boolean(label))
-                .map((label) => (
-                  <Badge key={label} variant="secondary" className="text-[10px] font-normal">
-                    {label}
-                  </Badge>
-                ))}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              {capabilities.map((capability) => (
+                <span
+                  key={capability.label}
+                  className="inline-flex items-center gap-1.5 text-xs text-foreground"
+                >
+                  <span className="box-border flex size-5 items-center justify-center rounded-[4px] text-muted-foreground shadow-[inset_0_0_0_0.5px_var(--border)]">
+                    {capability.icon}
+                  </span>
+                  {capability.label}
+                </span>
+              ))}
               {row.thinkingLevels.length > 0 ? (
-                <Badge variant="secondary" className="text-[10px] font-normal">
-                  thinking: {row.thinkingLevels.join(" / ")}
-                </Badge>
+                <span
+                  title={`Accepts reasoning_effort: ${row.thinkingLevels.join(", ")}`}
+                  className="inline-flex items-center gap-1.5 text-xs"
+                >
+                  <span className="box-border flex size-5 items-center justify-center rounded-[4px] text-muted-foreground shadow-[inset_0_0_0_0.5px_var(--border)]">
+                    <Brain className="size-3.5" />
+                  </span>
+                  <span className="text-muted-foreground">Thinking:</span>
+                  <span className="font-medium text-foreground">
+                    {row.thinkingLevels.join(" / ")}
+                  </span>
+                </span>
               ) : null}
             </div>
           </div>

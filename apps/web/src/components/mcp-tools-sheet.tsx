@@ -18,7 +18,8 @@ import { AlertTriangleIcon, WrenchIcon } from "lucide-react";
 import api from "@/lib/api";
 import { MCP_TOOLS_KEY, toolParams, type McpServer, type McpTool } from "@/lib/mcp";
 import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
+import { StackedCardsSkeleton } from "@/components/loading-skeletons";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -115,34 +116,32 @@ export function McpToolsSheet({
           </ResponsiveDialogDescription>
         </ResponsiveDialogHeader>
 
-        {/* `min-h-0` so the body scrolls inside the sheet instead of pushing it off
-            the viewport; the dialog branch declares the grid row that bounds it. */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-6 sm:px-0 sm:pt-0 sm:pb-0">
-          {isLoading ? (
-            <div className="space-y-2">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-16 w-full rounded-lg" />
-              ))}
-            </div>
-          ) : message ? (
-            <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
-              <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
-              <div className="min-w-0">
-                <p className="text-sm font-medium">Could not list tools</p>
-                <p className="text-sm/relaxed break-words text-muted-foreground">{message}</p>
+        {/* A `1fr` grid track gives the ScrollArea's viewport a definite height; padding
+            on the frame stays put while the list scrolls, and `pr-3` is the scrollbar gutter. */}
+        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-6 sm:px-0 sm:pt-0 sm:pb-0">
+          <ScrollArea className="min-h-0 pr-3">
+            {isLoading ? (
+              <StackedCardsSkeleton rows={4} />
+            ) : message ? (
+              <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">Could not list tools</p>
+                  <p className="text-sm/relaxed break-words text-muted-foreground">{message}</p>
+                </div>
               </div>
-            </div>
-          ) : tools.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              This server advertises no tools.
-            </p>
-          ) : (
-            <ul className="space-y-2">
-              {tools.map((tool) => (
-                <ToolRow key={tool.name} tool={tool} />
-              ))}
-            </ul>
-          )}
+            ) : tools.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                This server advertises no tools.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {tools.map((tool) => (
+                  <ToolRow key={tool.name} tool={tool} />
+                ))}
+              </ul>
+            )}
+          </ScrollArea>
         </div>
       </ResponsiveDialogContent>
     </ResponsiveDialog>

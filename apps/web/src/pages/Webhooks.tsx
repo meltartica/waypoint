@@ -3,21 +3,22 @@ import { AlertTriangle, Bell, Plus, Send, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { WebhooksSkeleton } from "@/components/page-skeletons"
 import { PageHeaderActions } from "@/components/page-header-actions"
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { Section, SectionHeader } from "@/components/section"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Stat, StatStrip } from "@/components/stat-strip"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import api from "@/lib/api"
@@ -34,6 +35,22 @@ interface WebhookRow {
   lastStatus: number | null
   lastError: string | null
   failureCount: number
+}
+
+const EVENT_LABELS: Record<string, string> = {
+  "request.refused": "Request refused",
+  "request.failed": "Request failed",
+  "account.quarantined": "Account quarantined",
+  "budget.threshold": "Budget threshold",
+  "credential.expiring": "Credential expiring",
+}
+
+function eventLabel(type: string): string {
+  if (EVENT_LABELS[type]) return EVENT_LABELS[type]
+  return type
+    .split(".")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ")
 }
 
 interface EventInfo {
@@ -79,9 +96,8 @@ function deliveryLine(row: WebhookRow): string {
  * webhook for that reason - the count is displayed and the decision is the
  * operator's.
  *
- * The page owns no title: the app header prints it. What a page adds below the
- * header is the section it is made of, which is why the list, the delivery
- * counters and the empty state all hang off one `Section`.
+ * The page owns no title: the app header prints it. The body has two sections:
+ * the delivery counters and the configured endpoints.
  */
 export default function Webhooks() {
   const qc = useQueryClient()
@@ -131,31 +147,24 @@ export default function Webhooks() {
 
   return (
     <div className="w-full space-y-8">
-      <PageHeaderActions>{addButton}</PageHeaderActions>
+      <PageHeaderActions>
+        {addButton}
+      </PageHeaderActions>
 
       <Section>
-        <SectionHeader
-          title="Destinations"
-          description="Where Waypoint sends alerts about failures, benched accounts and spend caps."
-          meta={rows.length > 0 ? `${rows.length} configured` : undefined}
-        />
-
+        <SectionHeader title="Overview" />
         {data?.stats ? (
           <StatStrip columns={4}>
-            <Stat
-              label="Delivered"
-              value={data.stats.delivered}
-              hint="Accepted by the endpoint since this process started"
-            />
-            <Stat label="Failed" value={data.stats.failed} hint="Attempts that errored or timed out" />
-            <Stat
-              label="Suppressed"
-              value={data.stats.throttled}
-              hint="Held back by the repeat window so one recurring failure cannot flood the endpoint"
-            />
-            <Stat label="In flight" value={data.stats.pending} hint="Queued or being delivered now" />
+            <Stat label="Delivered" value={data.stats.delivered} />
+            <Stat label="Failed" value={data.stats.failed} />
+            <Stat label="Suppressed" value={data.stats.throttled} />
+            <Stat label="In flight" value={data.stats.pending} />
           </StatStrip>
         ) : null}
+      </Section>
+
+      <Section>
+        <SectionHeader title="Endpoints" />
 
         {isError ? (
           <Empty className="w-full border py-12">
@@ -168,10 +177,7 @@ export default function Webhooks() {
             </EmptyHeader>
           </Empty>
         ) : isLoading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-16 w-full" />
-          </div>
+          <WebhooksSkeleton variant="rows" />
         ) : rows.length === 0 ? (
           <Empty className="w-full border py-12">
             <EmptyHeader>
@@ -180,8 +186,8 @@ export default function Webhooks() {
               </EmptyMedia>
               <EmptyTitle>No webhooks yet</EmptyTitle>
               <EmptyDescription>
-                Alerts are written to the log and shown on this dashboard whether or not a webhook
-                exists. Add one to hear about a failure without opening the dashboard.
+                Alerts still appear in the log and on the dashboard. Add a webhook to forward
+                them.
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>{addButton}</EmptyContent>
@@ -207,7 +213,9 @@ export default function Webhooks() {
                   </div>
                   <p className="truncate font-mono text-xs text-muted-foreground">{row.url}</p>
                   <p className="text-xs text-muted-foreground">
-                    {row.events.length === 0 ? "Every event type" : row.events.join(", ")}
+                    {row.events.length === 0
+                      ? "Every event type"
+                      : row.events.map(eventLabel).join(", ")}
                     <span className="mx-1.5 text-border">|</span>
                     {deliveryLine(row)}
                   </p>
@@ -304,90 +312,100 @@ function WebhookDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{existing ? "Edit webhook" : "Add webhook"}</DialogTitle>
-          <DialogDescription>
-            Waypoint posts JSON to this URL. Each request carries an{" "}
-            <code>X-Waypoint-Event</code> header and, when a secret is set, an{" "}
-            <code>X-Waypoint-Signature</code> HMAC of the body.
-          </DialogDescription>
-        </DialogHeader>
+    <ResponsiveDialog open onOpenChange={(open) => !open && onClose()} snapPoints={[0.92]}>
+      <ResponsiveDialogContent className="sm:max-w-lg">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>{existing ? "Edit webhook" : "Add webhook"}</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
+            Sends a signed JSON POST when selected events occur.
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
 
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="hook-name">Name</Label>
-            <Input
-              id="hook-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Ops Slack relay"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="hook-url">URL</Label>
-            <Input
-              id="hook-url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://example.com/waypoint"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="hook-secret">Signing secret</Label>
-            <Input
-              id="hook-secret"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              placeholder={existing?.hasSecret ? "Leave empty to keep the current secret" : "Optional"}
-            />
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-4">
-              <Label>Events</Label>
-              <span className="text-xs text-muted-foreground">
-                {selected.length === 0 ? "All events" : `${selected.length} selected`}
-              </span>
+        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <ScrollArea className="min-h-0 pr-3">
+            <div className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="hook-name">Name</Label>
+              <Input
+                id="hook-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ops Slack relay"
+              />
             </div>
-            <p className="text-xs text-muted-foreground">
-              Nothing selected means every event type.
-            </p>
-            <div className="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-border p-1">
-              {events.map((event) => (
-                <label
-                  key={event.type}
-                  className="flex cursor-pointer items-start gap-3 rounded-md px-2 py-1.5 hover:bg-muted/50"
-                >
-                  <Checkbox
-                    className="mt-0.5"
-                    checked={selected.includes(event.type)}
-                    onCheckedChange={(checked) =>
-                      setSelected((prev) =>
-                        checked === true ? [...prev, event.type] : prev.filter((t) => t !== event.type),
-                      )
-                    }
-                  />
-                  <span className="min-w-0">
-                    <span className="font-mono text-xs font-medium">{event.type}</span>
-                    <span className="block text-xs text-muted-foreground">{event.description}</span>
-                  </span>
-                </label>
-              ))}
+            <div className="grid gap-1.5">
+              <Label htmlFor="hook-url">URL</Label>
+              <Input
+                id="hook-url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://example.com/waypoint"
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="hook-secret">Signing secret</Label>
+              <Input
+                id="hook-secret"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+                placeholder={
+                  existing?.hasSecret ? "Leave empty to keep the current secret" : "Optional"
+                }
+              />
+            </div>
+            <div className="grid gap-2">
+              <div className="flex items-center justify-between gap-4">
+                <Label>Events</Label>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {selected.length === 0 ? "All events" : `${selected.length} selected`}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Nothing selected means every event type.
+              </p>
+              <ScrollArea className="rounded-lg border border-border" viewportClassName="max-h-64">
+                <div className="space-y-1 p-1 pr-3">
+                  {events.map((event) => (
+                    <label
+                      key={event.type}
+                      className="flex cursor-pointer items-start gap-3 rounded-md px-2 py-1.5 hover:bg-muted/50"
+                    >
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={selected.includes(event.type)}
+                        onCheckedChange={(checked) =>
+                          setSelected((prev) =>
+                            checked === true
+                              ? [...prev, event.type]
+                              : prev.filter((t) => t !== event.type),
+                          )
+                        }
+                      />
+                      <span className="min-w-0">
+                        <span className="text-xs font-medium">{eventLabel(event.type)}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {event.description}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </ScrollArea>
             </div>
           </div>
+          </ScrollArea>
         </div>
 
-        <DialogFooter>
+        <ResponsiveDialogFooter>
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={save} disabled={busy}>
             {busy ? "Saving..." : "Save"}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   )
 }
 

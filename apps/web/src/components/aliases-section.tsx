@@ -25,7 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ListSkeleton } from "@/components/loading-skeletons";
 import { Switch } from "@/components/ui/switch";
 import {
   ResponsiveDialog,
@@ -130,7 +130,7 @@ export function AliasesSection({ className }: { className?: string }) {
       {isError ? (
         <p className="text-sm text-destructive">Could not load aliases.</p>
       ) : isLoading ? (
-        <Skeleton className="h-20 w-full" />
+        <ListSkeleton rows={3} leading="none" trailing="actions" />
       ) : rows.length === 0 ? (
         /*
          * No second "Add alias" button here: the header already has one, two buttons

@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from "react"
 import { useAccounts, useProviders, useSettings, useUpdateSettings } from "@/hooks/useApi"
 import { Link } from "react-router-dom"
-import { ChevronRight, Pin, Search } from "lucide-react"
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card"
+import { Check, ChevronRight, Pin, SlidersHorizontal } from "lucide-react"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { healthDotClass, providerHealth } from "@/lib/provider-health"
-import { Input } from "@/components/ui/input"
+import { SearchToolbar } from "@/components/search-toolbar"
 
 // Built from static asset imports so the URLs resolve in dev AND in the built
 // dist/ (hardcoded "/src/..." paths 404 behind nginx). Imported here for
@@ -330,72 +337,62 @@ export default function Providers() {
         whether the gateway supports it or merely can reach it, and a search that only filtered the
         tail made the supported cards look absent from the results.
       */}
-      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+      <SearchToolbar
+        value={query}
+        onChange={setQuery}
+        placeholder="Search providers"
+        ariaLabel="Search providers"
+        className="mb-4"
+      >
         {/*
           Multi-select, union semantics: chips narrow WHICH groups render, and none selected means
-          everything. `array`-of-chips rather than a select because there are three of them and the
-          state is visible while you use it.
+          everything. The state stays visible while you use it.
         */}
-        {[
-          { key: "pinned", label: "Pinned" },
-          { key: "configured", label: "Configured" },
-          { key: "personal", label: "Personal" },
-          { key: "catalogue", label: "Catalogue" },
-        ].map((chip) => {
-          const active = filters.has(chip.key)
-          return (
-            <Button
-              key={chip.key}
-              type="button"
-              size="sm"
-              variant={active ? "secondary" : "outline"}
-              aria-pressed={active}
-              onClick={() => toggleFilter(chip.key)}
-              className="h-7 rounded-full px-2.5 text-xs"
-            >
-              {chip.label}
-            </Button>
-          )
-        })}
-        {filters.size > 0 ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => setFilters(new Set())}
-            className="h-7 px-2 text-xs text-muted-foreground"
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={<Button variant="outline" className="gap-1.5 px-2.5 text-xs sm:text-sm" />}
           >
-            Clear
-          </Button>
+            <SlidersHorizontal className="size-3.5" />
+            View
+            {filters.size > 0 ? (
+              <span className="rounded-full bg-foreground/10 px-1.5 text-[10px] leading-4 tabular-nums">
+                {filters.size}
+              </span>
+            ) : null}
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-48">
+            {[
+              { key: "pinned", label: "Pinned" },
+              { key: "configured", label: "Configured" },
+              { key: "personal", label: "Personal" },
+              { key: "catalogue", label: "Catalogue" },
+            ].map((chip) => (
+              <DropdownMenuItem key={chip.key} onClick={() => toggleFilter(chip.key)}>
+                {filters.has(chip.key) ? (
+                  <Check className="size-3.5 shrink-0" />
+                ) : (
+                  <span aria-hidden className="size-3.5 shrink-0" />
+                )}
+                <span className="flex-1">{chip.label}</span>
+              </DropdownMenuItem>
+            ))}
+            {filters.size > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setFilters(new Set())}>Clear filters</DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {query.trim() ? (
+          <span
+            aria-live="polite"
+            className="text-[11px] tabular-nums text-muted-foreground"
+          >
+            {filteredConnected.length + filteredPersonal.length + filteredCatalogue.length} matched
+          </span>
         ) : null}
-      </div>
-
-      <div className="mb-4 flex items-center gap-2">
-        <div className="relative w-full max-w-sm">
-          <Search className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search providers"
-            aria-label="Search providers"
-            // `pe-20`: room for the count inside the field, so the text cannot run under it.
-            className="h-8 ps-8 pe-20"
-          />
-          {/*
-            The count belongs to the field, not beside it: sitting outside, it read as an unrelated
-            caption and pushed the input to a fixed width on a phone. Inside, it is what the search
-            just did, in the place the eye already is.
-          */}
-          {query.trim() ? (
-            <span
-              aria-live="polite"
-              className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-[11px] tabular-nums text-muted-foreground"
-            >
-              {filteredConnected.length + filteredPersonal.length + filteredCatalogue.length} matched
-            </span>
-          ) : null}
-        </div>
-      </div>
+      </SearchToolbar>
 
       {isError ? (
         <Card>
@@ -408,12 +405,13 @@ export default function Providers() {
           {Array.from({ length: 6 }).map((_, i) => (
             <Card key={i}>
               <CardHeader className="flex flex-row items-center gap-3 space-y-0">
-                <Skeleton className="h-5 w-5" />
-                <Skeleton className="h-5 w-24" />
+                <Skeleton className="size-5 shrink-0 rounded-md" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <Skeleton className="h-4 w-28 max-w-full" />
+                  <Skeleton className="h-2.5 w-16 max-w-full" />
+                </div>
+                <Skeleton className="h-5 w-12 shrink-0 rounded-full" />
               </CardHeader>
-              <CardContent>
-                <Skeleton className="h-5 w-16" />
-              </CardContent>
             </Card>
           ))}
         </div>

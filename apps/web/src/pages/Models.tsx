@@ -1,9 +1,7 @@
 import * as React from "react"
-import { Search, SlidersHorizontal } from "lucide-react"
-import { Input } from "@/components/ui/input"
+import { SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/notify"
-import { Skeleton } from "@/components/ui/skeleton"
 import {
   Select,
   SelectContent,
@@ -24,78 +22,13 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { ModelList } from "@/components/model-list"
 import { AliasesSection } from "@/components/aliases-section"
-import { PageHeaderActions } from "@/components/page-header-actions"
-import { Section, SectionHeader } from "@/components/section"
+import { ModelsSkeleton } from "@/components/page-skeletons"
+import { SearchToolbar } from "@/components/search-toolbar"
+import { Section } from "@/components/section"
 import { useModelCatalog, useToggleModel, useBulkToggleModels } from "@/hooks/useApi"
 import { ModelDetailSheet } from "@/components/model-detail-sheet"
 import type { CatalogModelRow } from "@/hooks/useApi"
 import { providerLabels, toUrlName } from "@/pages/Providers"
-
-/**
- * The catalogue's two filters, as one unit so they can live in two places.
- *
- * They belong beside the page name on a desktop: the body then starts with the list
- * they filter rather than with a row of chrome. On a phone they cannot - the search
- * box and the provider select together were wider than the header, so the page name
- * was the thing that gave way and it rendered as "M...". Below `sm` they move into
- * the body, above it they portal into the header slot.
- *
- * Both copies are the same component over the same state, so the duplicate is
- * markup, not behaviour: typing in one is typing in the other.
- */
-function CatalogueFilters({
-  query,
-  onQuery,
-  provider,
-  onProvider,
-  providers,
-}: {
-  query: string;
-  onQuery: (value: string) => void;
-  provider: string;
-  onProvider: (value: string) => void;
-  providers: string[];
-}) {
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <div className="relative min-w-0 flex-1 basis-32 sm:max-w-56">
-        <Search className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          value={query}
-          onChange={(e) => onQuery(e.target.value)}
-          placeholder="Search models"
-          aria-label="Search models"
-          className="h-8 w-full ps-8"
-        />
-      </div>
-      {/*
-        `items` is what makes the closed trigger show "OpenCode Go" instead of the raw
-        value "opencode_go": Base UI can only resolve the selected label if it is given
-        the item list.
-      */}
-      <Select
-        items={[
-          { value: "all", label: "All providers" },
-          ...providers.map((p) => ({ value: p, label: providerLabels[toUrlName(p)] ?? p })),
-        ]}
-        value={provider}
-        onValueChange={(v) => v != null && onProvider(v)}
-      >
-        <SelectTrigger className="w-40 max-w-full min-w-0 shrink">
-          <SelectValue placeholder="All providers" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All providers</SelectItem>
-          {providers.map((p) => (
-            <SelectItem key={p} value={p}>
-              {providerLabels[toUrlName(p)] ?? p}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  )
-}
 
 export default function Models() {
   const { data, isLoading, isError } = useModelCatalog()
@@ -121,7 +54,7 @@ export default function Models() {
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
-    return rows.filter((row) => {
+    const matched = rows.filter((row) => {
       if (provider !== "all" && row.provider !== provider) return false
       if (status === "enabled" && !row.enabled) return false
       if (status === "disabled" && row.enabled) return false
@@ -137,16 +70,9 @@ export default function Models() {
         (row.family ?? "").toLowerCase().includes(q)
       )
     })
+    // Enabled first, keeping the catalogue's alphabetical order inside each group.
+    return [...matched.filter((row) => row.enabled), ...matched.filter((row) => !row.enabled)]
   }, [rows, provider, query, status, cost])
-
-  const disabledCount = rows.filter((r) => !r.enabled).length
-  const filters = {
-    query,
-    onQuery: setQuery,
-    provider,
-    onProvider: setProvider,
-    providers,
-  }
 
   return (
     <>
@@ -159,39 +85,51 @@ export default function Models() {
         internally. Everything else on the page scrolls normally.
       */}
       <div className="flex h-[calc(100dvh-var(--header-height)-2rem)] min-h-0 flex-col">
-        <PageHeaderActions>
-          <div className="hidden min-w-0 items-center gap-2 sm:flex">
-            <CatalogueFilters {...filters} />
-          </div>
-        </PageHeaderActions>
-
         <Section className="flex min-h-0 flex-1 flex-col">
-          {/*
-            No description: "Every model this gateway can route" costs three lines on
-            a phone above the list it describes, and the count below already says the
-            page is working. The off-state note lives with the switch in the list.
-          */}
-          <SectionHeader
+          <SearchToolbar
+            value={query}
+            onChange={setQuery}
+            placeholder="Search models"
+            ariaLabel="Search models"
             className="shrink-0"
-            title="Catalogue"
-            meta={
-              <>
-                {filtered.length} of {rows.length}
-                {disabledCount > 0 && ` · ${disabledCount} disabled`}
-              </>
-            }
-            actions={
-              /*
-                One menu, not five controls.
+          >
+            {/*
+              `items` is what makes the closed trigger show "OpenCode Go" instead of the raw
+              value "opencode_go": Base UI can only resolve the selected label if it is given
+              the item list.
+            */}
+            <Select
+              items={[
+                { value: "all", label: "All providers" },
+                ...providers.map((p) => ({ value: p, label: providerLabels[toUrlName(p)] ?? p })),
+              ]}
+              value={provider}
+              onValueChange={(v) => v != null && setProvider(v)}
+            >
+              <SelectTrigger className="w-40 max-w-full min-w-0 shrink">
+                <SelectValue placeholder="All providers" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All providers</SelectItem>
+                {providers.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {providerLabels[toUrlName(p)] ?? p}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {/*
                 
                 Two selects and two bulk buttons sat beside the list, taking the top of a phone screen
                 before a single model was visible - and "enable / disable" are actions on a FILTERED
                 set, so their counts belong next to the filter that scopes them. The menu holds both:
                 the two pick-one filters as radio groups, then the two bulk actions with the number
                 they would touch.
-              */
+              */}
               <DropdownMenu>
-                <DropdownMenuTrigger render={<Button variant="outline" size="sm" aria-label="Filters and bulk actions" />}>
+                <DropdownMenuTrigger
+                  render={<Button variant="outline" className="gap-1.5 px-2.5 text-xs sm:text-sm" aria-label="Filters and bulk actions" />}
+                >
                   <SlidersHorizontal className="size-3.5" />
                   Options
                 </DropdownMenuTrigger>
@@ -253,21 +191,11 @@ export default function Models() {
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-            }
-          />
-
-          {/* The phone filters. `sm:hidden` because the header carries them above it. */}
-          <div className="flex shrink-0 items-center gap-2 sm:hidden">
-            <CatalogueFilters {...filters} />
-          </div>
+          </SearchToolbar>
 
           <div className="flex min-h-0 flex-1 flex-col">
             {isLoading ? (
-              <div className="space-y-2">
-                {Array.from({ length: 8 }).map((_, i) => (
-                  <Skeleton key={i} className="h-12 w-full" />
-                ))}
-              </div>
+              <ModelsSkeleton toolbar={false} />
             ) : isError ? (
               <p className="text-sm text-muted-foreground">Unable to load the model catalogue.</p>
             ) : filtered.length === 0 ? (

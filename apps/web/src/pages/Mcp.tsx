@@ -19,7 +19,7 @@ import { McpServerRow } from "@/components/mcp-server-row";
 import { McpServerDialog } from "@/components/mcp-server-dialog";
 import { PageHeaderActions } from "@/components/page-header-actions";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { McpCardsSkeleton } from "@/components/page-skeletons";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Empty,
@@ -132,11 +132,7 @@ export default function Mcp() {
       </PageHeaderActions>
 
       {isLoading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full rounded-xl" />
-          ))}
-        </div>
+        <McpCardsSkeleton />
       ) : list.length === 0 ? (
         <Empty className="w-full border">
           <EmptyHeader>

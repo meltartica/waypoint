@@ -7,6 +7,7 @@ import {
   ResponsiveDialog,
   ResponsiveDialogContent,
   ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
@@ -91,14 +92,18 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
       <Button variant="outline" onClick={() => setOpen(true)}>
         <Layers size={16} className="mr-2" />Bulk Add
       </Button>
-      <ResponsiveDialogContent>
+      <ResponsiveDialogContent className="sm:max-w-lg">
         <ResponsiveDialogHeader>
           <ResponsiveDialogTitle>Bulk Add {label} Accounts</ResponsiveDialogTitle>
           <ResponsiveDialogDescription>
             Add many accounts at once. Each account is a separate quota bucket; requests rotate across them round-robin.
           </ResponsiveDialogDescription>
         </ResponsiveDialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form
+          id="bulk-add-accounts-form"
+          onSubmit={handleSubmit}
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0"
+        >
           <Tabs value={mode} onValueChange={(v) => setMode(v as "template" | "list")}>
             <TabsList className="grid w-full grid-cols-2">
               <TabsTrigger value="template">Template</TabsTrigger>
@@ -137,9 +142,6 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
                   onChange={(e) => setApiKey(e.target.value)}
                   placeholder="sk-... (shared across all accounts)"
                 />
-                <p className="text-xs text-muted-foreground">
-                  Leave empty to create accounts without keys and fill them in later.
-                </p>
               </div>
             </>
           )}
@@ -154,16 +156,19 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
                 rows={8}
                 className="font-mono text-xs"
               />
-              <p className="text-xs text-muted-foreground">
-                One account per line. Format: <code>nickname|key</code> or just the key.
-              </p>
             </div>
           )}
-
-          <Button type="submit" className="w-full" disabled={bulkCreate.isPending}>
+        </form>
+        <ResponsiveDialogFooter>
+          <Button
+            type="submit"
+            form="bulk-add-accounts-form"
+            className="w-full"
+            disabled={bulkCreate.isPending}
+          >
             {bulkCreate.isPending ? "Creating..." : "Create Accounts"}
           </Button>
-        </form>
+        </ResponsiveDialogFooter>
       </ResponsiveDialogContent>
     </ResponsiveDialog>
   )
