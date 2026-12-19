@@ -1,14 +1,13 @@
 import { useMemo, useState } from "react";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, RefreshCw } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
+import { ErrorsSkeleton } from "@/components/page-skeletons";
 import { PageHeaderActions } from "@/components/page-header-actions";
 import { RangeSelector } from "@/components/range-selector";
-import { Section, SectionHeader } from "@/components/section";
+import { Section } from "@/components/section";
 import { useOutcomeStats, type OutcomePoint, type UsageRange } from "@/hooks/useApi";
 
 const CONFIG: ChartConfig = {
@@ -19,6 +18,13 @@ const CONFIG: ChartConfig = {
 };
 
 const CATEGORIES = ["succeeded", "failed", "rejected", "cancelled"] as const;
+
+const TONES: Record<(typeof CATEGORIES)[number], string> = {
+  succeeded: "bg-emerald-500/60",
+  failed: "bg-destructive/70",
+  rejected: "bg-amber-500/70",
+  cancelled: "bg-muted-foreground/40",
+};
 
 function compact(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
@@ -54,7 +60,7 @@ function totalsOf(series: OutcomePoint[]) {
 
 export default function Errors() {
   const [range, setRange] = useState<UsageRange>("days");
-  const { data, isLoading, isError, isFetching } = useOutcomeStats(range);
+  const { data, isLoading, isError, isFetching, refetch } = useOutcomeStats(range);
   const unit = data?.unit ?? "day";
   const chartData = useMemo(
     () => (data?.series ?? []).map((point) => ({ ...point, label: bucketLabel(point.bucket, unit) })),
@@ -68,26 +74,27 @@ export default function Errors() {
         <div className="hidden items-center gap-2 sm:flex">
           <RangeSelector value={range} onChange={setRange} />
         </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0"
+          aria-label="Refresh errors"
+          title="Refresh"
+          onClick={() => void refetch()}
+        >
+          <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} />
+        </Button>
       </PageHeaderActions>
 
       <Section>
-        <SectionHeader
-          title="Errors"
-          description="Request outcomes by HTTP status for up to 30 days."
-          actions={isFetching ? <Spinner className="size-4 text-muted-foreground" /> : null}
-        />
-
         <div className="flex items-center gap-2 sm:hidden">
-          <RangeSelector value={range} onChange={setRange} />
+          <RangeSelector value={range} onChange={setRange} fullWidth />
         </div>
 
         {isError ? (
           <p className="px-1 py-8 text-sm text-muted-foreground">Unable to load request outcomes.</p>
         ) : isLoading ? (
-          <>
-            <Skeleton className="h-[320px] w-full rounded-xl" />
-            <Skeleton className="h-72 w-full rounded-xl" />
-          </>
+          <ErrorsSkeleton />
         ) : (data?.total ?? 0) === 0 ? (
           <Empty className="w-full border py-12">
             <EmptyHeader>
@@ -133,8 +140,7 @@ export default function Errors() {
                             <p key={category} className="mt-1 flex items-center gap-2 tabular-nums">
                               <span
                                 aria-hidden
-                                className="size-2 rounded-full"
-                                style={{ backgroundColor: CONFIG[category].color }}
+                                className={`h-3 w-0.5 shrink-0 rounded-full ${TONES[category]}`}
                               />
                               <span className="capitalize text-muted-foreground">{category}</span>
                               <span className="ms-auto font-medium">{point[category]}</span>
@@ -161,8 +167,7 @@ export default function Errors() {
                   <span key={category} className="inline-flex items-center gap-2">
                     <span
                       aria-hidden
-                      className="size-2 rounded-full"
-                      style={{ backgroundColor: CONFIG[category].color }}
+                      className={`h-3 w-0.5 shrink-0 rounded-full ${TONES[category]}`}
                     />
                     <span className="capitalize text-muted-foreground">{category}</span>
                     <span className="font-medium tabular-nums">{totals[category].toLocaleString()}</span>
@@ -171,42 +176,40 @@ export default function Errors() {
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-xl border bg-card">
-              <div className="grid grid-cols-[1fr_auto_auto] gap-4 border-b px-4 py-2.5 text-xs font-medium text-muted-foreground">
-                <span>Status</span>
-                <span className="w-20 text-end">Requests</span>
-                <span className="w-16 text-end">Share</span>
-              </div>
-              <div className="divide-y divide-border">
-                {data?.statuses.map((status) => (
-                  <div
-                    key={status.key}
-                    className="grid grid-cols-[1fr_auto_auto] items-center gap-4 px-4 py-3 text-sm"
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        aria-hidden
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: CONFIG[status.category].color }}
-                      />
-                      <span className="truncate">
-                        {status.code !== null ? (
-                          <>
-                            <span className="tabular-nums">{status.code}</span>{" "}
-                            <span className="text-muted-foreground">{status.label}</span>
-                          </>
-                        ) : (
-                          status.label
-                        )}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3">
+              {data?.statuses.map((status) => (
+                <div
+                  key={status.key}
+                  className="flex min-w-0 items-stretch gap-2 rounded-xl border bg-card p-3 sm:gap-3 sm:p-4"
+                >
+                  <span
+                    aria-hidden
+                    className={`w-0.5 shrink-0 rounded-full ${TONES[status.category]}`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-1 sm:gap-2">
+                      <span className="text-lg font-semibold leading-none tabular-nums sm:text-2xl">
+                        {status.code}
                       </span>
-                    </span>
-                    <span className="w-20 text-end tabular-nums">{status.count.toLocaleString()}</span>
-                    <span className="w-16 text-end tabular-nums text-muted-foreground">
-                      {shareLabel(status.share)}
-                    </span>
+                      <span className="shrink-0 text-[10px] capitalize text-muted-foreground sm:text-[11px]">
+                        {status.category}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-xs text-muted-foreground sm:text-sm">{status.label}</p>
+                    <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px] tabular-nums sm:mt-3 sm:text-xs">
+                      <span>
+                        {status.count.toLocaleString()}
+                        <span className="text-muted-foreground">
+                          {status.count === 1 ? " request" : " requests"}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-muted-foreground">
+                        {shareLabel(status.share)}
+                      </span>
+                    </div>
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           </>
         )}

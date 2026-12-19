@@ -18,7 +18,7 @@ export interface OutcomePoint {
 
 export interface OutcomeStatusRow {
   key: string;
-  code: number | null;
+  code: number;
   label: string;
   count: number;
   share: number;
@@ -35,18 +35,29 @@ export interface OutcomesPayload {
 }
 
 const STATUS_LABELS: Record<number, string> = {
+  200: "OK",
+  201: "Created",
+  202: "Accepted",
+  204: "No content",
+  301: "Moved permanently",
+  302: "Found",
+  304: "Not modified",
   400: "Bad request",
   401: "Unauthorized",
   402: "Payment required",
   403: "Forbidden",
   404: "Not found",
+  405: "Method not allowed",
+  408: "Request timeout",
   409: "Conflict",
   410: "Gone",
   413: "Payload too large",
+  415: "Unsupported media type",
   422: "Unprocessable",
   429: "Rate limited",
   499: "Cancelled",
   500: "Server error",
+  501: "Not implemented",
   502: "Bad gateway",
   503: "Unavailable",
   504: "Timeout",
@@ -61,7 +72,7 @@ export function outcomeCategory(code: number, outcome: string | null | undefined
 }
 
 export function statusLabel(code: number): string {
-  return STATUS_LABELS[code] ?? "Other errors";
+  return STATUS_LABELS[code] ?? `HTTP ${code}`;
 }
 
 function advance(date: Date, unit: "hour" | "day" | "month"): Date {
@@ -140,17 +151,11 @@ export async function getOutcomeStats(opts: {
     buckets.set(bucket, point);
 
     const code = Number(row.code);
-    const key = category === "succeeded" ? "succeeded" : category === "cancelled" ? "cancelled" : String(code);
-    const label =
-      category === "succeeded"
-        ? "Succeeded"
-        : category === "cancelled"
-          ? "Cancelled"
-          : statusLabel(code);
+    const key = String(code);
     const status = statusCounts.get(key) ?? {
       key,
-      code: category === "succeeded" || category === "cancelled" ? null : code,
-      label,
+      code,
+      label: statusLabel(code),
       count: 0,
       share: 0,
       category,
@@ -184,14 +189,7 @@ export async function getOutcomeStats(opts: {
 
   const statuses = [...statusCounts.values()];
   for (const status of statuses) status.share = total > 0 ? status.count / total : 0;
-  statuses.sort((a, b) => {
-    if (a.key === "succeeded") return -1;
-    if (b.key === "succeeded") return 1;
-    if (a.code !== null && b.code !== null) return a.code - b.code;
-    if (a.code !== null) return -1;
-    if (b.code !== null) return 1;
-    return a.label.localeCompare(b.label);
-  });
+  statuses.sort((a, b) => a.code - b.code || a.label.localeCompare(b.label));
 
   return {
     range,
