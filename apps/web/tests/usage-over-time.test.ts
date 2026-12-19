@@ -6,9 +6,12 @@
  * week of silence looks like the same shape as a week of work. The client is the only side that
  * knows the axis it is about to draw, so it fills the gaps; this pins the filling, not the chart.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 
-const { fillBuckets } = await import("../src/components/usage-over-time.tsx");
+const { COST_AXIS_WIDTH, USAGE_CHART_MARGIN, fillBuckets } = await import(
+  "../src/components/usage-over-time.tsx"
+);
 
 const point = (iso: string, cost = 0) => ({
   bucket: iso,
@@ -38,5 +41,16 @@ describe("fillBuckets", () => {
 
   test("an empty series stays empty rather than inventing a range", () => {
     expect(fillBuckets([], "day")).toEqual([]);
+  });
+});
+
+describe("usage chart right inset", () => {
+  test("chart margin and cost axis width keep right ticks inside the card", () => {
+    expect(USAGE_CHART_MARGIN.right).toBe(12);
+    expect(COST_AXIS_WIDTH).toBe(44);
+    const source = readFileSync("apps/web/src/components/usage-over-time.tsx", "utf8");
+    expect(source).toContain("margin={USAGE_CHART_MARGIN}");
+    expect(source).toContain("width={COST_AXIS_WIDTH}");
+    expect(source).not.toContain("margin={{ left: 4, right: 4");
   });
 });

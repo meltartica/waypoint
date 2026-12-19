@@ -14,7 +14,7 @@
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { UsageRankSkeleton } from "@/components/page-skeletons";
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -79,13 +79,7 @@ export function UsageByModelCards({
   const [open, setOpen] = useState(false);
 
   if (loading) {
-    return (
-      <div className="space-y-2">
-        {Array.from({ length: top }).map((_, index) => (
-          <Skeleton key={index} className="h-12 w-full" />
-        ))}
-      </div>
-    );
+    return <UsageRankSkeleton rows={top} />
   }
 
   if (rows.length === 0) {

@@ -13,7 +13,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { RecentRequestsSkeleton } from "@/components/page-skeletons";
 import type { RequestRow } from "@/lib/request-row";
 
 /** 2xx is a pass, 4xx the caller's problem, 5xx ours. One glance, three colours. */
@@ -54,20 +54,14 @@ function ago(iso: string): string {
 export function RecentRequestRows({
   rows,
   loading,
-  limit = 8,
+  limit = 5,
 }: {
   rows: RequestRow[];
   loading: boolean;
   limit?: number;
 }) {
   if (loading) {
-    return (
-      <div className="space-y-2">
-        {Array.from({ length: 4 }).map((_, index) => (
-          <Skeleton key={index} className="h-10 w-full" />
-        ))}
-      </div>
-    );
+    return <RecentRequestsSkeleton />
   }
 
   const visible = rows.slice(0, limit);
