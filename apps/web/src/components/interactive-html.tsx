@@ -1,7 +1,8 @@
-import { useState } from "react"
-import { Check, Copy, Download, Maximize2, Sparkles } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { Check, Copy, Download, Maximize2, Sparkles, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { toast } from "@/lib/notify"
 
 /**
@@ -46,18 +47,42 @@ h1,h2,h3,p{margin:0}
 .success{color:#22c55e}.danger{color:#ef4444}
 `
 
+/** Reports the rendered content height so the parent ScrollArea owns the scrollbar. */
+const REPORT_HEIGHT_SCRIPT =
+  "<script>(function(){function send(){try{parent.postMessage({type:'waypoint-interactive-height',height:Math.ceil(Math.max(document.documentElement.scrollHeight,document.body.scrollHeight))},'*')}catch(e){}}window.addEventListener('load',send);window.addEventListener('resize',send);if(window.ResizeObserver)new ResizeObserver(send).observe(document.body);setTimeout(send,50);setTimeout(send,350)})()</script>"
+
 function frameDocument(html: string): string {
   const body = html
     .replace(/<!doctype[^>]*>/gi, "")
     .replace(/<\/?html[^>]*>/gi, "")
     .replace(/<\/?head[^>]*>/gi, "")
     .replace(/<\/?body[^>]*>/gi, "")
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none';"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${FRAME_CSS}</style></head><body>${body}</body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none';"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${FRAME_CSS}</style></head><body>${body}${REPORT_HEIGHT_SCRIPT}</body></html>`
 }
 
 export function InteractiveHtml({ html, downloadName }: { html: string; downloadName?: string }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [contentHeight, setContentHeight] = useState(420)
+  const inlineFrame = useRef<HTMLIFrameElement>(null)
+  const expandedFrame = useRef<HTMLIFrameElement>(null)
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!event.data || event.data.type !== "waypoint-interactive-height") return
+      const source = event.source as Window | null
+      if (
+        source !== inlineFrame.current?.contentWindow &&
+        source !== expandedFrame.current?.contentWindow
+      ) {
+        return
+      }
+      const height = Number(event.data.height)
+      if (Number.isFinite(height)) setContentHeight(Math.min(8000, Math.max(120, Math.ceil(height))))
+    }
+    window.addEventListener("message", onMessage)
+    return () => window.removeEventListener("message", onMessage)
+  }, [])
 
   const download = () => {
     if (!downloadName) return
@@ -100,26 +125,55 @@ export function InteractiveHtml({ html, downloadName }: { html: string; download
             </Button>
           </div>
         </div>
-        <iframe
-          title="Interactive preview"
-          sandbox="allow-scripts allow-forms"
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          srcDoc={frameDocument(html)}
-          className="h-[min(60vh,420px)] w-full bg-background"
-        />
+        <ScrollArea
+          className="pr-2.5"
+          viewportClassName="rounded-none"
+          viewportStyle={{ maxHeight: "min(60vh, 420px)" }}
+        >
+          <iframe
+            ref={inlineFrame}
+            title="Interactive preview"
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            srcDoc={frameDocument(html)}
+            style={{ height: `${contentHeight}px` }}
+            className="block w-full border-0 bg-background"
+          />
+        </ScrollArea>
       </div>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="h-[85dvh] max-w-[calc(100%-2rem)] p-0 sm:max-w-5xl">
+        <DialogContent
+          showCloseButton={false}
+          className="inset-0 top-0 start-0 h-dvh w-full max-w-none translate-x-0 translate-y-0 rounded-none p-0 sm:max-w-none rtl:translate-x-0"
+        >
           <DialogTitle className="sr-only">Interactive preview</DialogTitle>
-          <iframe
-            title="Interactive preview, expanded"
-            sandbox="allow-scripts allow-forms"
-            referrerPolicy="no-referrer"
-            srcDoc={frameDocument(html)}
-            className="h-full w-full rounded-xl bg-background"
-          />
+          <div className="absolute inset-0">
+            <ScrollArea className="h-full pr-2.5" viewportClassName="rounded-none">
+              <iframe
+                ref={expandedFrame}
+                title="Interactive preview, expanded"
+                sandbox="allow-scripts allow-forms"
+                referrerPolicy="no-referrer"
+                srcDoc={frameDocument(html)}
+                style={{ height: `${contentHeight}px` }}
+                className="block w-full border-0 bg-background"
+              />
+            </ScrollArea>
+          </div>
+          <DialogClose
+            render={
+              <Button
+                variant="secondary"
+                size="icon-sm"
+                className="absolute top-3 end-3 z-10 rounded-full shadow-sm"
+              />
+            }
+          >
+            <X className="size-4" />
+            <span className="sr-only">Close</span>
+          </DialogClose>
         </DialogContent>
       </Dialog>
     </>

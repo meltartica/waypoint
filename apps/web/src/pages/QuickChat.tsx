@@ -52,6 +52,7 @@ import { InteractiveHtml } from "@/components/interactive-html"
 import { MessageExport } from "@/components/message-export"
 import { downloadDocument } from "@/lib/export-file"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ChatPageSkeleton } from "@/components/chat-skeletons"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -1402,6 +1403,29 @@ function ModelMenu({
     }
     lastHeight.current = next
   }, [provider, loading, models.length])
+  const [gridOverflows, setGridOverflows] = useState(false)
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (isMobile) {
+      setGridOverflows(false)
+      return
+    }
+    const measure = () => {
+      const el = gridRef.current
+      if (!el) return
+      const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+      const cap = Math.min(window.innerHeight * 0.55, 30 * rootFont)
+      setGridOverflows(el.scrollHeight > cap)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    if (gridRef.current) observer.observe(gridRef.current)
+    window.addEventListener("resize", measure)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener("resize", measure)
+    }
+  }, [isMobile, provider, loading, models.length])
   const fullName = model ? modelNames[model] ?? model : "Model"
   // Drop the family prefix ("DeepSeek V4.1 Flash" -> "V4.1 Flash"); a one-word
   // name is left alone rather than becoming empty.
@@ -1518,54 +1542,62 @@ function ModelMenu({
           a second scroller inside it traps the pan - a finger that starts on the model grid
           moves the grid and cannot reach the thinking control below.
         */
-        <ScrollArea viewportStyle={isMobile ? undefined : { maxHeight: "min(55vh, 30rem)" }}>
-        <div
-          key={provider}
-          className="grid grid-cols-2 gap-2 pe-1 duration-200 animate-in fade-in-0 slide-in-from-bottom-1"
-        >
-          {models.map((id) => {
-            const selected = model === id
-            const window = modelLimits[id]
-            const modalities = modelModalities[id] ?? []
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setModel(id)}
-                aria-pressed={selected}
-                className={cn(
-                  "flex min-w-0 flex-col items-start gap-1 rounded-lg border p-2.5 text-start transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                  selected
-                    ? "border-primary/60 bg-primary/10"
-                    : "border-border/60 bg-muted hover:bg-muted/70",
-                )}
-              >
-                <span className="w-full truncate text-xs font-medium">{modelNames[id] ?? id}</span>
-                <span className="flex w-full items-center gap-1.5 text-[10px] text-muted-foreground">
-                  <span>{window ? formatWindow(window) : "no window"}</span>
-                  {modalities.length > 0 && (
-                    <span className="flex items-center gap-0.5" title={`Input: ${modalities.join(", ")}`}>
-                      {modalities.map((modality) => {
-                        const Icon =
-                          modality === "image"
-                            ? Image
-                            : modality === "audio"
-                              ? AudioLines
-                              : modality === "video"
-                                ? Video
-                                : modality === "pdf"
-                                  ? FileText
-                                  : Type
-                        return <Icon key={modality} className="size-3" />
-                      })}
+        (() => {
+          const grid = (
+            <div
+              ref={gridRef}
+              key={provider}
+              className="grid grid-cols-2 gap-2 pe-1 duration-200 animate-in fade-in-0 slide-in-from-bottom-1"
+            >
+              {models.map((id) => {
+                const selected = model === id
+                const window = modelLimits[id]
+                const modalities = modelModalities[id] ?? []
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setModel(id)}
+                    aria-pressed={selected}
+                    className={cn(
+                      "flex min-w-0 flex-col items-start gap-1 rounded-lg border p-2.5 text-start transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                      selected
+                        ? "border-primary/60 bg-primary/10"
+                        : "border-border/60 bg-muted hover:bg-muted/70",
+                    )}
+                  >
+                    <span className="w-full truncate text-xs font-medium">{modelNames[id] ?? id}</span>
+                    <span className="flex w-full items-center gap-1.5 text-[10px] text-muted-foreground">
+                      <span>{window ? formatWindow(window) : "no window"}</span>
+                      {modalities.length > 0 && (
+                        <span className="flex items-center gap-0.5" title={`Input: ${modalities.join(", ")}`}>
+                          {modalities.map((modality) => {
+                            const Icon =
+                              modality === "image"
+                                ? Image
+                                : modality === "audio"
+                                  ? AudioLines
+                                  : modality === "video"
+                                    ? Video
+                                    : modality === "pdf"
+                                      ? FileText
+                                      : Type
+                            return <Icon key={modality} className="size-3" />
+                          })}
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-        </ScrollArea>
+                  </button>
+                )
+              })}
+            </div>
+          )
+          return isMobile || !gridOverflows ? (
+            grid
+          ) : (
+            <ScrollArea viewportStyle={{ maxHeight: "min(55vh, 30rem)" }}>{grid}</ScrollArea>
+          )
+        })()
       )}
 
       {/* Thinking levels, only for models that publish effort values. */}
@@ -1747,8 +1779,12 @@ function ComposerMenu({
         ))}
       </div>
 
-      <div className="rounded-xl border border-border/60 bg-muted p-4">
-        <div className="flex items-center justify-between gap-3">
+      <div>
+        <div className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground">
+          Session Context
+        </div>
+        <div className="rounded-xl border border-border/60 bg-muted p-4">
+          <div className="flex items-center justify-between gap-3">
           <div>
             <div className="text-2xl font-semibold tabular-nums">
               {pct === null ? "-" : `${pct}%`}
@@ -1792,6 +1828,7 @@ function ComposerMenu({
             <span className="font-medium text-foreground">{formatWindow(usedTokens)}</span>
           </span>
         </div>
+        </div>
       </div>
 
       <div>
@@ -1819,7 +1856,7 @@ function ComposerMenu({
       type="button"
       size="icon-sm"
       variant="ghost"
-      className="relative ms-auto rounded-full border-0 p-0"
+      className="relative rounded-full border-0 p-0"
       aria-label={`Attach files or view context usage (${pctLabel})`}
       title={`Attach files and context (${pctLabel})`}
     >
@@ -1847,7 +1884,7 @@ function ComposerMenu({
         <DrawerTrigger render={trigger} />
         <DrawerContent>
           <DrawerHeader>
-            <DrawerTitle>Attach & context</DrawerTitle>
+            <DrawerTitle>Attach & Context</DrawerTitle>
           </DrawerHeader>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-10">{body}</div>
         </DrawerContent>
@@ -2763,14 +2800,7 @@ export default function QuickChat() {
   }
 
   if (isLoading) {
-    return (
-      // Same bounded column as the loaded state, so the skeleton occupies the
-      // region the real content will and nothing jumps when accounts arrive.
-      <div className="flex h-full min-h-0 flex-col">
-        <Skeleton className="h-10 w-full mb-4" />
-        <Skeleton className="flex-1 w-full" />
-      </div>
-    )
+    return <ChatPageSkeleton />
   }
 
   return (
@@ -2887,7 +2917,7 @@ export default function QuickChat() {
                               signed-in user's own initials/avatar is what the
                               sidebar and the profile menu already show.
                             */}
-                            <UserAvatar name={me?.name ?? "You"} email={me?.email} />
+                            <UserAvatar name={me?.name ?? "You"} email={me?.email} src={me?.avatar} />
                           </MessageAvatar>
                         ) : logo ? (
                           <img
@@ -3199,8 +3229,30 @@ export default function QuickChat() {
                   }}
                 />
                 {/*
-                  Tools, as their own control beside the "+": a menu on a
-                  desktop, a drawer on a phone.
+                  Attach tiles and context usage share one control: the plus sits
+                  inside the context ring, on the left of the toolbar, and the same
+                  panel carries both.
+                */}
+                <ComposerMenu
+                  onPickGallery={() => pickFile("image/*")}
+                  onPickCamera={() => pickFile("image/*", "environment")}
+                  onPickFile={() => pickFile("")}
+                  usedTokens={usedTokens}
+                  contextLimit={contextLimit}
+                  contextRatio={contextRatio}
+                  contextTone={contextTone}
+                  inputTokens={inputTokens}
+                  outputTokens={outputTokens}
+                  cacheReadTokens={cacheReadTokens}
+                  tools={[
+                    ...(useSearch ? ["web_search"] : []),
+                    ...(usePython ? ["python"] : []),
+                  ]}
+                  mcp={useMcp}
+                />
+
+                {/*
+                  Tools, beside the "+": a menu on a desktop, a drawer on a phone.
                 */}
                 <ToolsMenu
                   useMcp={useMcp}
@@ -3234,35 +3286,13 @@ export default function QuickChat() {
                 />
 
                 {/*
-                  Attach tiles and context usage share one control: the plus sits
-                  inside the context ring, and the same panel carries both.
-                */}
-                <ComposerMenu
-                  onPickGallery={() => pickFile("image/*")}
-                  onPickCamera={() => pickFile("image/*", "environment")}
-                  onPickFile={() => pickFile("")}
-                  usedTokens={usedTokens}
-                  contextLimit={contextLimit}
-                  contextRatio={contextRatio}
-                  contextTone={contextTone}
-                  inputTokens={inputTokens}
-                  outputTokens={outputTokens}
-                  cacheReadTokens={cacheReadTokens}
-                  tools={[
-                    ...(useSearch ? ["web_search"] : []),
-                    ...(usePython ? ["python"] : []),
-                  ]}
-                  mcp={useMcp}
-                />
-
-                {/*
                   The send control: circular default button, arrow-up glyph.
                 */}
                 <InputGroupButton
                   type="submit"
                   size="icon-sm"
                   variant="default"
-                  className="rounded-full"
+                  className="ms-auto rounded-full"
                   aria-label="Send"
                   /*
                    * Enabled for a slash command with no provider chosen, since

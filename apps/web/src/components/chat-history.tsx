@@ -34,7 +34,7 @@ import {
 } from "@/components/ui/sidebar"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Skeleton } from "@/components/ui/skeleton"
+import { ChatHistorySkeleton } from "@/components/chat-skeletons"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -1184,14 +1184,10 @@ export function ChatHistory({
         sticky `top-0` header was clipped by the corner radius - the "Projects" row lost its
         upper pixels while every other header below it looked fine.
       */}
-      <ScrollArea className="min-h-0 flex-1" viewportClassName="rounded-none">
+      <ScrollArea className="min-h-0 flex-1 pr-2" viewportClassName="rounded-none">
         <div className="pb-2">
         {isLoading ? (
-          <div className="space-y-0.5 px-1">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-8 w-full rounded-md" />
-            ))}
-          </div>
+          <ChatHistorySkeleton />
         ) : isError ? (
           <HistoryNotice>Could not load history.</HistoryNotice>
         ) : nothingAtAll ? (

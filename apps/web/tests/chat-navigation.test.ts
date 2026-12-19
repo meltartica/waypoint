@@ -25,6 +25,28 @@ describe("sidebar section state", () => {
   });
 });
 
+describe("mobile chat sidebar", () => {
+  const sidebar = readFileSync("apps/web/src/components/chat-sidebar.tsx", "utf8");
+  const layout = readFileSync("apps/web/src/components/Layout.tsx", "utf8");
+
+  test("closes the sheet on conversation and navigation actions", () => {
+    const normalized = sidebar.replace(/\r\n/g, "\n");
+    expect(sidebar).toContain("if (isMobile) setOpenMobile(false)");
+    expect(normalized).toContain("const openConversation = (id: string | null) => {\n    closeMobile()");
+    expect(sidebar).toContain("onNew={() => openConversation(null)}");
+    expect(sidebar).toContain('onOpenTasks={() => go("/tasks")}');
+    expect(sidebar).toContain('onOpenSkills={() => go("/skills")}');
+    expect(sidebar).toContain('onOpenPlugins={() => go("/plugins")}');
+    expect(sidebar).toContain("onOpenPluginPage={(id, page) => go(`/plugins/${id}/${page}`)}");
+    expect(sidebar).toContain('onOpenSettings={() => go("/settings/instructions")}');
+    expect(sidebar).toContain('render={<Link to="/" onClick={closeMobile} />}');
+  });
+
+  test("enlarges the mobile sidebar trigger to a comfortable touch target", () => {
+    expect(layout).toContain('<SidebarTrigger className="-ml-1 shrink-0 max-md:size-10" />');
+  });
+});
+
 describe("incognito", () => {
   test("does not announce the mode with a toast", () => {
     expect(chat).not.toContain("Incognito: nothing is saved to your history.");

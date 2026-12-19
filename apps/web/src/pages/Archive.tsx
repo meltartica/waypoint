@@ -11,14 +11,14 @@
  */
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Archive, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Archive, RotateCcw, Trash2 } from "lucide-react";
 import api from "@/lib/api";
 import { toast } from "@/lib/notify";
 import { useConversations, useFolders, useUpdateConversation } from "@/hooks/useConversations";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { SearchToolbar } from "@/components/search-toolbar";
+import { ArchiveSkeleton } from "@/components/page-skeletons";
 import {
   Select,
   SelectContent,
@@ -98,23 +98,12 @@ export default function ArchivePage() {
         `Select` is a label and a chevron - putting an icon inside the trigger made the closed
         control read as three parts where the rest of the app shows one.
       */}
-      <div className="flex flex-wrap items-center gap-2">
-        {/*
-          No `max-w`: the row had a capped search and two fixed selects, so on a wide window
-          a third of the row was empty. It now takes whatever the selects leave, which is
-          what "search the archive" wants.
-        */}
-        <div className="relative min-w-0 flex-1 basis-48">
-          <Search className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search archived chats"
-            aria-label="Search archived chats"
-            className="h-8 w-full ps-8"
-          />
-        </div>
-
+      <SearchToolbar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search archived chats"
+        ariaLabel="Search archived chats"
+      >
         <Select
           items={[...SORTS]}
           value={sort}
@@ -144,16 +133,12 @@ export default function ArchivePage() {
             ))}
           </SelectContent>
         </Select>
-      </div>
+      </SearchToolbar>
 
       {isError ? (
         <p className="py-8 text-center text-sm text-muted-foreground">Could not load archived chats.</p>
       ) : isLoading ? (
-        <div className="space-y-1">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-12 w-full rounded-lg" />
-          ))}
-        </div>
+        <ArchiveSkeleton toolbar={false} />
       ) : (rows ?? []).length === 0 ? (
         <Empty className="w-full border py-12">
           <EmptyHeader>

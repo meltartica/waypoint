@@ -139,7 +139,7 @@ export default function Layout() {
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="-ml-1 shrink-0"
+                className="shrink-0 max-md:size-10"
                 aria-label="Back to chat"
                 onClick={() => navigate("/")}
               >
@@ -147,7 +147,7 @@ export default function Layout() {
               </Button>
             ) : (
               <>
-                <SidebarTrigger className="-ml-1 shrink-0" />
+                <SidebarTrigger className="-ml-1 shrink-0 max-md:size-10" />
                 <Separator
                   orientation="vertical"
                   className="mx-2 self-center! data-[orientation=vertical]:h-4"

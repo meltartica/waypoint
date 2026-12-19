@@ -28,6 +28,8 @@ export function useMe() {
         (r) =>
           r.data.data as {
             id: string;
+            username: string | null;
+            avatar: string;
             name: string | null;
             email: string;
             /** The role's `name`, e.g. "admin". Display only. */
@@ -164,6 +166,8 @@ export interface UserQuota {
 
 export interface UserRow {
   id: string;
+  username: string | null;
+  avatar: string;
   name: string | null;
   email: string;
   createdAt: string;
@@ -230,6 +234,30 @@ export function useCreateUser() {
   return useMutation({
     mutationFn: (data: { email: string; name?: string; password: string; roleId: string }) =>
       api.post("/users", data).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["users"] });
+    },
+  });
+}
+
+/**
+ * Update a member's name, email, or replace their password.
+ *
+ * The server never returns the password hash; a blank password leaves the old
+ * one in place, and a new password replaces it.
+ */
+export function useUpdateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...data
+    }: {
+      id: string;
+      name?: string;
+      email?: string;
+      password?: string;
+    }) => api.patch(`/users/${id}`, data).then((r) => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["users"] });
     },
@@ -431,7 +459,7 @@ export interface OutcomePoint {
 
 export interface OutcomeStatusRow {
   key: string;
-  code: number | null;
+  code: number;
   label: string;
   count: number;
   share: number;
@@ -473,17 +501,34 @@ export function requestsPath(
   return `/tokens/requests?${params.toString()}`;
 }
 
+export interface RequestPageShape {
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  nextCursor?: string | null;
+}
+
+export interface RequestPageParam {
+  page: number;
+  cursor?: string;
+}
+
 /**
- * Whether a `/tokens/requests` response speaks keyset paging. The Rust API always
- * serializes `nextCursor` and `totalCapped` (even null/false); the legacy TypeScript API
- * returns only `items`, `total`, `page`, `pageSize`, so absence means page navigation.
+ * Next page for the request log, for both payload shapes: cursor APIs advance by
+ * `nextCursor`, the legacy page API advances by page number until `total`.
  */
-export function isCursorRequestPage(page: unknown): boolean {
-  return Boolean(
-    page &&
-      typeof page === "object" &&
-      ("nextCursor" in page || "totalCapped" in page),
-  );
+export function nextRequestPageParam(
+  last: RequestPageShape,
+  current: RequestPageParam,
+  pageSize = 25,
+): RequestPageParam | undefined {
+  if (last.nextCursor !== undefined) {
+    return last.nextCursor ? { page: current.page + 1, cursor: last.nextCursor } : undefined;
+  }
+  const page = last.page ?? current.page;
+  const size = last.pageSize ?? pageSize;
+  const total = last.total ?? 0;
+  return page * size < total ? { page: page + 1 } : undefined;
 }
 
 export function useRequests(
@@ -665,12 +710,16 @@ export function useQuota() {
 
 // ─── Gateway Keys ─────────────────────────────────────────────────
 
+import type { AllowedModels } from "../lib/gateway-key-models";
+
+export type { AllowedModels };
+
 export interface GatewayKey {
   id: string;
   name: string;
   keyPrefix: string;
   active: boolean;
-  allowedModels: "all" | string[];
+  allowedModels: AllowedModels;
   maxSessions: number;
   rateLimits: { requests: number; window: string } | null;
   schedule: { enabled: boolean; hours: [number, number]; days: number[] } | null;
@@ -699,7 +748,7 @@ export interface GatewayKey {
 export interface CreateGatewayKeyInput {
   name: string;
   active?: boolean;
-  allowedModels?: "all" | string[];
+  allowedModels?: AllowedModels;
   maxSessions?: number;
   rateLimits?: { requests: number; window: string } | null;
   schedule?: { enabled: boolean; hours: [number, number]; days: number[] } | null;

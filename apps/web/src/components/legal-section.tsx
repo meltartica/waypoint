@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
@@ -61,7 +61,7 @@ function LogoPreview({ src }: { src: string }) {
     <img
       src={src}
       alt=""
-      className="h-8 w-auto max-w-[12rem] object-contain"
+      className="h-8 max-w-full object-contain sm:max-w-[12rem]"
       onError={() => setFailed(true)}
     />
   )
@@ -138,11 +138,11 @@ function DocumentCard({
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+      <CardHeader className="gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
             <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
-              {label}
+              <span className="min-w-0 break-words">{label}</span>
               {isDraft ? (
                 <Badge variant="outline" className="font-normal">
                   not saved
@@ -152,22 +152,20 @@ function DocumentCard({
                   <Badge variant={document?.customized ? "secondary" : "outline"} className="font-normal">
                     {document?.templated ? (document.customized ? "customized" : "template") : "custom"}
                   </Badge>
-                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.7rem] text-muted-foreground">
+                  <span className="rounded bg-muted px-1 py-0.5 text-xs font-normal text-muted-foreground">
                     {`{${document?.id}}`}
-                  </code>
+                  </span>
                 </>
               )}
             </CardTitle>
-            <CardDescription>
-              {isDraft ? "Not in the footer until it is added." : "Linked from the sign-in page."}
-            </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex w-full flex-wrap items-center gap-1 sm:w-auto sm:justify-end">
             {!isDraft ? (
               <>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon"
+                  className="size-9 sm:size-8"
                   aria-label="Move up"
                   disabled={!canManage || index === 0}
                   onClick={() => onMove(-1)}
@@ -176,7 +174,8 @@ function DocumentCard({
                 </Button>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon"
+                  className="size-9 sm:size-8"
                   aria-label="Move down"
                   disabled={!canManage || index === total - 1}
                   onClick={() => onMove(1)}
@@ -189,6 +188,7 @@ function DocumentCard({
               <Button
                 variant="ghost"
                 size="sm"
+                className="h-9 px-3 sm:h-8"
                 disabled={!canManage}
                 onClick={() => {
                   setTitle(template.title)
@@ -204,6 +204,7 @@ function DocumentCard({
               <Button
                 variant="ghost"
                 size="sm"
+                className="h-9 px-3 sm:h-8"
                 disabled={!canManage || reset.isPending}
                 onClick={() => {
                   if (!document) return
@@ -218,7 +219,13 @@ function DocumentCard({
               </Button>
             ) : null}
             {isDraft ? (
-              <Button variant="ghost" size="sm" disabled={save.isPending} onClick={onCancelDraft}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-9 px-3 sm:h-8"
+                disabled={save.isPending}
+                onClick={onCancelDraft}
+              >
                 <X />
                 Cancel
               </Button>
@@ -226,6 +233,7 @@ function DocumentCard({
               <Button
                 variant="ghost"
                 size="sm"
+                className="h-9 px-3 sm:h-8"
                 disabled={!canManage || remove.isPending}
                 onClick={() => {
                   if (!document) return
@@ -243,10 +251,10 @@ function DocumentCard({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3">
         {isDraft ? (
           <div className="space-y-2">
-            <label htmlFor="legal-new-id" className="text-xs font-medium">
+            <label htmlFor="legal-new-id" className="text-sm font-medium">
               Key
             </label>
             <Input
@@ -264,15 +272,15 @@ function DocumentCard({
               </p>
             ) : null}
             <p className="text-xs text-muted-foreground">
-              Lowercase letters, digits and hyphens. The footer sentence refers to this document
-              as <code className="font-mono">{`{${id || "key"}}`}</code>.
+              Lowercase letters, digits and hyphens. Footer marker:{" "}
+              <span className="rounded bg-muted px-1 py-0.5">{`{${id || "key"}}`}</span>
             </p>
             {errors.id ? <p className="text-xs text-destructive">{errors.id}</p> : null}
           </div>
         ) : null}
 
         <div className="space-y-2">
-          <label htmlFor={`legal-${document?.id ?? "new"}-title`} className="text-xs font-medium">
+          <label htmlFor={`legal-${document?.id ?? "new"}-title`} className="text-sm font-medium">
             Title
           </label>
           <Input
@@ -289,7 +297,7 @@ function DocumentCard({
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
-            <label htmlFor={`legal-${document?.id ?? "new"}-link`} className="text-xs font-medium">
+            <label htmlFor={`legal-${document?.id ?? "new"}-link`} className="text-sm font-medium">
               Link (optional)
             </label>
             <Input
@@ -302,14 +310,13 @@ function DocumentCard({
               onChange={(event) => setLink(event.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              A page that already exists elsewhere. With no text below, the footer marker opens
-              it directly; with text, it is offered from inside the popup.
+              External URL. Without body text, the footer opens it directly.
             </p>
             {errors.link ? <p className="text-xs text-destructive">{errors.link}</p> : null}
           </div>
 
           <div className="space-y-2">
-            <label htmlFor={`legal-${document?.id ?? "new"}-logo`} className="text-xs font-medium">
+            <label htmlFor={`legal-${document?.id ?? "new"}-logo`} className="text-sm font-medium">
               Logo (optional)
             </label>
             <Input
@@ -321,17 +328,14 @@ function DocumentCard({
               aria-invalid={errors.logo ? true : undefined}
               onChange={(event) => setLogo(event.target.value)}
             />
-            <p className="text-xs text-muted-foreground">
-              An image URL, for example a mark issued by a logo or brand service. Shown above the
-              title in the popup.
-            </p>
+            <p className="text-xs text-muted-foreground">Image URL shown above the title.</p>
             {errors.logo ? <p className="text-xs text-destructive">{errors.logo}</p> : null}
             <LogoPreview key={logo} src={logo} />
           </div>
         </div>
 
         <div className="space-y-2">
-          <label htmlFor={`legal-${document?.id ?? "new"}-body`} className="text-xs font-medium">
+          <label htmlFor={`legal-${document?.id ?? "new"}-body`} className="text-sm font-medium">
             Text
           </label>
           <Textarea
@@ -341,19 +345,19 @@ function DocumentCard({
             disabled={!canManage}
             aria-invalid={errors.body ? true : undefined}
             onChange={(event) => setBody(event.target.value)}
-            className="font-mono text-xs leading-relaxed"
+            className="min-h-56 text-sm leading-relaxed"
           />
           <p className="text-xs text-muted-foreground">
-            Start each section with <code className="font-mono">##</code>, leave a blank line
-            between paragraphs, and consecutive lines are joined into one paragraph. Leave this
-            empty for a document that is only a link or a logo.
+            Start sections with <span className="rounded bg-muted px-1 py-0.5">##</span>, with a
+            blank line between paragraphs. Leave empty for a link-only document.
           </p>
           {errors.body ? <p className="text-xs text-destructive">{errors.body}</p> : null}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
+            className="h-9 w-full px-3 sm:h-8 sm:w-auto"
             disabled={!canManage || !dirty || duplicate || save.isPending}
             onClick={() =>
               save.mutate(
@@ -436,22 +440,20 @@ function FooterCard({
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              Login footer
+      <CardHeader className="gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+              <span>Login footer</span>
               <Badge variant={footer.source === "stored" ? "secondary" : "outline"} className="font-normal">
                 {footer.source === "stored" ? "customized" : "template"}
               </Badge>
             </CardTitle>
-            <CardDescription>
-              The sign-in sentence. Every document needs its marker here, or it cannot be opened.
-            </CardDescription>
           </div>
           <Button
             variant="ghost"
             size="sm"
+            className="h-9 w-full px-3 sm:h-8 sm:w-auto"
             disabled={!canManage}
             onClick={() => {
               setText(template)
@@ -463,7 +465,7 @@ function FooterCard({
           </Button>
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3">
         <Textarea
           ref={textarea}
           value={text}
@@ -474,16 +476,17 @@ function FooterCard({
           className="text-sm"
         />
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           {documents.map((document) => (
             <Button
               key={document.id}
               variant="outline"
-              size="xs"
+              size="sm"
+              className="h-9 px-2.5 sm:h-8"
               disabled={!canManage}
               onClick={() => insert(document.id)}
             >
-              <code className="font-mono">{`{${document.id}}`}</code>
+              <span>{`{${document.id}}`}</span>
             </Button>
           ))}
         </div>
@@ -494,17 +497,16 @@ function FooterCard({
 
         {missing.length > 0 ? (
           <p className="text-xs text-amber-600 dark:text-amber-500">
-            Not linked yet: {missing.map((document) => `{${document.id}}`).join(", ")}. Add
-            {missing.length > 1 ? " those markers" : " that marker"} or the document cannot be
-            opened from the login page.
+            Missing footer markers: {missing.map((document) => `{${document.id}}`).join(", ")}.
           </p>
         ) : null}
 
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
+            className="h-9 w-full px-3 sm:h-8 sm:w-auto"
             disabled={!canManage || !dirty || save.isPending}
             onClick={() =>
               save.mutate(text, {
@@ -550,7 +552,14 @@ export function LegalSection({ canManage }: { canManage: boolean }) {
     return (
       <div className="space-y-4">
         {[0, 1, 2].map((index) => (
-          <Skeleton key={index} className="h-64 w-full" />
+          <div key={index} className="space-y-3 rounded-xl border bg-card p-4">
+            <div className="flex items-center gap-2">
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="h-5 w-16 rounded-full" />
+            </div>
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-3 w-2/3" />
+          </div>
         ))}
       </div>
     )
@@ -581,20 +590,20 @@ export function LegalSection({ canManage }: { canManage: boolean }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           size="sm"
+          className="h-9 w-full px-3 sm:h-8 sm:w-auto"
           disabled={!canManage || atLimit || adding}
           onClick={() => setAdding(true)}
         >
           <Plus />
           Add document
         </Button>
+        <span className="text-xs text-muted-foreground">
+          {documents.length} of {limits.documents} documents
+        </span>
       </div>
-
-      <p className="text-xs text-muted-foreground">
-        {documents.length} of {limits.documents} documents.
-      </p>
 
       {documents.map((document, index) => (
         <DocumentCard

@@ -2,7 +2,7 @@ import { Link } from "react-router-dom"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
+import { QuotaCardsSkeleton } from "@/components/page-skeletons"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { PageHeaderActions } from "@/components/page-header-actions"
 import {
@@ -270,11 +270,7 @@ export default function Quota() {
       <section className="space-y-4">
 
         {isLoading ? (
-          <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="h-48 w-full" />
-            ))}
-          </div>
+          <QuotaCardsSkeleton />
         ) : isError ? (
           <p className="text-sm text-muted-foreground">
             Unable to load quota. Check that the API is reachable.
@@ -389,7 +385,7 @@ function ProviderUsageCard({ row }: { row: ProviderUsage }) {
    * Only the figures this provider actually reported. Cache rows used to be four
    * permanent lines with "-" in two of them; a card that always reserves space for
    * something the provider does not measure makes every card taller than its data.
-   * A model's token split is one glance, so it is one line that wraps.
+   * A model's token split is one glance, so the metrics share one evenly divided row.
    */
   const stats = [
     { key: "in", label: "Input", value: formatNumber(row.inputTokens) },
@@ -436,17 +432,15 @@ function ProviderUsageCard({ row }: { row: ProviderUsage }) {
       </CardHeader>
       <CardContent className="p-0">
         {/*
-          Two columns of label-over-figure, not a run of `in 12.4K · out 3.2K` with dots
-          between them: a labelled column can be read at a glance and compared down the
-          grid, and the figure is the thing the eye should land on first. Providers that
-          report no cache simply fill two cells instead of four - the grid is the same
-          shape either way, so cards in a row stay aligned.
+          One row of label-over-figure split evenly across the card: compact at every
+          width, and the figure is the thing the eye should land on first.
+          Providers that report no cache simply show fewer cells.
         */}
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-t px-3 py-2.5">
+        <dl className="grid auto-cols-fr grid-flow-col gap-2 border-t px-3 py-2.5 sm:gap-3">
           {stats.map((stat) => (
             <div key={stat.key} className="min-w-0">
-              <dt className="text-[11px] text-muted-foreground">{stat.label}</dt>
-              <dd className="text-sm font-semibold tabular-nums">{stat.value}</dd>
+              <dt className="text-[11px] leading-tight text-muted-foreground">{stat.label}</dt>
+              <dd className="whitespace-nowrap text-sm font-semibold tabular-nums">{stat.value}</dd>
             </div>
           ))}
         </dl>

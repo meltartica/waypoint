@@ -12,11 +12,12 @@
  * failed - a 429 and a 500 are different problems and get different colours.
  */
 import { useMemo, useState } from "react";
-import { Inbox } from "lucide-react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { ArrowRight, Inbox, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Spinner } from "@/components/ui/spinner";
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -24,57 +25,61 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { RangeSelector } from "@/components/range-selector";
-import { PageHeaderActions } from "@/components/page-header-actions";
-import { Section, SectionHeader } from "@/components/section";
+import { DateRangeMenu } from "@/components/date-range-menu";
+import { SearchToolbar } from "@/components/search-toolbar";
+import { RequestsSkeleton } from "@/components/page-skeletons";
+import { Section } from "@/components/section";
 import { RequestDetailPanel } from "@/components/request-detail-panel";
 import { StatusBadge, statusTone } from "@/components/recent-request-rows";
 import type { RequestRow } from "@/lib/request-row";
-import { isCursorRequestPage, useRequests, type UsageRange } from "@/hooks/useApi";
+import {
+  nextRequestPageParam,
+  requestsPath,
+  type RequestPageParam,
+  type UsageRange,
+} from "@/hooks/useApi";
+import api from "@/lib/api";
 import { providerLabels, toUrlName } from "@/pages/Providers";
 
 const PAGE_SIZE = 25;
 
+interface RequestsPage {
+  items: RequestRow[];
+  total?: number;
+  totalCapped?: boolean;
+  page?: number;
+  pageSize?: number;
+  nextCursor?: string | null;
+}
+
+const RANGE_OPTIONS: { value: UsageRange; label: string }[] = [
+  { value: "hours", label: "Last 24 hours" },
+  { value: "days", label: "Last 30 days" },
+  { value: "months", label: "Last 12 months" },
+  { value: "total", label: "All time" },
+];
+
 export default function Requests() {
   const [range, setRange] = useState<UsageRange>("days");
-  const [page, setPage] = useState(1);
-  const [cursors, setCursors] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<RequestRow | null>(null);
-  const cursor = cursors.length > 0 ? cursors[cursors.length - 1] : undefined;
 
-  const { data, isLoading, isError, isFetching } = useRequests(range, page, PAGE_SIZE, cursor);
-  const cursorMode = isCursorRequestPage(data);
-  const rows = ((data?.items ?? []) as RequestRow[]).filter(
+  const { data, isLoading, isError, hasNextPage, fetchNextPage, isFetchingNextPage } =
+    useInfiniteQuery({
+      queryKey: ["requests", range],
+      initialPageParam: { page: 1 } as RequestPageParam,
+      staleTime: 10_000,
+      queryFn: ({ pageParam }) =>
+        api
+          .get(requestsPath(range, pageParam.page, PAGE_SIZE, pageParam.cursor))
+          .then((r) => r.data.data as RequestsPage),
+      getNextPageParam: (last, _pages, lastParam) =>
+        nextRequestPageParam(last, lastParam ?? { page: 1 }, PAGE_SIZE),
+    });
+
+  const rows = (data?.pages.flatMap((page) => page.items ?? []) ?? []).filter(
     (row) => row.provider && row.provider !== "unknown",
   );
-  const total: number = data?.total ?? 0;
-  const totalCapped = Boolean(data?.totalCapped);
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const activePage = cursorMode ? cursors.length + 1 : page;
-  const hasPrev = cursorMode ? cursors.length > 0 : page > 1;
-  const hasNext = cursorMode ? Boolean(data?.nextCursor) : page < pages;
-
-  function changeRange(next: UsageRange) {
-    setRange(next);
-    setPage(1);
-    setCursors([]);
-  }
-
-  function goPrev() {
-    if (cursorMode) setCursors((stack) => stack.slice(0, -1));
-    else setPage((n) => Math.max(1, n - 1));
-  }
-
-  function goNext() {
-    if (cursorMode) {
-      const next: string | null | undefined = data?.nextCursor;
-      if (next) setCursors((stack) => [...stack, next]);
-    } else {
-      setPage((n) => Math.min(pages, n + 1));
-    }
-  }
-
   /*
    * Search is client-side on the page's own rows. The API's list endpoint pages the newest N in a
    * range; a server-side filter would need its own query parameter and its own index, and the
@@ -93,48 +98,20 @@ export default function Requests() {
 
   return (
     <div className="w-full space-y-6">
-      <PageHeaderActions>
-        <div className="hidden items-center gap-2 sm:flex">
-          <RangeSelector value={range} onChange={changeRange} />
-        </div>
-      </PageHeaderActions>
-
       <Section>
-        <SectionHeader
-          title="Requests"
-          meta={
-            total > 0
-              ? totalCapped
-                ? `${total}+ in range`
-                : `${total} in range`
-              : undefined
-          }
-          actions={
-            <div className="relative w-full max-w-56">
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Filter this page"
-                aria-label="Filter requests"
-                className="h-8"
-              />
-            </div>
-          }
-        />
-
-        {/* The phone's range control: the header slot is where the page name lives. */}
-        <div className="flex items-center gap-2 sm:hidden">
-          <RangeSelector value={range} onChange={changeRange} />
-        </div>
+        <SearchToolbar
+          value={query}
+          onChange={setQuery}
+          placeholder="Filter requests"
+          ariaLabel="Filter requests"
+        >
+          <DateRangeMenu value={range} options={RANGE_OPTIONS} onChange={setRange} />
+        </SearchToolbar>
 
         {isError ? (
           <p className="px-1 py-8 text-sm text-muted-foreground">Unable to load requests.</p>
         ) : isLoading ? (
-          <div className="space-y-2">
-            {Array.from({ length: 8 }).map((_, index) => (
-              <Skeleton key={index} className="h-14 w-full" />
-            ))}
-          </div>
+          <RequestsSkeleton toolbar={false} />
         ) : filtered.length === 0 ? (
           <Empty className="w-full border py-12">
             <EmptyHeader>
@@ -145,7 +122,7 @@ export default function Requests() {
               <EmptyDescription>
                 {rows.length === 0
                   ? "Every call through the gateway is recorded here with its model, cost and outcome."
-                  : "Clear the filter to see the rest of this page."}
+                  : "Clear the filter to see the rest of the requests."}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -187,56 +164,50 @@ export default function Requests() {
           </div>
         )}
 
-        {hasPrev || hasNext ? (
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {cursorMode ? `Page ${activePage}` : `Page ${activePage} of ${pages}`}
-            </span>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!hasPrev || isFetching}
-                onClick={goPrev}
-              >
-                Previous
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!hasNext || isFetching}
-                onClick={goNext}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+        {hasNextPage ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2 w-full text-muted-foreground"
+            disabled={isFetchingNextPage}
+            onClick={() => void fetchNextPage()}
+          >
+            {isFetchingNextPage ? <Spinner className="size-3.5" /> : null}
+            Show more
+            <ArrowRight className="size-3.5" />
+          </Button>
         ) : null}
       </Section>
 
       {selected ? (
         <ResponsiveDialog open onOpenChange={(next) => !next && setSelected(null)}>
-          <ResponsiveDialogContent className="sm:max-w-xl">
-            <ResponsiveDialogHeader>
-              <ResponsiveDialogTitle className="flex items-center gap-2">
+          <ResponsiveDialogContent
+            showCloseButton={false}
+            className="max-h-[85dvh] gap-0 p-0 sm:max-w-xl"
+          >
+            <ResponsiveDialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 space-y-0 border-b px-3 py-3 text-start sm:px-4">
+              <ResponsiveDialogTitle className="flex min-w-0 items-center gap-2 text-sm font-medium">
                 <StatusBadge request={selected} />
                 <span className="truncate">{selected.name ?? selected.model}</span>
               </ResponsiveDialogTitle>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close"
+                onClick={() => setSelected(null)}
+              >
+                <X className="size-4" />
+              </Button>
             </ResponsiveDialogHeader>
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 sm:px-0 sm:pb-0">
-              <RequestDetailPanel req={selected as never} />
+            <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-4 sm:px-4 sm:py-5">
+              <ScrollArea className="min-h-0 pr-3" data-slot="request-detail">
+                <RequestDetailPanel req={selected as never} />
+              </ScrollArea>
             </div>
           </ResponsiveDialogContent>
         </ResponsiveDialog>
       ) : null}
 
-      {/* An exclusion, stated rather than hidden: a 0-cost row is unpriced, not free. */}
-      {rows.some((row) => row.unpriced) ? (
-        <p className="text-xs text-muted-foreground">
-          {rows.filter((row) => row.unpriced).length} of these rows have no models.dev price, so their
-          cost reads $0.0000 rather than an estimate.
-        </p>
-      ) : null}
     </div>
   );
 }

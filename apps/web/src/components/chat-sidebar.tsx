@@ -130,9 +130,9 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
     setIncognitoMode(false)
   }
   const user = {
-    name: me?.name ?? "Waypoint User",
-    email: me?.email ?? "user@example.com",
-    avatar: "",
+    name: me?.name || me?.username || "Waypoint User",
+    email: me?.username ? `@${me.username}` : me?.email ?? "user@example.com",
+    avatar: me?.avatar ?? "",
   }
 
   /*
@@ -140,8 +140,15 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
    * has to get out of the way first: two overlays stacked on a 390px screen
    * leave the dialog behind a sheet the user then has to dismiss.
    */
-  const openSearch = () => {
+  const closeMobile = () => {
     if (isMobile) setOpenMobile(false)
+  }
+  const go = (path: string) => {
+    closeMobile()
+    navigate(path)
+  }
+  const openSearch = () => {
+    closeMobile()
     setSearchOpen(true)
   }
 
@@ -154,6 +161,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
    * highlighted and the page stayed put, which reads as being stuck.
    */
   const openConversation = (id: string | null) => {
+    closeMobile()
     open(id)
     navigate("/")
   }
@@ -181,7 +189,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
-              render={<Link to="/" />}
+              render={<Link to="/" onClick={closeMobile} />}
               aria-label="Waypoint chat, back to your chats"
             >
               <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
@@ -246,13 +254,13 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
             activeId={activeId}
             onSelect={openConversation}
             onNew={() => openConversation(null)}
-            onOpenTasks={() => navigate("/tasks")}
-            onOpenSkills={() => navigate("/skills")}
-            onOpenPlugins={() => navigate("/plugins")}
+            onOpenTasks={() => go("/tasks")}
+            onOpenSkills={() => go("/skills")}
+            onOpenPlugins={() => go("/plugins")}
             pluginNav={(pluginUi.data ?? []).flatMap((plugin) =>
               plugin.sidebar.map((item) => ({ id: plugin.id, label: item.label, icon: item.icon, page: item.page })),
             )}
-            onOpenPluginPage={(id, page) => navigate(`/plugins/${id}/${page}`)}
+            onOpenPluginPage={(id, page) => go(`/plugins/${id}/${page}`)}
           />
         )}
         {/*
@@ -272,7 +280,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
         <NavUser
           user={user}
           loading={meLoading}
-          onOpenSettings={() => navigate("/settings/instructions")}
+          onOpenSettings={() => go("/settings/instructions")}
         />
       </SidebarFooter>
     </Sidebar>
@@ -286,7 +294,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
       open={searchOpen}
       onOpenChange={setSearchOpen}
       onOpenConversation={(id) => openConversation(id)}
-      onOpenDocument={() => navigate("/settings/knowledge")}
+      onOpenDocument={() => go("/settings/knowledge")}
     />
   </>
   )

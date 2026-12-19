@@ -1,5 +1,6 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { UsageRange } from "@/hooks/useApi"
+import { cn } from "@/lib/utils"
 
 const RANGES: { value: UsageRange; label: string }[] = [
   { value: "hours", label: "Hours" },
@@ -28,9 +29,11 @@ const RANGES: { value: UsageRange; label: string }[] = [
 export function RangeSelector({
   value,
   onChange,
+  fullWidth = false,
 }: {
   value: UsageRange
   onChange: (range: UsageRange) => void
+  fullWidth?: boolean
 }) {
   return (
     <Tabs
@@ -38,9 +41,9 @@ export function RangeSelector({
       onValueChange={(next) => {
         if (next) onChange(next as UsageRange)
       }}
-      className="gap-0"
+      className={cn("gap-0", fullWidth && "w-full min-w-0 flex-1")}
     >
-      <TabsList aria-label="Usage range">
+      <TabsList aria-label="Usage range" className={cn(fullWidth && "flex w-full")}>
         {RANGES.map((range) => (
           <TabsTrigger key={range.value} value={range.value}>
             {range.label}

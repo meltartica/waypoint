@@ -9,7 +9,6 @@ import {
   LockIcon,
   PencilIcon,
   PlusIcon,
-  SparklesIcon,
   Trash2Icon,
   ZapIcon,
 } from "lucide-react"
@@ -25,7 +24,6 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import {
   Empty,
@@ -38,7 +36,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Section, SectionHeader, SectionNote } from "@/components/section"
-import { PageHeaderActions } from "@/components/page-header-actions"
+import { PersonalizationSkeleton } from "@/components/page-skeletons"
 import { useAssistantSettingsTab } from "@/lib/assistant-settings-tab"
 import { toast } from "@/lib/notify"
 import { cn } from "@/lib/utils"
@@ -110,13 +108,7 @@ export function EncryptionNotice({ children }: { children: React.ReactNode }) {
 }
 
 export function Loading({ rows = 3 }: { rows?: number }) {
-  return (
-    <div className="space-y-3">
-      {Array.from({ length: rows }).map((_, i) => (
-        <Skeleton key={i} className="h-16 w-full rounded-xl" />
-      ))}
-    </div>
-  )
+  return <PersonalizationSkeleton variant={rows >= 3 ? "answers" : "memory"} />
 }
 
 /**
@@ -296,15 +288,11 @@ function InstructionsTab() {
     })
   }
 
-  if (isLoading) return <Loading rows={4} />
+  if (isLoading) return <PersonalizationSkeleton variant="instructions" />
 
   return (
     <div className="space-y-6">
       <Section>
-        <SectionHeader
-          title="Custom instructions"
-          description="Sent with every request, before anything else."
-        />
         <div className="space-y-4">
           <ToggleRow
             checked={shown.enabled}
@@ -367,10 +355,7 @@ function InstructionsTab() {
       </Section>
 
       <Section>
-        <SectionHeader
-          title="Style and tone"
-          description="One preset at a time. Stored as the preset, not its wording."
-        />
+        <SectionHeader title="Style and tone" />
         {/*
          * A list of rows, not a select: each preset carries a hint, and the hint
          * is the only thing that tells "Candid" from "Cynical" at a glance. It
@@ -465,23 +450,18 @@ function MemoryTab() {
   return (
     <div className="space-y-6">
       <Section>
-        <SectionHeader
-          title="Memory"
-          description="Facts that carry between conversations."
-          meta={rows.length > 0 ? `${rows.length} saved` : undefined}
-          actions={
-            rows.length > 0 ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setConfirming(true)}
-                disabled={forgetAll.isPending}
-              >
-                <Trash2Icon size={14} /> Delete all
-              </Button>
-            ) : undefined
-          }
-        />
+        {rows.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirming(true)}
+              disabled={forgetAll.isPending}
+            >
+              <Trash2Icon size={14} /> Delete all
+            </Button>
+          </div>
+        ) : null}
 
         {locked ? (
           <EncryptionNotice>
@@ -514,7 +494,7 @@ function MemoryTab() {
           </Button>
         </div>
 
-        {isLoading ? <Loading /> : null}
+        {isLoading ? <PersonalizationSkeleton variant="memory" /> : null}
 
         {!isLoading && rows.length === 0 ? (
           <EmptySurface icon={BrainIcon} title="Nothing remembered yet">
@@ -646,16 +626,11 @@ function QuickAnswersTab() {
   return (
     <div className="space-y-6">
       <Section>
-        <SectionHeader
-          title="Quick answers"
-          description="Matching questions are answered from here, without a model call."
-          meta={rows.length > 0 ? `${rows.length} saved` : undefined}
-          actions={
-            <Button size="sm" onClick={startNew} disabled={locked}>
-              <PlusIcon size={14} /> New answer
-            </Button>
-          }
-        />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button size="sm" onClick={startNew} disabled={locked}>
+            <PlusIcon size={14} /> New answer
+          </Button>
+        </div>
 
         {locked ? (
           <EncryptionNotice>
@@ -663,7 +638,7 @@ function QuickAnswersTab() {
           </EncryptionNotice>
         ) : null}
 
-        {isLoading ? <Loading /> : null}
+        {isLoading ? <PersonalizationSkeleton variant="answers" /> : null}
 
         {!isLoading && rows.length === 0 ? (
           <EmptySurface icon={ZapIcon} title="Nothing saved yet">
@@ -859,32 +834,27 @@ function KnowledgeTab() {
   return (
     <div className="space-y-6">
       <Section>
-        <SectionHeader
-          title="Knowledge"
-          description="Handed to the model as reference, not as a reply."
-          meta={`${rows.length} entr${rows.length === 1 ? "y" : "ies"}`}
-          actions={
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant={scope === "all" ? "secondary" : "outline"}
-                onClick={() => setScope("all")}
-              >
-                All
-              </Button>
-              <Button
-                size="sm"
-                variant={scope === "mine" ? "secondary" : "outline"}
-                onClick={() => setScope("mine")}
-              >
-                Mine
-              </Button>
-              <Button size="sm" onClick={startNew} disabled={locked}>
-                <PlusIcon size={14} /> New entry
-              </Button>
-            </div>
-          }
-        />
+        <div className="flex justify-end">
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={scope === "all" ? "secondary" : "outline"}
+              onClick={() => setScope("all")}
+            >
+              All
+            </Button>
+            <Button
+              size="sm"
+              variant={scope === "mine" ? "secondary" : "outline"}
+              onClick={() => setScope("mine")}
+            >
+              Mine
+            </Button>
+            <Button size="sm" onClick={startNew} disabled={locked}>
+              <PlusIcon size={14} /> New entry
+            </Button>
+          </div>
+        </div>
 
         {locked ? (
           <EncryptionNotice>
@@ -892,7 +862,7 @@ function KnowledgeTab() {
           </EncryptionNotice>
         ) : null}
 
-        {isLoading ? <Loading /> : null}
+        {isLoading ? <PersonalizationSkeleton variant="knowledge" /> : null}
 
         {!isLoading && rows.length === 0 ? (
           <EmptySurface icon={BookOpenIcon} title="Nothing filed yet">
@@ -1063,13 +1033,6 @@ export default function Personalization() {
 
   return (
     <div className="space-y-6">
-      <PageHeaderActions>
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <SparklesIcon size={13} aria-hidden />
-          Stored encrypted, and read only when answering you
-        </span>
-      </PageHeaderActions>
-
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
         <TabsList className="h-auto flex-wrap justify-start gap-1 p-1 group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="instructions" className="h-7 flex-none px-3">

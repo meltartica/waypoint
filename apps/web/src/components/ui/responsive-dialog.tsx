@@ -121,9 +121,11 @@ function ResponsiveDialog({
 function ResponsiveDialogContent({
   className,
   children,
+  showCloseButton = true,
 }: {
   className?: string
   children?: React.ReactNode
+  showCloseButton?: boolean
 }) {
   const { isMobile } = useResponsiveDialog()
 
@@ -133,6 +135,7 @@ function ResponsiveDialogContent({
 
   return (
     <DialogContent
+      showCloseButton={showCloseButton}
       className={cn(
         // `max-h` + an explicit `1fr` middle row is what makes the body scroll instead of
         // pushing the footer off the bottom of a short viewport.
