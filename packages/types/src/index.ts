@@ -5,6 +5,7 @@ export {
   ALL_PERMISSION_KEYS,
   ROLE_TEMPLATES,
   SYSTEM_ROLE_IDS,
+  LEGACY_ROLE_LABELS,
   WILDCARD,
   hasPermission,
   hasAnyPermission,

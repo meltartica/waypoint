@@ -221,7 +221,7 @@ export interface RoleTemplate {
 export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     id: "chat",
-    label: "Chat only",
+    label: "Chat",
     /*
      * No permissions at all, on purpose. The chat shell needs none: it signs in to its own
      * origin and posts to the same-origin proxies. What this role LACKS is
@@ -272,3 +272,12 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
 
 /** Roles the server relies on existing; they cannot be deleted. */
 export const SYSTEM_ROLE_IDS = ROLE_TEMPLATES.map((t) => t.id);
+
+/**
+ * Labels shipped by earlier releases for built-in roles, keyed by template id.
+ * The seed updates an existing row only while its label still matches one of
+ * these, so an operator's own rename is never overwritten.
+ */
+export const LEGACY_ROLE_LABELS: Record<string, string> = {
+  chat: "Chat only",
+};

@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { logger as honoLogger } from "hono/logger";
 import { errorHandler } from "@waypoint/utils";
 import { authRoutes } from "./routes/auth.js";
+import { authMeRoutes } from "./routes/auth-me.js";
 import { authLogoutRoutes } from "./routes/auth-logout.js";
 import { providerRoutes } from "./routes/providers.js";
 import { accountRoutes } from "./routes/accounts.js";
@@ -36,7 +37,7 @@ import { anthropicRoutes } from "./routes/anthropic.js";
 import { responsesRoutes } from "./routes/responses.js";
 import { billingRoutes } from "./routes/billing.js";
 import { oidcRoutes } from "./routes/oidc.js";
-import { tenantRoutes } from "./routes/tenants.js";
+import { workspaceRoutes } from "./routes/workspaces.js";
 import { instanceSettingsRoutes } from "./routes/instance-settings.js";
 import { legalAdminRoutes, legalRoutes } from "./routes/legal.js";
 import { loadInstanceSettings, startSettingsRefresh } from "./services/instance-settings.js";
@@ -45,6 +46,8 @@ import { ollamaRoutes } from "./routes/ollama.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { userRoutes } from "./routes/users-admin.js";
 import { userCreateRoutes } from "./routes/user-create.js";
+import { userEditRoutes } from "./routes/user-edit.js";
+import { speedtestRoutes } from "./routes/speedtest.js";
 import { recoverInterruptedRuns } from "./services/conversation-run.js";
 import { conversationRunRoutes } from "./routes/conversation-runs.js";
 import { conversationExportRoutes } from "./routes/conversation-export.js";
@@ -55,14 +58,18 @@ import { routingRoutes } from "./routes/routing.js";
 import { auditRoutes } from "./routes/audit.js";
 import { aliasRoutes } from "./routes/aliases.js";
 import { healthRoutes } from "./routes/health.js";
+import { publicStatusRoutes } from "./routes/public-status.js";
+import { publicDataRoutes } from "./routes/public-data.js";
 import { authMiddleware } from "./middleware/auth.js";
 import { requireConfigCaller } from "./middleware/protocol-auth.js";
+import { captureRequestMetadata } from "./middleware/request-metadata.js";
 import { ensureSystemRoles } from "./services/roles-seed.js";
 import { startModelCatalogSync, catalogCacheSnapshot } from "./services/model-catalog.js";
 import { startQuarantineSync } from "./services/account-health.js";
 import { flushRequestLog, requestLogStats } from "./services/request-log.js";
 import { webhookStats } from "./services/webhooks.js";
 import { auditMutations, auditStats, flushAudit } from "./services/audit.js";
+import { normalizeLegacyAuditRows } from "./services/audit-legacy.js";
 import { withAdmission, inFlightSnapshot, concurrencySnapshot } from "./services/gateway-limits.js";
 import { rateLimitSnapshot } from "./services/gateway-rate-limit.js";
 import { startBackgroundWork } from "./services/background-work.js";
@@ -76,6 +83,9 @@ const startTime = Date.now();
 
 // ─── Global Middleware ─────────────────────────────────────────────
 app.use("*", honoLogger());
+// Before routing so request headers/location are available to `callerOf` and the
+// response headers promise resolves for every protocol route.
+app.use("*", captureRequestMetadata());
 app.use(
   "*",
   cors({
@@ -183,6 +193,9 @@ app.get("/healthz", (c) => {
  * module budget.
  */
 app.route("/", healthRoutes(startTime));
+app.route("/", publicStatusRoutes);
+app.route("/", publicDataRoutes);
+app.route("/auth", authMeRoutes);
 app.route("/auth", authRoutes);
 app.route("/auth", authLogoutRoutes);
 app.route("/providers", providerRoutes);
@@ -227,8 +240,9 @@ app.route("/v1", responsesRoutes);
 app.route("/tokens", billingRoutes);
 // SSO via OpenID Connect (T3-4). Under /auth so the nginx /api/ prefix reaches it.
 app.route("/auth", oidcRoutes);
-// Tenants: named account pools (T3-4b).
-app.route("/tenants", tenantRoutes);
+// Workspaces: named account pools (T3-4b). /tenants stays as a compatibility alias.
+app.route("/workspaces", workspaceRoutes);
+app.route("/tenants", workspaceRoutes);
 // Instance settings: the operational knobs, read from the database (see instance-settings.ts).
 app.route("/settings/instance", instanceSettingsRoutes);
 // The legal documents the login page links to, and the sentence that links them. Mounted
@@ -278,7 +292,9 @@ app.route("/system", aliasRoutes);
 // User administration (roles) — admin only, enforced inside the router.
 // Before the admin router: `POST /users` must not fall through its id-shaped routes.
 app.route("/users", userCreateRoutes);
+app.route("/users", userEditRoutes);
 app.route("/users", userRoutes);
+app.route("/speedtest", speedtestRoutes);
 
 // ─── Error Handler ─────────────────────────────────────────────────
 app.onError(errorHandler);
@@ -292,6 +308,10 @@ const port = Number(process.env.PORT) || 3002;
 void ensureSystemRoles()
   .then(() => console.log("🔐 Built-in roles present"))
   .catch((err) => console.error("Could not seed built-in roles:", err?.message ?? err));
+
+void normalizeLegacyAuditRows()
+  .then(() => console.log("🧾 Audit descriptions normalized"))
+  .catch((err) => console.error("Could not normalize legacy audit rows:", err?.message ?? err));
 
 /*
  * ── Per-replica loops ──────────────────────────────────────────────

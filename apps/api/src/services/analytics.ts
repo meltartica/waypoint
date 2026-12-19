@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma.js";
 import { PROVIDER_MAP } from "./pricing.js";
 import { modelRowsWithNames } from "./analytics-models.js";
+import { requestMetadataFields, requestMetadataSelect } from "../middleware/request-metadata.js";
 
 /**
  * Read-only usage aggregation over `requests`, which is the single source of
@@ -239,7 +240,7 @@ export async function getRequestsPage(opts: {
   page: number;
   pageSize: number;
 }): Promise<{
-  items: {
+  items: ({
     id: string;
     provider: string;
     model: string;
@@ -260,7 +261,6 @@ export async function getRequestsPage(opts: {
     /**
      * Average output tokens per second across the WHOLE request
      * (`outputTokens / latencyMs`).
-     *
      * Deliberately not divided by the post-first-token window. That window can be
      * tens of milliseconds — the visible text arrives in a burst after a long
      * silent reasoning phase — while `outputTokens` also counts the tokens
@@ -280,14 +280,13 @@ export async function getRequestsPage(opts: {
     /**
      * Which credential made the call, and from where. Null for a dashboard JWT
      * (no key behind it) and for rows written before these were recorded.
-     *
      * `gatewayKeyPrefix` is the display prefix (`sk_abc123…`), never the key.
      */
     gatewayKeyPrefix: string | null;
     clientIp: string | null;
     userAgent: string | null;
     timestamp: Date;
-  }[];
+  } & ReturnType<typeof requestMetadataFields>)[];
   total: number;
   page: number;
   pageSize: number;
@@ -320,6 +319,7 @@ export async function getRequestsPage(opts: {
         gatewayKeyPrefix: true,
         clientIp: true,
         userAgent: true,
+        ...requestMetadataSelect,
         timestamp: true,
       },
     }),
@@ -363,7 +363,7 @@ export async function getRequestsPage(opts: {
       item.statusCode ??
       (item.status === "success" ? 200 : item.status === "rate_limited" ? 429 : 500);
 
-    return { ...item, name, tokensPerSecond, statusCode };
+    return { ...item, name, tokensPerSecond, statusCode, ...requestMetadataFields(item) };
   });
 
   return { items: namedItems, total, page, pageSize };
