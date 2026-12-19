@@ -421,6 +421,42 @@ export function useAnalytics(range: UsageRange, includeUsers: boolean) {
   });
 }
 
+export interface OutcomePoint {
+  bucket: string;
+  succeeded: number;
+  failed: number;
+  rejected: number;
+  cancelled: number;
+}
+
+export interface OutcomeStatusRow {
+  key: string;
+  code: number | null;
+  label: string;
+  count: number;
+  share: number;
+  category: "succeeded" | "failed" | "rejected" | "cancelled";
+}
+
+export interface OutcomesPayload {
+  range: UsageRange;
+  unit: "hour" | "day" | "month";
+  since: string | null;
+  total: number;
+  series: OutcomePoint[];
+  statuses: OutcomeStatusRow[];
+}
+
+export function useOutcomeStats(range: UsageRange) {
+  return useQuery({
+    queryKey: ["outcomes", range],
+    placeholderData: keepPreviousData,
+    staleTime: 10_000,
+    queryFn: () =>
+      api.get(`/tokens/outcomes?range=${range}`).then((r) => r.data.data as OutcomesPayload),
+  });
+}
+
 /**
  * URL for one page of the request log. Cursor pages omit the retired legacy `page`
  * parameter; a legacy page=1 call (Dashboard) still sends it and gets the first keyset page.

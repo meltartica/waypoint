@@ -76,10 +76,12 @@ export function ConsoleSearchDialog({
       onOpenChange={onOpenChange}
       title="Search console"
       description="Search pages, providers and settings"
-      className="sm:max-w-xl [&_[data-slot=dialog-content]]:p-0"
+      showCloseButton
+      className="sm:max-w-xl [&_[data-slot=dialog-close]]:top-2.5! [&_[data-slot=dialog-close]]:end-2! [&_[data-slot=dialog-content]]:p-0"
     >
       <Command>
         <CommandInput
+          wrapperClassName="pe-10"
           value={query}
           onValueChange={setQuery}
           placeholder="Search pages, providers, settings..."

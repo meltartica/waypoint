@@ -42,6 +42,11 @@ describe("mobile console navigation", () => {
     expect(search).toContain("Search pages, providers, settings...");
     expect(search).toContain("max-w-[45%] truncate tracking-normal");
     expect(search).toContain('text-sm tracking-normal');
+    expect(search).toContain("showCloseButton");
+    expect(search).toContain('wrapperClassName="pe-10"');
+    expect(search).toContain("[&_[data-slot=dialog-close]]:top-2.5!");
+    const layout = readFileSync("apps/web/src/components/console-layout.tsx", "utf8");
+    expect(layout).toContain('className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]"');
   });
 
   test("mobile search is a top-anchored popup and pages are card tiles", () => {

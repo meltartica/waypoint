@@ -10,6 +10,7 @@ const Setup = lazy(() => import("./pages/Setup"));
 const Health = lazy(() => import("./pages/Health"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Requests = lazy(() => import("./pages/Requests"));
+const Errors = lazy(() => import("./pages/Errors"));
 const Providers = lazy(() => import("./pages/Providers"));
 const ProviderDetail = lazy(() => import("./pages/ProviderDetail"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -52,6 +53,7 @@ const consoleRoutes = (
     <Route path="quota" element={page(<Quota />)} />
     {/* The full request log: the dashboard's section is a summary of this page. */}
     <Route path="requests" element={page(<Requests />)} />
+    <Route path="errors" element={page(<Errors />)} />
     <Route path="personalization" element={page(<Personalization />)} />
     <Route path="models" element={page(<Models />)} />
     <Route path="users" element={page(<Users />)} />

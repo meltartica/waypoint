@@ -14,7 +14,9 @@ describe("composer attach and context menu", () => {
     expect(quickChat).toContain("function ComposerMenu(");
     expect(quickChat).toContain('aria-label={`Attach files or view context usage (${pctLabel})`}');
     expect(quickChat).toContain("<DrawerTitle>Attach & context</DrawerTitle>");
-    expect(quickChat).toContain("<circle cx=\"14\" cy=\"14\" r=\"12\"");
+    expect(quickChat).toContain("<circle cx=\"14\" cy=\"14\" r=\"13\"");
+    expect(quickChat).toContain('className="relative ms-auto rounded-full border-0 p-0"');
+    expect(quickChat).toContain("contextRatio * 81.68");
     expect(quickChat).toContain("<Plus className=\"relative size-3.5\" />");
     expect(quickChat).not.toContain("function PlusMenu(");
     expect(quickChat).not.toContain("function ContextMenu(");

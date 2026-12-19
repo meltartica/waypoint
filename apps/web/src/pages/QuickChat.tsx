@@ -1818,23 +1818,23 @@ function ComposerMenu({
     <InputGroupButton
       type="button"
       size="icon-sm"
-      variant="outline"
-      className="relative ms-auto rounded-full"
+      variant="ghost"
+      className="relative ms-auto rounded-full border-0 p-0"
       aria-label={`Attach files or view context usage (${pctLabel})`}
       title={`Attach files and context (${pctLabel})`}
     >
       <svg viewBox="0 0 28 28" className="absolute inset-0 size-full -rotate-90" aria-hidden="true">
-        <circle cx="14" cy="14" r="12" fill="none" strokeWidth="2" className="stroke-muted" />
+        <circle cx="14" cy="14" r="13" fill="none" strokeWidth="2" className="stroke-muted" />
         <circle
           cx="14"
           cy="14"
-          r="12"
+          r="13"
           fill="none"
           strokeWidth="2"
           strokeLinecap="round"
           stroke="currentColor"
           className={contextTone}
-          strokeDasharray={`${contextRatio * 75.4} 75.4`}
+          strokeDasharray={`${contextRatio * 81.68} 81.68`}
         />
       </svg>
       <Plus className="relative size-3.5" />

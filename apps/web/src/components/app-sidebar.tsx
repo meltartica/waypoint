@@ -26,6 +26,7 @@ import {
 import {
   LayoutDashboardIcon,
   ListChecksIcon,
+  CircleAlertIcon,
   ServerIcon,
   MessagesSquareIcon,
   InfoIcon,
@@ -89,6 +90,12 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
           title: "Requests",
           url: "/requests",
           icon: <ListChecksIcon />,
+          permission: "usage.view",
+        },
+        {
+          title: "Errors",
+          url: "/errors",
+          icon: <CircleAlertIcon />,
           permission: "usage.view",
         },
         {

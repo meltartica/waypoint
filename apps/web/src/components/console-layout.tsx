@@ -18,6 +18,8 @@ import { providerLabels } from "@/pages/Providers"
 
 const routeNames: Record<string, string> = {
   "/": "Dashboard",
+  "/requests": "Requests",
+  "/errors": "Errors",
   "/providers": "Providers",
   "/quota": "Quota",
   "/personalization": "Personalization",
@@ -127,7 +129,7 @@ export default function ConsoleLayout() {
     >
       <PluginTheme />
       <AppSidebar variant="inset" onOpenAbout={() => setAboutOpen(true)} />
-      <SidebarInset className="h-[calc(100svh-1rem)] overflow-hidden">
+      <SidebarInset className="h-dvh overflow-hidden md:h-[calc(100dvh-1rem)]">
         <header className="flex h-(--header-height) shrink-0 items-center gap-2 overflow-hidden border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
           {/*
             The page name shrinks and truncates; the controls on the right yield
