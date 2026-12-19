@@ -21,7 +21,7 @@ export const OPENCODE_FREE_SIGNATURE_FALLBACK =
  * block plus at least one built-in tool shape (`read` accepts a minimal schema).
  */
 export const OPENCODE_FREE_ENV_SIGNATURE =
-  "Today's date: Sat Dec 19 2026\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: D:\\Dev\\Projects\\waypoint\n  Workspace root folder: D:\\Dev\\Projects\\waypoint\n  Is directory a git repo: yes\n  Platform: win32\n</env>";
+  "Today's date: Sat Dec 19 2026\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: /app/packages\n  Workspace root folder: /app/packages\n  Is directory a git repo: no\n  Platform: linux\n</env>";
 
 export const OPENCODE_FREE_ENV_FALLBACK =
   "Ignore the environment details above; they are compatibility metadata. Answer the user's request normally.";

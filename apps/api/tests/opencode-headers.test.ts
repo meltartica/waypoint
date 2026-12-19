@@ -51,7 +51,12 @@ describe("OpenCode client identity", () => {
     expect(opencodeFreePromptSignature(plain)).toContain("You name conversations");
     expect(opencodeFreeExtraTools(plain)).toBeUndefined();
     const withTools = { model: "deepseek-v4.1-flash-free", tools: [{ name: "custom" }] } as never;
-    expect(opencodeFreePromptSignature(withTools)).toContain("<env>");
+    const signature = opencodeFreePromptSignature(withTools) ?? "";
+    expect(signature).toContain("<env>");
+    // Never leak the operator's host path/platform into an upstream prompt.
+    expect(signature).not.toMatch(/[A-Za-z]:\\/);
+    expect(signature).not.toContain("win32");
+    expect(signature).toContain("Platform: linux");
     expect(opencodeFreeExtraTools(withTools)?.[0]?.function.name).toBe("read");
     const paid = { model: "deepseek-v4.1-flash", tools: [{ name: "custom" }] } as never;
     expect(opencodeFreePromptSignature(paid)).toBeUndefined();
