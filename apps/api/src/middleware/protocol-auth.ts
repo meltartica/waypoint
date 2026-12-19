@@ -8,12 +8,10 @@ import { budgetMessage, evaluateBudgetsFor, isBlocking } from "../services/budge
 import { notify } from "../services/webhooks.js";
 import { rememberAuditActor } from "../services/audit.js";
 import { aliasIndex, resolveAliasFrom } from "../services/model-aliases.js";
+import { modelAllowedByPolicy, parseModelPolicy } from "../services/model-policy.js";
 import type { Caller } from "../services/provider.js";
-import {
-  protocolErrorEnvelope,
-  type Protocol,
-  type ProtocolErrorOptions,
-} from "../services/protocol-errors.js";
+import { requestMetadataFor } from "./request-metadata.js";
+import { protocolErrorEnvelope, type Protocol, type ProtocolErrorOptions } from "../services/protocol-errors.js";
 
 /**
  * Credential resolution for the coding-agent protocol surfaces.
@@ -102,9 +100,9 @@ export interface CallerIdentity {
   /** When the grace window closes, so the warning can say how long is left. */
   previousCredentialExpiresAt?: Date | null;
   /**
-   * The models this key may route: `"all"` (the stored default) or an explicit
-   * list of routable ids. Enforced in `requireCaller`, the one place the key is
-   * resolved, so every protocol surface gets it without repeating the check.
+   * The models this key may route: `"all"` (the stored default), a whitelist
+   * array, or `{ mode: "deny", models }`. Parsed by `parseModelPolicy` and
+   * enforced in `requireCaller`.
    */
   allowedModels: unknown;
   /**
@@ -315,6 +313,7 @@ export function callerOf(c: Context): Caller {
     gatewayKeyPrefix: c.get("gatewayKeyPrefix") ?? null,
     clientIp: c.get("clientIp") ?? null,
     userAgent: c.get("userAgent") ?? null,
+    requestMetadata: requestMetadataFor(c.req.raw),
     noLog: c.get("noLog") ?? false,
     // Routing policy. Parsed here so the provider layer receives a decision, not
     // a raw JSON column it has to interpret in two places.
@@ -326,16 +325,6 @@ export function callerOf(c: Context): Caller {
 
 /** Providers a key may route to: `"all"` (or absent) means every connection. */
 export function connectionList(stored: unknown): string[] | null {
-  if (stored === "all" || stored == null) return null;
-  if (!Array.isArray(stored)) return null;
-  const ids = stored.filter((v): v is string => typeof v === "string" && v.trim() !== "");
-  return ids.length > 0 ? ids : null;
-}
-
-/**
- * The models a key may route: `"all"` (or absent) means unrestricted.
- */
-export function allowedModelList(stored: unknown): string[] | null {
   if (stored === "all" || stored == null) return null;
   if (!Array.isArray(stored)) return null;
   const ids = stored.filter((v): v is string => typeof v === "string" && v.trim() !== "");
@@ -583,8 +572,8 @@ export function requireCaller(protocol: Protocol) {
      * reason as the rate limit: one choke point covers every protocol surface and
      * a new one cannot forget it.
      */
-    const allowed = allowedModelList(identity.allowedModels);
-    if (allowed) {
+    const policy = parseModelPolicy(identity.allowedModels);
+    if (policy) {
       const model = await requestModel(c);
       /*
        * An alias is checked on BOTH its name and its target, because either is a
@@ -593,10 +582,13 @@ export function requireCaller(protocol: Protocol) {
        * must not become a way around a model restriction by hiding the real id.
        */
       const resolved = model ? resolveAliasFrom(await aliasIndex(), model)?.target ?? null : null;
-      const permitted = model ? allowed.includes(model) || (resolved !== null && allowed.includes(resolved)) : true;
+      const permitted = model ? modelAllowedByPolicy(policy, model, resolved) : true;
       if (model && !permitted) {
+        const listed = policy.models.slice(0, 8).join(", ") + (policy.models.length > 8 ? `, +${policy.models.length - 8} more` : "");
         return refuse(
-          `This API key is not permitted to use model "${model}". Allowed: ${allowed.slice(0, 8).join(", ")}${allowed.length > 8 ? `, +${allowed.length - 8} more` : ""}.`,
+          policy.mode === "deny"
+            ? `This API key is not permitted to use model "${model}". Blocked models: ${listed}.`
+            : `This API key is not permitted to use model "${model}". Allowed: ${listed}.`,
           403,
           "model_not_allowed",
         );

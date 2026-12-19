@@ -1,15 +1,16 @@
 import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import api from "@/lib/api"
-import { Copy, Plus, MoreHorizontal, RefreshCw, Trash2, Edit, Key, AlertTriangle, Check } from "lucide-react"
+import { Copy, Plus, MoreHorizontal, RefreshCw, Trash2, Edit, Key, AlertTriangle, Check, X, ChevronDown } from "lucide-react"
 import { PageHeaderActions } from "@/components/page-header-actions"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
+import { GatewayKeyCardsSkeleton } from "@/components/page-skeletons"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Field, FieldGroup, FieldLabel, FieldDescription, FieldSeparator } from "@/components/ui/field"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Field, FieldGroup, FieldLabel, FieldDescription } from "@/components/ui/field"
 import {
   Empty,
   EmptyContent,
@@ -44,16 +45,24 @@ import {
 } from "@/components/ui/responsive-dialog"
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  describeModelPolicy,
+  readModelPolicy,
+  writeModelPolicy,
+  type ModelPolicyMode,
+} from "@/lib/gateway-key-models"
 import {
   useGatewayKeys,
   useCreateGatewayKey,
   useUpdateGatewayKey,
   useDeleteGatewayKey,
   useRotateGatewayKey,
+  useRoutableModels,
   type GatewayKey,
   type CreateGatewayKeyInput,
 } from "@/hooks/useApi"
@@ -92,8 +101,9 @@ function expiresAtFor(preset: ExpiryPreset): string {
 
 interface KeyFormState {
   name: string
-  allowedModels: "all" | "restrict"
-  allowedModelsList: string
+  /** `allow` writes a legacy whitelist array, `deny` writes `{ mode: "deny", models }`. */
+  allowedModelsMode: ModelPolicyMode
+  allowedModels: string[]
   active: boolean
   maxSessions: number
   rateLimitsEnabled: boolean
@@ -119,8 +129,8 @@ interface KeyFormState {
 
 const defaultForm: KeyFormState = {
   name: "",
-  allowedModels: "all",
-  allowedModelsList: "",
+  allowedModelsMode: "allow",
+  allowedModels: [],
   active: true,
   maxSessions: 0,
   rateLimitsEnabled: false,
@@ -160,10 +170,11 @@ const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 type TabValue = "basics" | "access" | "limits" | "advanced"
 
 function keyToForm(key: GatewayKey): KeyFormState {
+  const modelPolicy = readModelPolicy(key.allowedModels)
   return {
     name: key.name,
-    allowedModels: key.allowedModels === "all" ? "all" : "restrict",
-    allowedModelsList: key.allowedModels === "all" ? "" : key.allowedModels.join(", "),
+    allowedModelsMode: modelPolicy.mode,
+    allowedModels: modelPolicy.models,
     active: key.active,
     maxSessions: key.maxSessions,
     rateLimitsEnabled: !!key.rateLimits,
@@ -191,9 +202,7 @@ function formToInput(form: KeyFormState): CreateGatewayKeyInput {
   return {
     name: form.name,
     active: form.active,
-    allowedModels: form.allowedModels === "all"
-      ? "all"
-      : form.allowedModelsList.split(",").map((s) => s.trim()).filter(Boolean),
+    allowedModels: writeModelPolicy(form.allowedModelsMode, form.allowedModels),
     maxSessions: form.maxSessions,
     rateLimits: form.rateLimitsEnabled
       ? { requests: form.rateLimitRequests, window: form.rateLimitWindow }
@@ -259,7 +268,7 @@ function KeyCard({
       ? key.previousKeyExpiresAt
       : null
   const facts: { label: string; value: string }[] = [
-    { label: "Models", value: key.allowedModels === "all" ? "All" : `${key.allowedModels.length} allowed` },
+    { label: "Models", value: describeModelPolicy(key.allowedModels) },
     { label: "Concurrent", value: key.maxSessions === 0 ? "Unlimited" : String(key.maxSessions) },
     { label: "Expires", value: key.expiresAt ? new Date(key.expiresAt).toLocaleString() : "Never" },
     { label: "Last used", value: key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : "Never" },
@@ -363,6 +372,7 @@ export default function GatewayKeys() {
   const updateKey = useUpdateGatewayKey()
   const deleteKey = useDeleteGatewayKey()
   const rotateKey = useRotateGatewayKey()
+  const { data: routableModels } = useRoutableModels()
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingKey, setEditingKey] = useState<GatewayKey | null>(null)
@@ -374,6 +384,13 @@ export default function GatewayKeys() {
   const [copied, setCopied] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
   const [rotateConfirm, setRotateConfirm] = useState<string | null>(null)
+
+  /* Keep saved ids visible even when the provider catalog no longer lists them. */
+  const modelOptions = useMemo(() => {
+    const ids = [...new Set((routableModels ?? []).map((m) => m.id))]
+    const missing = form.allowedModels.filter((id) => !ids.includes(id))
+    return [...ids, ...missing]
+  }, [routableModels, form.allowedModels])
 
   const openCreate = () => {
     setEditingKey(null)
@@ -484,6 +501,15 @@ export default function GatewayKeys() {
     }))
   }
 
+  const toggleModel = (id: string, checked: boolean) => {
+    setForm((prev) => ({
+      ...prev,
+      allowedModels: checked
+        ? [...new Set([...prev.allowedModels, id])]
+        : prev.allowedModels.filter((m) => m !== id),
+    }))
+  }
+
   return (
     <div className="space-y-6">
       {/* The shell prints the page name; this slot is the page's one action, the same
@@ -497,11 +523,7 @@ export default function GatewayKeys() {
 
       <div className="flex min-h-0 flex-1 flex-col">
         {isLoading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="h-32 w-full rounded-xl" />
-            ))}
-          </div>
+          <GatewayKeyCardsSkeleton />
         ) : !keys || keys.length === 0 ? (
           <Empty className="w-full border">
             <EmptyHeader>
@@ -538,493 +560,466 @@ export default function GatewayKeys() {
 
       {/* Create/Edit Dialog */}
       <ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <ResponsiveDialogContent className="sm:max-w-lg">
-          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-            <ResponsiveDialogHeader>
-              <ResponsiveDialogTitle>{editingKey ? "Edit API Key" : "Create API Key"}</ResponsiveDialogTitle>
-              <ResponsiveDialogDescription>
-                {editingKey
-                  ? "Update the configuration for this API key."
-                  : "Configure a new gateway API key for client authentication."}
-              </ResponsiveDialogDescription>
-            </ResponsiveDialogHeader>
+        <ResponsiveDialogContent showCloseButton={false} className="max-h-[85dvh] gap-0 p-0 sm:max-w-lg">
+          <ResponsiveDialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 space-y-0 border-b px-3 py-3 text-start sm:px-4">
+            <ResponsiveDialogTitle className="truncate text-sm font-medium">
+              {editingKey ? "Edit API Key" : "Create API Key"}
+            </ResponsiveDialogTitle>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={() => setDialogOpen(false)}>
+              <X className="size-4" />
+            </Button>
+          </ResponsiveDialogHeader>
 
-            {/*
-              One scroller: the dialog body. The tabs and the footer are inside it, so
-              a tall form scrolls as a whole instead of a nested region fighting the
-              outer one, and nothing is clipped off the bottom on a small screen.
-            */}
+          <form id="gateway-key-form" onSubmit={handleSubmit} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <Tabs
               value={activeTab}
-              onValueChange={(value) => setActiveTab(value as TabValue)}
-              className="flex min-h-0 flex-1 flex-col"
+              onValueChange={(v) => setActiveTab(v as TabValue)}
+              className="flex min-h-0 min-w-0 flex-1 flex-col gap-0"
             >
-              <TabsList className="mx-4 mt-3 grid w-[calc(100%-2rem)] shrink-0 grid-cols-4 sm:mx-0 sm:mt-2 sm:w-full">
-                <TabsTrigger value="basics" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Basics</TabsTrigger>
-                <TabsTrigger value="access" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Access</TabsTrigger>
-                <TabsTrigger value="limits" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Limits</TabsTrigger>
-                <TabsTrigger value="advanced" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Advanced</TabsTrigger>
+              <TabsList className="mx-3 mt-3 grid w-auto shrink-0 grid-cols-4 sm:mx-4">
+                <TabsTrigger value="basics" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Basics</TabsTrigger>
+                <TabsTrigger value="access" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Access</TabsTrigger>
+                <TabsTrigger value="limits" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Limits</TabsTrigger>
+                <TabsTrigger value="advanced" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Advanced</TabsTrigger>
               </TabsList>
 
-              {/* min-h-0 lets this flex child shrink below its content height, which is
-                  what makes the region scroll instead of pushing the footer off-screen. */}
-              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-0">
-                <TabsContent value="basics">
-                  <FieldGroup className="py-1">
-                    {/* Key Name */}
-                    <Field>
-                      <FieldLabel>Key Name</FieldLabel>
-                      <Input
-                        placeholder="Production"
-                        value={form.name}
-                        onChange={(e) => updateForm({ name: e.target.value })}
-                      />
-                      <FieldDescription>Choose descriptive name to identify this key's purpose</FieldDescription>
-                    </Field>
+              <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-3 sm:px-4">
+                <ScrollArea className="min-h-0 min-w-0 pr-3">
+                  <TabsContent value="basics" className="min-w-0">
+                    <FieldGroup className="gap-3">
+                      <Field>
+                        <FieldLabel>Key Name</FieldLabel>
+                        <Input
+                          value={form.name}
+                          placeholder="Production app"
+                          onChange={(e) => updateForm({ name: e.target.value })}
+                        />
+                      </Field>
 
-                    <FieldSeparator />
-
-                    {/* Key Active */}
-                    <div data-slot="field" className="flex items-start justify-between gap-4">
-                      <div>
+                      <div data-slot="field" className="flex items-center justify-between gap-4">
                         <FieldLabel>Key Active</FieldLabel>
-                        <FieldDescription>
-                          Enable or disable this API key. Disabled keys are immediately rejected with 403.
-                        </FieldDescription>
+                        <Switch
+                          checked={form.active}
+                          onCheckedChange={(checked) => updateForm({ active: checked })}
+                        />
                       </div>
-                      <Switch
-                        checked={form.active}
-                        onCheckedChange={(checked) => updateForm({ active: checked })}
-                      />
-                    </div>
 
-                    <FieldSeparator />
-
-                    {/* Expiration */}
-                    <Field>
-                      <FieldLabel>Expiration</FieldLabel>
-                      {/* The preset is a Select and the exact moment is a native
-                          datetime input, so a phone gets its own date/time wheel for
-                          the one case that needs a minute, and a thumb gets four
-                          one-tap choices for the common ones. */}
-                      <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-                        <Select
-                          value={form.expiresPreset}
-                          onValueChange={(value) => {
-                            if (!value) return
-                            const preset = value as ExpiryPreset
-                            // `Custom` keeps whatever moment is already chosen, so
-                            // switching to it to fine-tune a preset does not reset it.
-                            const keeps = preset === "Custom" && form.expiresAt
-                            updateForm({
-                              expiresPreset: preset,
-                              expiresAt: keeps ? form.expiresAt : expiresAtFor(preset),
-                            })
-                          }}
-                        >
-                          <SelectTrigger className="w-full">
-                            <SelectValue placeholder="Never" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {EXPIRY_PRESETS.map((preset) => (
-                              <SelectItem key={preset} value={preset}>
-                                {preset === "Never" ? "Never expires" : preset}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        {form.expiresPreset !== "Never" && (
-                          <Input
-                            type="datetime-local"
-                            aria-label="Expiration date and time"
-                            className="min-w-0"
-                            value={form.expiresAt}
-                            onChange={(e) =>
-                              // Editing the moment by hand is no longer any preset,
-                              // so the select says so instead of lying about it.
-                              updateForm({ expiresAt: e.target.value, expiresPreset: "Custom" })
+                      <Field>
+                        <FieldLabel>Expiration</FieldLabel>
+                        <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                          <Select
+                            value={form.expiresPreset}
+                            onValueChange={(v) =>
+                              v != null &&
+                              updateForm({
+                                expiresAt: expiresAtFor(v as ExpiryPreset),
+                                expiresPreset: v as ExpiryPreset,
+                              })
                             }
-                          />
-                        )}
-                      </div>
-                      <FieldDescription>
-                        The key stops working after this moment. Never expires keeps it
-                        valid until you delete it.
-                      </FieldDescription>
-                    </Field>
-                  </FieldGroup>
-                </TabsContent>
+                          >
+                            <SelectTrigger className="w-full">
+                              <SelectValue placeholder="Never" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {EXPIRY_PRESETS.map((preset) => (
+                                <SelectItem key={preset} value={preset}>
+                                  {preset}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          {form.expiresPreset === "Custom" && (
+                            <Input
+                              type="datetime-local"
+                              aria-label="Expiration date and time"
+                              value={form.expiresAt}
+                              onChange={(e) =>
+                                updateForm({ expiresAt: e.target.value, expiresPreset: "Custom" })
+                              }
+                            />
+                          )}
+                        </div>
+                      </Field>
+                    </FieldGroup>
+                  </TabsContent>
 
-                <TabsContent value="access">
-                  <FieldGroup className="py-1">
-                    {/* Allowed Models */}
-                    <Field>
-                      <FieldLabel>Allowed Models</FieldLabel>
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          variant={form.allowedModels === "all" ? "default" : "outline"}
-                          size="sm"
-                          onClick={() => updateForm({ allowedModels: "all" })}
-                        >
-                          Allow All
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={form.allowedModels === "restrict" ? "default" : "outline"}
-                          size="sm"
-                          onClick={() => updateForm({ allowedModels: "restrict" })}
-                        >
-                          Restrict
-                        </Button>
-                      </div>
-                      {form.allowedModels === "all" ? (
-                        <FieldDescription>This key can access all available models.</FieldDescription>
-                      ) : (
-                        <>
-                          <Input
-                            placeholder="gpt-4, claude-3-opus, gemini-pro"
-                            value={form.allowedModelsList}
-                            onChange={(e) => updateForm({ allowedModelsList: e.target.value })}
-                          />
-                          <FieldDescription>
-                            Comma-separated model ids, matched exactly against the id a client
-                            sends. Anything else is refused with 403.
-                          </FieldDescription>
-                        </>
-                      )}
-                    </Field>
+                  <TabsContent value="access" className="min-w-0">
+                    <FieldGroup className="gap-3">
+                      <Field>
+                        <FieldLabel>Model Access</FieldLabel>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            variant={form.allowedModelsMode === "allow" ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => updateForm({ allowedModelsMode: "allow" })}
+                          >
+                            Whitelist
+                          </Button>
+                          <Button
+                            type="button"
+                            variant={form.allowedModelsMode === "deny" ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => updateForm({ allowedModelsMode: "deny" })}
+                          >
+                            Blacklist
+                          </Button>
+                        </div>
 
-                    <FieldSeparator />
+                        <div className="flex min-w-0 flex-col gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <DropdownMenu>
+                              <DropdownMenuTrigger
+                                render={
+                                  <Button type="button" variant="outline" size="sm" className="max-w-full justify-between gap-2" />
+                                }
+                              >
+                                <span className="truncate">
+                                  {form.allowedModels.length > 0
+                                    ? `${form.allowedModels.length} selected`
+                                    : "Select models"}
+                                </span>
+                                <ChevronDown className="size-4 shrink-0" />
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="start" className="max-h-64 w-72 max-w-[calc(100vw-2rem)]">
+                                {modelOptions.length === 0 ? (
+                                  <DropdownMenuItem disabled>No models available</DropdownMenuItem>
+                                ) : (
+                                  modelOptions.map((id) => (
+                                    <DropdownMenuCheckboxItem
+                                      key={id}
+                                      checked={form.allowedModels.includes(id)}
+                                      closeOnClick={false}
+                                      onCheckedChange={(checked) => toggleModel(id, checked)}
+                                    >
+                                      <span className="min-w-0 truncate">{id}</span>
+                                    </DropdownMenuCheckboxItem>
+                                  ))
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                            {form.allowedModels.length > 0 && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => updateForm({ allowedModels: [] })}
+                              >
+                                Clear
+                              </Button>
+                            )}
+                          </div>
+                          {form.allowedModels.length > 0 && (
+                            <div className="flex min-w-0 flex-wrap gap-1.5">
+                              {form.allowedModels.map((id) => (
+                                <Badge key={id} variant="secondary" className="max-w-full min-w-0 gap-1 pr-1">
+                                  <span className="min-w-0 truncate">{id}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${id}`}
+                                    className="shrink-0 rounded-full p-0.5 hover:bg-background/60"
+                                    onClick={() => toggleModel(id, false)}
+                                  >
+                                    <X className="size-3" />
+                                  </button>
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <FieldDescription>
+                          {form.allowedModelsMode === "deny"
+                            ? "Selected models are blocked. Empty blocks nothing."
+                            : "Only selected models are allowed. Empty allows all models."}
+                        </FieldDescription>
+                      </Field>
 
-                    {/* Allowed Connections */}
-                    <Field>
-                      <FieldLabel>Allowed Connections</FieldLabel>
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          variant={form.allowedConnections === "all" ? "default" : "outline"}
-                          size="sm"
-                          onClick={() => updateForm({ allowedConnections: "all" })}
-                        >
-                          All
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={form.allowedConnections === "restrict" ? "default" : "outline"}
-                          size="sm"
-                          onClick={() => updateForm({ allowedConnections: "restrict" })}
-                        >
-                          Restrict
-                        </Button>
-                      </div>
-                      {form.allowedConnections === "all" ? (
-                        <FieldDescription>This key can use any active connection.</FieldDescription>
-                      ) : (
-                        <>
+                      <Field>
+                        <FieldLabel>Allowed Connections</FieldLabel>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={form.allowedConnections === "all" ? "default" : "outline"}
+                            onClick={() => updateForm({ allowedConnections: "all" })}
+                          >
+                            All
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={form.allowedConnections === "restrict" ? "default" : "outline"}
+                            onClick={() => updateForm({ allowedConnections: "restrict" })}
+                          >
+                            Restrict
+                          </Button>
+                        </div>
+                        {form.allowedConnections === "restrict" && (
                           <Input
                             placeholder="openai, anthropic, groq"
                             value={form.allowedConnectionsList}
                             onChange={(e) => updateForm({ allowedConnectionsList: e.target.value })}
                           />
-                          <FieldDescription>
-                            Comma-separated provider ids. A request for a model that none of them can serve
-                            is refused with 403 rather than routed elsewhere.
-                          </FieldDescription>
-                        </>
-                      )}
-                    </Field>
+                        )}
+                      </Field>
 
-                    <FieldSeparator />
-
-                    {/* Access Schedule */}
-                    <div data-slot="field" className="flex flex-col gap-3">
-                      <div className="flex items-start justify-between gap-4">
-                        <div>
+                      <div data-slot="field" className="flex flex-col gap-3">
+                        <div className="flex items-center justify-between gap-4">
                           <FieldLabel>Access Schedule</FieldLabel>
-                          <FieldDescription>
-                            Restrict access to specific hours and days of week, in the server's
-                            timezone (UTC in the Docker stack).
-                          </FieldDescription>
+                          <Switch
+                            checked={form.scheduleEnabled}
+                            onCheckedChange={(checked) => updateForm({ scheduleEnabled: checked })}
+                          />
                         </div>
-                        <Switch
-                          checked={form.scheduleEnabled}
-                          onCheckedChange={(checked) => updateForm({ scheduleEnabled: checked })}
-                        />
-                      </div>
-                      {form.scheduleEnabled && (
-                        <div className="space-y-3 pl-1 mt-2">
-                          <div className="flex items-center gap-3">
-                            <FieldLabel className="text-xs">Hours</FieldLabel>
-                            <Input
-                              type="number"
-                              min={0}
-                              max={23}
-                              className="w-16"
-                              value={form.scheduleHoursStart}
-                              onChange={(e) => updateForm({ scheduleHoursStart: parseInt(e.target.value) || 0 })}
-                            />
-                            <span className="text-muted-foreground">to</span>
-                            <Input
-                              type="number"
-                              min={0}
-                              max={23}
-                              className="w-16"
-                              value={form.scheduleHoursEnd}
-                              onChange={(e) => updateForm({ scheduleHoursEnd: parseInt(e.target.value) || 0 })}
-                            />
-                            <span className="text-xs text-muted-foreground">
-                              server time, inclusive. 22 to 6 wraps overnight.
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <FieldLabel className="text-xs">Days</FieldLabel>
-                            <div className="flex gap-1">
-                              {DAY_LABELS.map((label, i) => (
-                                <Button
-                                  key={i}
-                                  type="button"
-                                  variant={form.scheduleDays.includes(i) ? "default" : "outline"}
-                                  size="sm"
-                                  className="w-12 h-8 text-xs"
-                                  onClick={() => toggleDay(i)}
-                                >
-                                  {label}
-                                </Button>
-                              ))}
+                        {form.scheduleEnabled && (
+                          <div className="flex min-w-0 flex-col gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <FieldLabel className="text-xs">Hours</FieldLabel>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={23}
+                                className="w-16"
+                                aria-label="Start hour"
+                                value={form.scheduleHoursStart}
+                                onChange={(e) =>
+                                  updateForm({ scheduleHoursStart: parseInt(e.target.value) || 0 })
+                                }
+                              />
+                              <span className="text-xs text-muted-foreground">to</span>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={23}
+                                className="w-16"
+                                aria-label="End hour"
+                                value={form.scheduleHoursEnd}
+                                onChange={(e) =>
+                                  updateForm({ scheduleHoursEnd: parseInt(e.target.value) || 0 })
+                                }
+                              />
                             </div>
+                            <div className="flex min-w-0 flex-col gap-1.5">
+                              <FieldLabel className="text-xs">Days</FieldLabel>
+                              <div className="grid min-w-0 grid-cols-7 gap-1">
+                                {DAY_LABELS.map((label, i) => (
+                                  <Button
+                                    key={i}
+                                    type="button"
+                                    size="sm"
+                                    className="w-full min-w-0 px-0"
+                                    variant={form.scheduleDays.includes(i) ? "default" : "outline"}
+                                    onClick={() => toggleDay(i)}
+                                  >
+                                    {label}
+                                  </Button>
+                                ))}
+                              </div>
+                            </div>
+                            <FieldDescription>Server time; end hour inclusive.</FieldDescription>
                           </div>
-                        </div>
-                      )}
-                    </div>
-                  </FieldGroup>
-                </TabsContent>
+                        )}
+                      </div>
+                    </FieldGroup>
+                  </TabsContent>
 
-                <TabsContent value="limits">
-                  <FieldGroup className="py-1">
-                    {/* Concurrent requests */}
-                    <Field>
-                      <FieldLabel>Max Concurrent Requests</FieldLabel>
-                      <Input
-                        type="number"
-                        min={0}
-                        value={form.maxSessions}
-                        onChange={(e) => updateForm({ maxSessions: parseInt(e.target.value) || 0 })}
-                      />
-                      <FieldDescription>
-                        0 = unlimited. Return 429 when this key has more requests in flight at once.
-                        A stream counts as in flight until it finishes, not until it starts.
-                      </FieldDescription>
-                    </Field>
+                  <TabsContent value="limits" className="min-w-0">
+                    <FieldGroup className="gap-3">
+                      <Field>
+                        <FieldLabel>Max Concurrent Requests</FieldLabel>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={form.maxSessions}
+                          onChange={(e) => updateForm({ maxSessions: parseInt(e.target.value) || 0 })}
+                        />
+                        <FieldDescription>0 = unlimited.</FieldDescription>
+                      </Field>
 
-                    <FieldSeparator />
-
-                    {/* Custom Rate Limits */}
-                    <Field>
-                      <FieldLabel>Custom Rate Limits</FieldLabel>
-                      {!form.rateLimitsEnabled ? (
-                        <>
+                      <Field>
+                        <FieldLabel>Custom Rate Limits</FieldLabel>
+                        {!form.rateLimitsEnabled ? (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
+                            className="w-fit"
                             onClick={() => updateForm({ rateLimitsEnabled: true })}
                           >
                             Add Limit
                           </Button>
-                          <FieldDescription>
-                            Leave empty for no limit. There is no global default to override.
-                          </FieldDescription>
-                        </>
-                      ) : (
-                        <div className="grid gap-3 sm:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
-                          <div className="flex flex-col gap-1.5">
-                            <FieldLabel className="text-xs">Requests</FieldLabel>
-                            <Input
-                              type="number"
-                              min={1}
-                              className="w-24"
-                              value={form.rateLimitRequests}
-                              onChange={(e) => updateForm({ rateLimitRequests: parseInt(e.target.value) || 1 })}
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1.5">
-                            <FieldLabel className="text-xs">Window</FieldLabel>
-                            <Select
-                              value={form.rateLimitWindow}
-                              // base-ui may emit null when the value is cleared; keep the
-                              // existing window rather than storing null in a string field.
-                              onValueChange={(v) => v != null && updateForm({ rateLimitWindow: v })}
-                            >
-                              <SelectTrigger className="w-24">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="1s">1s</SelectItem>
-                                <SelectItem value="1m">1m</SelectItem>
-                                <SelectItem value="1h">1h</SelectItem>
-                                <SelectItem value="1d">1d</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => updateForm({ rateLimitsEnabled: false })}
-                          >
-                            Remove
-                          </Button>
-                        </div>
-                      )}
-                    </Field>
-
-                    <FieldSeparator />
-
-                    {/* Spend cap */}
-                    <Field>
-                      <FieldLabel>Spend Cap</FieldLabel>
-                      {!form.budgetEnabled ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => updateForm({ budgetEnabled: true })}
-                          >
-                            Add Cap
-                          </Button>
-                          <FieldDescription>
-                            Leave empty for no cap. Spend is counted from the request log, in US dollars,
-                            over the period you choose.
-                          </FieldDescription>
-                        </>
-                      ) : (
-                        <>
-                          <div className="grid gap-3 sm:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
-                            <div className="flex flex-col gap-1.5">
-                              <FieldLabel className="text-xs">Limit (USD)</FieldLabel>
-                              <Input
-                                inputMode="decimal"
-                                className="w-full"
-                                placeholder="20.00"
-                                value={form.budgetLimit}
-                                onChange={(e) => updateForm({ budgetLimit: e.target.value })}
-                              />
-                            </div>
-                            <div className="flex flex-col gap-1.5">
-                              <FieldLabel className="text-xs">Period</FieldLabel>
-                              <Select
-                                value={form.budgetPeriod}
-                                onValueChange={(v) => v != null && updateForm({ budgetPeriod: v as typeof form.budgetPeriod })}
-                              >
-                                <SelectTrigger className="w-full">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="day">Day (calendar)</SelectItem>
-                                  <SelectItem value="month">Month (calendar)</SelectItem>
-                                  <SelectItem value="total">Total (no reset)</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="flex flex-col gap-1.5">
-                              <FieldLabel className="text-xs">When exceeded</FieldLabel>
-                              <Select
-                                value={form.budgetAction}
-                                onValueChange={(v) => v != null && updateForm({ budgetAction: v as typeof form.budgetAction })}
-                              >
-                                <SelectTrigger className="w-full">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="block">Refuse requests</SelectItem>
-                                  <SelectItem value="warn">Only report</SelectItem>
-                                </SelectContent>
-                              </Select>
+                        ) : (
+                          <div className="flex min-w-0 flex-col gap-3">
+                            <div className="flex flex-wrap gap-3">
+                              <div className="flex flex-col gap-1.5">
+                                <FieldLabel className="text-xs">Requests</FieldLabel>
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  className="w-24"
+                                  value={form.rateLimitRequests}
+                                  onChange={(e) =>
+                                    updateForm({ rateLimitRequests: parseInt(e.target.value) || 1 })
+                                  }
+                                />
+                              </div>
+                              <div className="flex flex-col gap-1.5">
+                                <FieldLabel className="text-xs">Window</FieldLabel>
+                                <Select
+                                  value={form.rateLimitWindow}
+                                  // base-ui may emit null when the value is cleared; keep the
+                                  // existing window rather than storing null in a string field.
+                                  onValueChange={(v) => v != null && updateForm({ rateLimitWindow: v })}
+                                >
+                                  <SelectTrigger className="w-24">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="1m">1m</SelectItem>
+                                    <SelectItem value="1h">1h</SelectItem>
+                                    <SelectItem value="1d">1d</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
                             </div>
                             <Button
                               type="button"
                               variant="ghost"
                               size="sm"
-                              onClick={() => updateForm({ budgetEnabled: false, budgetLimit: "" })}
+                              className="w-fit"
+                              onClick={() => updateForm({ rateLimitsEnabled: false })}
                             >
                               Remove
                             </Button>
                           </div>
-                          <FieldDescription>
-                            Refusing answers 429 with a message naming the scope and the reset. The figure is
-                            cached for a few seconds, so a cap can overshoot slightly and never undershoots.
-                          </FieldDescription>
-                        </>
-                      )}
-                    </Field>
-                  </FieldGroup>
-                </TabsContent>
+                        )}
+                      </Field>
 
-                <TabsContent value="advanced">
-                  <FieldGroup className="py-1">
-                    {/* No-Log Payload Privacy */}
-                    <div data-slot="field" className="flex items-start justify-between gap-4">
-                      <div>
-                        <FieldLabel>No-Log Payload Privacy</FieldLabel>
-                        <FieldDescription>
-                          Write no request-log row for calls made with this key, so they do not
-                          appear in Cost, Usage or the Request Log.
-                        </FieldDescription>
+                      <Field>
+                        <FieldLabel>Spend Cap</FieldLabel>
+                        {!form.budgetEnabled ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="w-fit"
+                            onClick={() => updateForm({ budgetEnabled: true })}
+                          >
+                            Set Cap
+                          </Button>
+                        ) : (
+                          <div className="flex min-w-0 flex-col gap-3">
+                            <div className="flex flex-wrap gap-3">
+                              <div className="flex flex-col gap-1.5">
+                                <FieldLabel className="text-xs">Limit (USD)</FieldLabel>
+                                <Input
+                                  inputMode="decimal"
+                                  placeholder="10.00"
+                                  value={form.budgetLimit}
+                                  onChange={(e) => updateForm({ budgetLimit: e.target.value })}
+                                />
+                              </div>
+                              <div className="flex flex-col gap-1.5">
+                                <FieldLabel className="text-xs">Period</FieldLabel>
+                                <Select
+                                  value={form.budgetPeriod}
+                                  onValueChange={(v) =>
+                                    v != null && updateForm({ budgetPeriod: v as typeof form.budgetPeriod })
+                                  }
+                                >
+                                  <SelectTrigger className="w-28">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="day">Day (calendar)</SelectItem>
+                                    <SelectItem value="month">Month (calendar)</SelectItem>
+                                    <SelectItem value="total">Total (no reset)</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-3">
+                              <div className="flex flex-col gap-1.5">
+                                <FieldLabel className="text-xs">When exceeded</FieldLabel>
+                                <Select
+                                  value={form.budgetAction}
+                                  onValueChange={(v) =>
+                                    v != null && updateForm({ budgetAction: v as typeof form.budgetAction })
+                                  }
+                                >
+                                  <SelectTrigger className="w-36">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="block">Refuse requests</SelectItem>
+                                    <SelectItem value="warn">Only report</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="w-fit"
+                              onClick={() => updateForm({ budgetEnabled: false, budgetLimit: "" })}
+                            >
+                              Remove
+                            </Button>
+                            <FieldDescription>Leave empty for no cap.</FieldDescription>
+                          </div>
+                        )}
+                      </Field>
+                    </FieldGroup>
+                  </TabsContent>
+
+                  <TabsContent value="advanced" className="min-w-0">
+                    <FieldGroup className="gap-3">
+                      <div data-slot="field" className="flex items-start justify-between gap-4">
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <FieldLabel>No-Log Payload Privacy</FieldLabel>
+                          <FieldDescription>Do not write request-log rows for this key.</FieldDescription>
+                        </div>
+                        <Switch
+                          checked={form.noLog}
+                          onCheckedChange={(checked) => updateForm({ noLog: checked })}
+                        />
                       </div>
-                      <Switch
-                        checked={form.noLog}
-                        onCheckedChange={(checked) => updateForm({ noLog: checked })}
-                      />
-                    </div>
 
-                    <FieldSeparator />
-
-                    {/* Auto-Resolve */}
-                    <div data-slot="field" className="flex items-start justify-between gap-4">
-                      <div>
-                        <FieldLabel>Auto-Resolve</FieldLabel>
-                        <FieldDescription>
-                          Prefer the provider a model id natively belongs to when more than one can serve
-                          it. The others stay as the fallback.
-                        </FieldDescription>
+                      <div data-slot="field" className="flex items-start justify-between gap-4">
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <FieldLabel>Auto-Resolve</FieldLabel>
+                          <FieldDescription>Prefer the model's native provider; others stay as fallback.</FieldDescription>
+                        </div>
+                        <Switch
+                          checked={form.autoResolve}
+                          onCheckedChange={(checked) => updateForm({ autoResolve: checked })}
+                        />
                       </div>
-                      <Switch
-                        checked={form.autoResolve}
-                        onCheckedChange={(checked) => updateForm({ autoResolve: checked })}
-                      />
-                    </div>
 
-                    <FieldSeparator />
-
-                    {/* Config Management */}
-                    <div data-slot="field" className="flex items-start justify-between gap-4">
-                      <div>
-                        <FieldLabel>Config Management</FieldLabel>
-                        <FieldDescription>
-                          Let this key reach the configuration API (provider endpoints and custom headers),
-                          in addition to your own permissions. A key without this cannot change any
-                          gateway configuration.
-                        </FieldDescription>
+                      <div data-slot="field" className="flex items-start justify-between gap-4">
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <FieldLabel>Config Management</FieldLabel>
+                          <FieldDescription>Allow configuration API access.</FieldDescription>
+                        </div>
+                        <Switch
+                          checked={form.configManage}
+                          onCheckedChange={(checked) => updateForm({ configManage: checked })}
+                        />
                       </div>
-                      <Switch
-                        checked={form.configManage}
-                        onCheckedChange={(checked) => updateForm({ configManage: checked })}
-                      />
-                    </div>
-                  </FieldGroup>
-                </TabsContent>
+                    </FieldGroup>
+                  </TabsContent>
+                </ScrollArea>
               </div>
             </Tabs>
-
-            <ResponsiveDialogFooter className="mt-0">
-              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-              <Button type="submit" disabled={createKey.isPending || updateKey.isPending}>
-                {editingKey ? "Save Changes" : "Create Key"}
-              </Button>
-            </ResponsiveDialogFooter>
           </form>
+
+          <ResponsiveDialogFooter className="m-0 flex shrink-0 flex-row justify-end gap-2 border-t bg-muted/30 px-3 py-2.5 sm:px-4">
+            <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+            <Button type="submit" form="gateway-key-form" disabled={createKey.isPending || updateKey.isPending}>
+              {editingKey ? "Save Changes" : "Create Key"}
+            </Button>
+          </ResponsiveDialogFooter>
         </ResponsiveDialogContent>
       </ResponsiveDialog>
 

@@ -25,11 +25,32 @@ export const budgetSchema = z.object({
   action: z.enum(["warn", "block"]).default("block"),
 });
 
+/** Model access for a key: `"all"`, a legacy whitelist array, or a deny object. */
+export const allowedModelsSchema = z
+  .union([
+    z.literal("all"),
+    z.array(z.string().trim().min(1)).max(500),
+    z.object({
+      mode: z.literal("deny"),
+      models: z.array(z.string().trim().min(1)).max(500),
+    }),
+  ])
+  .transform((value) => {
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) {
+      const models = [...new Set(value)];
+      return models.length > 0 ? models : "all";
+    }
+    const models = [...new Set(value.models)];
+    return models.length > 0 ? { mode: "deny" as const, models } : "all";
+  })
+  .default("all");
+
 /** `POST /v1/gateway-keys`. */
 export const createGatewayKeySchema = z.object({
   name: z.string().min(1).max(100),
   active: z.boolean().default(true),
-  allowedModels: z.union([z.literal("all"), z.array(z.string())]).default("all"),
+  allowedModels: allowedModelsSchema,
   maxSessions: z.number().int().min(0).default(0),
   rateLimits: z.object({
     requests: z.number().int().min(1),

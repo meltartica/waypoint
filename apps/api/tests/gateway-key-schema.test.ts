@@ -63,4 +63,34 @@ describe("the gateway key create schema", () => {
     expect(parsed.success).toBe(false);
     if (!parsed.success) expect(describeIssues(parsed.error)).toContain("name");
   });
+
+  test("model access accepts legacy lists and the deny object, normalising blanks", () => {
+    const legacy = createGatewayKeySchema.safeParse({ ...dashboardPayload, allowedModels: [" a ", "a", "b"] });
+    expect(legacy.success).toBe(true);
+    if (legacy.success) expect(legacy.data.allowedModels).toEqual(["a", "b"]);
+
+    const deny = createGatewayKeySchema.safeParse({
+      ...dashboardPayload,
+      allowedModels: { mode: "deny", models: [" gpt-4 ", "gpt-4"] },
+    });
+    expect(deny.success).toBe(true);
+    if (deny.success) expect(deny.data.allowedModels).toEqual({ mode: "deny", models: ["gpt-4"] });
+
+    const emptyDeny = createGatewayKeySchema.safeParse({
+      ...dashboardPayload,
+      allowedModels: { mode: "deny", models: [] },
+    });
+    expect(emptyDeny.success).toBe(true);
+    if (emptyDeny.success) expect(emptyDeny.data.allowedModels).toBe("all");
+
+    expect(
+      createGatewayKeySchema.safeParse({
+        ...dashboardPayload,
+        allowedModels: { mode: "deny", models: [""] },
+      }).success,
+    ).toBe(false);
+    expect(
+      createGatewayKeySchema.safeParse({ ...dashboardPayload, allowedModels: { models: ["gpt-4"] } }).success,
+    ).toBe(false);
+  });
 });

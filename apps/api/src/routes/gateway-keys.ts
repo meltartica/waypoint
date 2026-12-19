@@ -9,6 +9,7 @@ import { invalidateBudgetCache } from "../services/budgets.js";
 import { auditFrom, diff } from "../services/audit.js";
 import { keyUsage, setGraceWindow } from "../services/key-usage.js";
 import {
+  allowedModelsSchema,
   budgetSchema,
   createGatewayKeySchema,
   describeIssues,
@@ -219,7 +220,7 @@ gatewayKeyRoutes.patch("/gateway-keys/:id", authMiddleware, requirePermission("k
   const schema = z.object({
     name: z.string().min(1).max(100).optional(),
     active: z.boolean().optional(),
-    allowedModels: z.union([z.literal("all"), z.array(z.string())]).optional(),
+    allowedModels: allowedModelsSchema.optional(),
     maxSessions: z.number().int().min(0).optional(),
     rateLimits: z.object({
       requests: z.number().int().min(1),
