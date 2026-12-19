@@ -15,7 +15,7 @@ import { modelRowsWithNames } from "./analytics-models.js";
 
 export type Range = "hours" | "days" | "months" | "total";
 
-const RANGE_SPEC: Record<Range, { unit: "hour" | "day" | "month"; sinceMs: number | null }> = {
+export const RANGE_SPEC: Record<Range, { unit: "hour" | "day" | "month"; sinceMs: number | null }> = {
   hours: { unit: "hour", sinceMs: 24 * 3600_000 },
   days: { unit: "day", sinceMs: 30 * 86_400_000 },
   months: { unit: "month", sinceMs: 365 * 86_400_000 },
