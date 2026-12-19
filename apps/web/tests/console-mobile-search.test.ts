@@ -40,6 +40,8 @@ describe("mobile console navigation", () => {
     expect(search).toContain("`/providers/${provider.name.replace(/_/g, \"-\")}`");
     expect(search).toContain("`/settings?tab=${encodeURIComponent(group)}`");
     expect(search).toContain("Search pages, providers, settings...");
+    expect(search).toContain("max-w-[45%] truncate tracking-normal");
+    expect(search).toContain('text-sm tracking-normal');
   });
 
   test("mobile search is a top-anchored popup and pages are card tiles", () => {

@@ -109,9 +109,9 @@ export function ConsoleSearchDialog({
                 >
                   <ServerIcon />
                   <span>{provider.label}</span>
-                  <span className="ms-auto truncate text-xs text-muted-foreground">
+                  <CommandShortcut className="max-w-[45%] truncate tracking-normal">
                     {provider.name}
-                  </span>
+                  </CommandShortcut>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -129,7 +129,7 @@ export function ConsoleSearchDialog({
                   >
                     <SettingsIcon />
                     <span>{row.label}</span>
-                    <CommandShortcut>{group}</CommandShortcut>
+                    <CommandShortcut className="text-sm tracking-normal">{group}</CommandShortcut>
                   </CommandItem>
                 )
               })}
@@ -139,7 +139,7 @@ export function ConsoleSearchDialog({
               >
                 <SettingsIcon />
                 <span>Budgets</span>
-                <CommandShortcut>Settings</CommandShortcut>
+                <CommandShortcut className="text-sm tracking-normal">Settings</CommandShortcut>
               </CommandItem>
               <CommandItem
                 value="Legal Settings"
@@ -147,7 +147,7 @@ export function ConsoleSearchDialog({
               >
                 <SettingsIcon />
                 <span>Legal</span>
-                <CommandShortcut>Settings</CommandShortcut>
+                <CommandShortcut className="text-sm tracking-normal">Settings</CommandShortcut>
               </CommandItem>
             </CommandGroup>
           ) : null}
