@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useDispatch } from "react-redux"
 import { useNavigate } from "react-router-dom"
 import {
+  ArrowRight,
   Check,
   Copy,
   Globe,
@@ -13,7 +14,10 @@ import {
 } from "lucide-react"
 
 import { Section, SectionHeader, SectionNote } from "@/components/section"
+import { ListSkeleton } from "@/components/loading-skeletons"
+import { AccountPasswordDialog } from "@/components/account-password-dialog"
 import { QrCode } from "@/components/qr-code"
+import { UserAvatar } from "@/components/user-avatar"
 import {
   Empty,
   EmptyDescription,
@@ -42,7 +46,6 @@ import { Input } from "@/components/ui/input"
 import {
   InputGroup,
   InputGroupAddon,
-  InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group"
 import { Label } from "@/components/ui/label"
@@ -57,12 +60,22 @@ type Profile = {
   id: string
   email: string
   name: string
+  username: string | null
+  avatar: string
+  avatarCustom: boolean
   role: string
   createdAt: string
   twoFactorEnabled: boolean
   hasPassword: boolean
   twoFactorBackupCodesLeft: number
   twoFactorHasSecret: boolean
+}
+
+type ProfilePatch = {
+  name: string
+  username: string | null
+  email: string
+  avatar?: string | null
 }
 
 type SessionRow = {
@@ -101,6 +114,12 @@ function failure(err: unknown, fallback: string): { code: string; message: strin
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{2,31}$/
+const USERNAME_MESSAGE =
+  "Use 3 to 32 characters: lowercase letters, numbers, dots, dashes or underscores."
+const AVATAR_TYPES = ["image/png", "image/jpeg", "image/webp"]
+const AVATAR_MAX_BYTES = 250 * 1024
+const ACCOUNT_ROW = "flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between"
 
 function parseDate(value: string | null | undefined): Date | null {
   if (!value) return null
@@ -203,6 +222,7 @@ export default function Account() {
   const queryClient = useQueryClient()
   const dispatch = useDispatch()
   const navigate = useNavigate()
+  const [passwordOpen, setPasswordOpen] = useState(false)
 
   const [copied, setCopied] = useState<string | null>(null)
   const copy = (value: string, key: string) => {
@@ -231,74 +251,93 @@ export default function Account() {
   // overwrite half-typed edits).
   const seededIdRef = useRef<string | null>(null)
   const [name, setName] = useState("")
+  const [username, setUsername] = useState("")
   const [email, setEmail] = useState("")
+  const [avatarDraft, setAvatarDraft] = useState<string | null | undefined>(undefined)
   const [nameError, setNameError] = useState<string | null>(null)
+  const [usernameError, setUsernameError] = useState<string | null>(null)
   const [emailError, setEmailError] = useState<string | null>(null)
   const [profileFormError, setProfileFormError] = useState<string | null>(null)
+  const avatarInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (!profile || seededIdRef.current === profile.id) return
     seededIdRef.current = profile.id
     setName(profile.name)
+    setUsername(profile.username ?? "")
     setEmail(profile.email)
+    setAvatarDraft(undefined)
   }, [profile])
 
-  const dirty = !!profile && (name !== profile.name || email !== profile.email)
+  const normalizedUsername = username.trim().toLowerCase()
+  const nextUsername = normalizedUsername === "" ? null : normalizedUsername
+  const dirty =
+    !!profile &&
+    (name !== profile.name ||
+      email !== profile.email ||
+      nextUsername !== (profile.username ?? null) ||
+      avatarDraft !== undefined)
 
   const updateProfile = useMutation({
-    mutationFn: (body: { name: string; email: string }) =>
+    mutationFn: (body: ProfilePatch) =>
       api
         .patch("/account", body)
-        .then((r) => r.data.data as { id: string; name: string; email: string }),
+        .then((r) => r.data.data as Profile),
     onSuccess: (data) => {
       setName(data.name)
+      setUsername(data.username ?? "")
       setEmail(data.email)
+      setAvatarDraft(undefined)
       setNameError(null)
+      setUsernameError(null)
       setEmailError(null)
       setProfileFormError(null)
+      queryClient.setQueryData<Profile>(["account"], (current) =>
+        current
+          ? {
+              ...current,
+              name: data.name,
+              username: data.username,
+              email: data.email,
+              avatar: data.avatar,
+              avatarCustom: data.avatarCustom,
+            }
+          : current,
+      )
       toast.success("Profile updated")
       void queryClient.invalidateQueries({ queryKey: ["account"] })
       void queryClient.invalidateQueries({ queryKey: ["auth", "me"] })
     },
     onError: (err) => {
       const { code, message } = failure(err, "Could not update your profile.")
-      // A taken email belongs under the email field - a toast alone leaves the form
-      // looking editable when only one of the two values is the problem.
+      // A taken email or username belongs under its field - a toast alone leaves the form
+      // looking editable when only one value is the problem.
       if (code === "EMAIL_TAKEN") setEmailError(message)
+      else if (code === "USERNAME_TAKEN" || code === "USERNAME_INVALID") setUsernameError(message)
       else setProfileFormError(message)
     },
   })
 
-  // Password form.
-  const [currentPassword, setCurrentPassword] = useState("")
-  const [newPassword, setNewPassword] = useState("")
-  const [confirmPassword, setConfirmPassword] = useState("")
-  const [currentPasswordError, setCurrentPasswordError] = useState<string | null>(null)
-  const [newPasswordError, setNewPasswordError] = useState<string | null>(null)
-  const [confirmPasswordError, setConfirmPasswordError] = useState<string | null>(null)
-  const [passwordFormError, setPasswordFormError] = useState<string | null>(null)
-
-  const changePassword = useMutation({
-    mutationFn: (body: { currentPassword: string; newPassword: string }) =>
-      api.post("/account/password", body).then((r) => r.data),
-    onSuccess: () => {
-      setCurrentPassword("")
-      setNewPassword("")
-      setConfirmPassword("")
-      setCurrentPasswordError(null)
-      setNewPasswordError(null)
-      setConfirmPasswordError(null)
-      setPasswordFormError(null)
-      toast.success("Password changed")
-    },
-    onError: (err) => {
-      const { code, message } = failure(err, "Could not change your password.")
-      if (code === "PASSWORD_INCORRECT") setCurrentPasswordError(message)
-      else if (code === "PASSWORD_NOT_SET") setPasswordFormError(message)
-      else if (code === "VALIDATION_ERROR") setNewPasswordError(message)
-      else setPasswordFormError(message)
-    },
-  })
+  const handleAvatarFile = (file: File | undefined) => {
+    if (!file) return
+    if (!AVATAR_TYPES.includes(file.type)) {
+      toast.error("Use a PNG, JPEG or WebP image.")
+      return
+    }
+    if (file.size > AVATAR_MAX_BYTES) {
+      toast.error("Choose an image 250 KB or smaller.")
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setAvatarDraft(reader.result)
+        setProfileFormError(null)
+      }
+    }
+    reader.onerror = () => toast.error("Could not read that image.")
+    reader.readAsDataURL(file)
+  }
 
   // Two-factor state. The setup response is the only place the secret is ever returned, so it is
   // held here and never refetched; the backup codes are likewise shown once and kept locally.
@@ -366,6 +405,7 @@ export default function Account() {
     queryFn: () => api.get("/account/sessions").then((r) => r.data.data as SessionsPayload),
   })
   const [revokeTarget, setRevokeTarget] = useState<SessionRow | null>(null)
+  const [visibleSessionCount, setVisibleSessionCount] = useState(5)
 
   const revokeSession = useMutation({
     mutationFn: (target: { id: string; current: boolean }) =>
@@ -424,39 +464,34 @@ export default function Account() {
     } else {
       setEmailError(null)
     }
+    const nextUsername = username.trim().toLowerCase()
+    const handle = nextUsername === "" ? null : nextUsername
+    if (handle !== null && !USERNAME_PATTERN.test(handle)) {
+      setUsernameError(USERNAME_MESSAGE)
+      invalid = true
+    } else {
+      setUsernameError(null)
+    }
     if (invalid) return
     setProfileFormError(null)
-    updateProfile.mutate({ name: nextName, email: nextEmail })
+    updateProfile.mutate({
+      name: nextName,
+      username: handle,
+      email: nextEmail,
+      ...(avatarDraft !== undefined ? { avatar: avatarDraft } : {}),
+    })
   }
 
-  const handlePasswordSubmit = (event: FormEvent) => {
-    event.preventDefault()
-    if (changePassword.isPending) return
-    let invalid = false
-    if (!currentPassword) {
-      setCurrentPasswordError("Enter your current password.")
-      invalid = true
-    } else {
-      setCurrentPasswordError(null)
-    }
-    if (newPassword.length < 8) {
-      setNewPasswordError("Use at least 8 characters.")
-      invalid = true
-    } else if (newPassword.length > 128) {
-      setNewPasswordError("Use 128 characters or fewer.")
-      invalid = true
-    } else {
-      setNewPasswordError(null)
-    }
-    if (confirmPassword !== newPassword) {
-      setConfirmPasswordError("The two passwords do not match.")
-      invalid = true
-    } else {
-      setConfirmPasswordError(null)
-    }
-    if (invalid) return
-    setPasswordFormError(null)
-    changePassword.mutate({ currentPassword, newPassword })
+  const resetProfileForm = () => {
+    if (!profile) return
+    setName(profile.name)
+    setUsername(profile.username ?? "")
+    setEmail(profile.email)
+    setAvatarDraft(undefined)
+    setNameError(null)
+    setUsernameError(null)
+    setEmailError(null)
+    setProfileFormError(null)
   }
 
   const handleEnableSubmit = (event: FormEvent) => {
@@ -486,11 +521,15 @@ export default function Account() {
   if (profileQuery.isLoading) {
     return (
       <div className="w-full space-y-8">
-        <div className="space-y-2">
-          <Skeleton className="h-8 w-40" />
-          <Skeleton className="h-32 w-full" />
-          <Skeleton className="h-40 w-full" />
-        </div>
+        {[0, 1, 2].map((index) => (
+          <div key={index} className="space-y-4">
+            <Skeleton className="h-5 w-28" />
+            <div className="space-y-3 rounded-xl border bg-card p-4">
+              <Skeleton className="h-8 w-full max-w-72" />
+              <Skeleton className="h-2.5 w-48 max-w-full" />
+            </div>
+          </div>
+        ))}
       </div>
     )
   }
@@ -516,211 +555,208 @@ export default function Account() {
   const sessions = sessionsQuery.data?.sessions ?? []
   const activeSessions = sessions.filter((session) => !session.revoked)
   const otherActiveSessions = activeSessions.filter((session) => !session.current)
+  const visibleSessions = sessions.slice(0, visibleSessionCount)
   const tracked = sessionsQuery.data?.currentIsTracked ?? false
+  const previewAvatar =
+    avatarDraft === undefined ? profile.avatar : avatarDraft === null ? undefined : avatarDraft
+  const hasCustomAvatar = avatarDraft === undefined ? profile.avatarCustom : avatarDraft !== null
 
   return (
     <div className="w-full space-y-8">
       <Section>
-        <SectionHeader
-          title="Profile"
-          description="The name and email this account signs in with."
-        />
-        <form onSubmit={handleProfileSubmit} className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field data-invalid={nameError ? true : undefined}>
-              <FieldLabel htmlFor="account-name">Name</FieldLabel>
-              <Input
-                id="account-name"
-                value={name}
-                autoComplete="name"
-                maxLength={64}
-                aria-invalid={nameError ? true : undefined}
-                onChange={(event) => {
-                  setName(event.target.value)
-                  if (nameError) setNameError(null)
-                }}
-              />
-              <FieldDescription>A name is required, up to 64 characters.</FieldDescription>
-              {nameError ? <FieldError>{nameError}</FieldError> : null}
-            </Field>
+        <SectionHeader title="General" />
+        <form onSubmit={handleProfileSubmit}>
+          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            <div className={ACCOUNT_ROW}>
+              <div className="min-w-0 space-y-1">
+                <FieldLabel htmlFor="account-name">Name</FieldLabel>
+                <p className="text-sm/relaxed text-muted-foreground">
+                  The display name shown across Waypoint.
+                </p>
+              </div>
+              <div className="w-full space-y-1 sm:w-64">
+                <Input
+                  id="account-name"
+                  value={name}
+                  autoComplete="name"
+                  maxLength={64}
+                  aria-invalid={nameError ? true : undefined}
+                  onChange={(event) => {
+                    setName(event.target.value)
+                    if (nameError) setNameError(null)
+                  }}
+                />
+                {nameError ? <FieldError>{nameError}</FieldError> : null}
+              </div>
+            </div>
 
-            <Field data-invalid={emailError ? true : undefined}>
-              <FieldLabel htmlFor="account-email">Email</FieldLabel>
-              <Input
-                id="account-email"
-                type="email"
-                value={email}
-                autoComplete="email"
-                aria-invalid={emailError ? true : undefined}
-                onChange={(event) => {
-                  setEmail(event.target.value)
-                  if (emailError) setEmailError(null)
-                }}
-              />
-              <FieldDescription>Used to sign in and to reach you about this account.</FieldDescription>
-              {emailError ? <FieldError>{emailError}</FieldError> : null}
-            </Field>
-          </div>
+            <div className={ACCOUNT_ROW}>
+              <div className="min-w-0 space-y-1">
+                <FieldLabel htmlFor="account-username">Username</FieldLabel>
+                <p className="text-sm/relaxed text-muted-foreground">
+                  Shown as @username. Use 3 to 32 lowercase letters, numbers, dots, dashes or
+                  underscores.
+                </p>
+              </div>
+              <div className="w-full space-y-1 sm:w-64">
+                <InputGroup>
+                  <InputGroupAddon>@</InputGroupAddon>
+                  <InputGroupInput
+                    id="account-username"
+                    value={username}
+                    autoComplete="username"
+                    placeholder="username"
+                    maxLength={32}
+                    aria-invalid={usernameError ? true : undefined}
+                    onChange={(event) => {
+                      setUsername(event.target.value)
+                      if (usernameError) setUsernameError(null)
+                    }}
+                  />
+                </InputGroup>
+                {usernameError ? <FieldError>{usernameError}</FieldError> : null}
+              </div>
+            </div>
 
-          {profileFormError ? <FieldError>{profileFormError}</FieldError> : null}
+            <div className={ACCOUNT_ROW}>
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium">Avatar</p>
+                <p className="text-sm/relaxed text-muted-foreground">
+                  PNG, JPEG or WebP image, up to 250 KB.
+                </p>
+              </div>
+              <div className="flex flex-col items-start gap-2 sm:items-end">
+                <div className="flex items-center gap-3">
+                  <UserAvatar
+                    name={name.trim() || profile.name}
+                    email={email.trim() || profile.email}
+                    src={previewAvatar}
+                    className="size-12"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => avatarInputRef.current?.click()}
+                    >
+                      Add image
+                    </Button>
+                    {hasCustomAvatar ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setAvatarDraft(profile.avatarCustom ? null : undefined)
+                          setProfileFormError(null)
+                        }}
+                      >
+                        Remove image
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ""
+                    handleAvatarFile(file)
+                  }}
+                />
+              </div>
+            </div>
 
-          <div className="flex items-center gap-2">
-            <Button type="submit" disabled={!dirty || updateProfile.isPending}>
-              {updateProfile.isPending ? <Spinner /> : null}
-              Save changes
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!dirty || updateProfile.isPending}
-              onClick={() => {
-                setName(profile.name)
-                setEmail(profile.email)
-                setNameError(null)
-                setEmailError(null)
-                setProfileFormError(null)
-              }}
-            >
-              Reset
-            </Button>
+            <div className={ACCOUNT_ROW}>
+              <div className="min-w-0 space-y-1">
+                <FieldLabel htmlFor="account-email">Email</FieldLabel>
+                <p className="text-sm/relaxed text-muted-foreground">
+                  Used to sign in and to reach you about this account.
+                </p>
+              </div>
+              <div className="w-full space-y-1 sm:w-64">
+                <Input
+                  id="account-email"
+                  type="email"
+                  value={email}
+                  autoComplete="email"
+                  aria-invalid={emailError ? true : undefined}
+                  onChange={(event) => {
+                    setEmail(event.target.value)
+                    if (emailError) setEmailError(null)
+                  }}
+                />
+                {emailError ? <FieldError>{emailError}</FieldError> : null}
+              </div>
+            </div>
+
+            <div className={ACCOUNT_ROW}>
+              <div className="min-w-0 space-y-1">
+                {profileFormError ? (
+                  <FieldError>{profileFormError}</FieldError>
+                ) : (
+                  <p className="text-sm/relaxed text-muted-foreground">
+                    Changes apply to new requests and sign-ins.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                <Button type="button" variant="outline" disabled={!dirty} onClick={resetProfileForm}>
+                  Reset
+                </Button>
+                <Button type="submit" disabled={!dirty || updateProfile.isPending}>
+                  {updateProfile.isPending ? <Spinner /> : null}
+                  Save changes
+                </Button>
+              </div>
+            </div>
           </div>
         </form>
-
-        <div className="grid gap-4 rounded-xl border border-border bg-card p-4 @md/section:grid-cols-3">
-          <div className="min-w-0 space-y-2">
-            <Label className="text-xs text-muted-foreground">User ID</Label>
-            {/*
-              The ID is 25 fixed characters. Letting it scroll inside the field
-              beats every alternative: wrapping it breaks a value meant to be read
-              as one token, and a smaller font still overflows a phone. `min-w-0`
-              on the column is what lets the input actually shrink rather than
-              pushing the card's own border out by a few pixels.
-            */}
-            <InputGroup>
-              <InputGroupInput value={profile.id} readOnly className="min-w-0 font-mono text-xs" />
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  aria-label="Copy user ID"
-                  onClick={() => copy(profile.id, "user-id")}
-                >
-                  {copied === "user-id" ? <Check className="text-emerald-500" /> : <Copy />}
-                </InputGroupButton>
-              </InputGroupAddon>
-            </InputGroup>
-          </div>
-          <div className="min-w-0 space-y-2">
-            <Label className="text-xs text-muted-foreground">Role</Label>
-            <div className="flex h-8 items-center">
-              <Badge variant="secondary">{profile.role}</Badge>
-            </div>
-          </div>
-          <div className="min-w-0 space-y-2">
-            <Label className="text-xs text-muted-foreground">Created</Label>
-            <div className="flex h-8 items-center text-sm">{absoluteTime(profile.createdAt)}</div>
-            <p className="text-xs text-muted-foreground">{relativeTime(profile.createdAt)}</p>
-          </div>
-        </div>
       </Section>
 
+
       <Section>
-        <SectionHeader
-          title="Password"
-          description="Used when you are not signing in with SSO."
-        />
-        {!profile.hasPassword ? (
-          <SectionNote>
-            This account signs in through single sign-on, so there is no password to change here.
-          </SectionNote>
-        ) : (
-          <form
-            onSubmit={handlePasswordSubmit}
-            className="space-y-4 rounded-xl border border-border bg-card p-4"
-          >
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field data-invalid={currentPasswordError ? true : undefined}>
-                <FieldLabel htmlFor="account-current-password">Current password</FieldLabel>
-                <Input
-                  id="account-current-password"
-                  type="password"
-                  value={currentPassword}
-                  autoComplete="current-password"
-                  aria-invalid={currentPasswordError ? true : undefined}
-                  onChange={(event) => {
-                    setCurrentPassword(event.target.value)
-                    if (currentPasswordError) setCurrentPasswordError(null)
-                  }}
-                />
-                {currentPasswordError ? <FieldError>{currentPasswordError}</FieldError> : null}
-              </Field>
-
-              <Field data-invalid={newPasswordError ? true : undefined}>
-                <FieldLabel htmlFor="account-new-password">New password</FieldLabel>
-                <Input
-                  id="account-new-password"
-                  type="password"
-                  value={newPassword}
-                  autoComplete="new-password"
-                  aria-invalid={newPasswordError ? true : undefined}
-                  onChange={(event) => {
-                    setNewPassword(event.target.value)
-                    if (newPasswordError) setNewPasswordError(null)
-                  }}
-                />
-                <FieldDescription>Use at least 8 characters.</FieldDescription>
-                {newPasswordError ? <FieldError>{newPasswordError}</FieldError> : null}
-              </Field>
-
-              <Field data-invalid={confirmPasswordError ? true : undefined}>
-                <FieldLabel htmlFor="account-confirm-password">Confirm new password</FieldLabel>
-                <Input
-                  id="account-confirm-password"
-                  type="password"
-                  value={confirmPassword}
-                  autoComplete="new-password"
-                  aria-invalid={confirmPasswordError ? true : undefined}
-                  onChange={(event) => {
-                    setConfirmPassword(event.target.value)
-                    if (confirmPasswordError) setConfirmPasswordError(null)
-                  }}
-                />
-                {confirmPasswordError ? <FieldError>{confirmPasswordError}</FieldError> : null}
-              </Field>
+        <SectionHeader title="Password" />
+        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+          <div className={ACCOUNT_ROW}>
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium">Password</p>
+              <p className="text-sm/relaxed text-muted-foreground">
+                {profile.hasPassword
+                  ? "Update the password you use to sign in."
+                  : "This account signs in with single sign-on, so it has no local password."}
+              </p>
             </div>
-
-            {passwordFormError ? <FieldError>{passwordFormError}</FieldError> : null}
-
-            <div className="flex items-center gap-2">
-              <Button type="submit" disabled={changePassword.isPending}>
-                {changePassword.isPending ? <Spinner /> : null}
+            {profile.hasPassword ? (
+              <Button variant="outline" size="sm" onClick={() => setPasswordOpen(true)}>
                 Change password
               </Button>
-            </div>
-            <SectionNote>
-              Changing your password does not sign out your other sessions. Revoke them below if you
-              think someone else has your old password.
-            </SectionNote>
-          </form>
-        )}
+            ) : null}
+          </div>
+        </div>
+        <AccountPasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} />
       </Section>
 
       <Section>
         <SectionHeader
           title="Two-factor authentication"
-          description="Require a code from an authenticator app at sign-in."
           meta={
             profile.twoFactorEnabled
               ? plural(profile.twoFactorBackupCodesLeft, "backup code")
               : undefined
           }
         />
-
         {backupCodes ? (
           <div className="space-y-4 rounded-xl border border-border bg-card p-4">
             <div className="space-y-1">
               <h3 className="text-sm font-medium">Save your backup codes</h3>
-              <p className="text-sm/relaxed text-destructive">
-                These codes are shown once. Copy them now. Each one signs you in without your
-                authenticator app, and turning two-factor on again replaces them with a new set.
+              <p className="text-sm/relaxed text-muted-foreground">
+                Each code signs you in once if you lose access to your authenticator app. They are
+                only shown on this screen.
               </p>
             </div>
             <div className="grid gap-x-6 gap-y-1 rounded-lg border border-border bg-muted/40 p-4 font-mono text-sm sm:grid-cols-2">
@@ -740,7 +776,7 @@ export default function Account() {
           </div>
         ) : profile.twoFactorEnabled ? (
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-            <div className="flex flex-wrap items-start justify-between gap-4 p-4">
+            <div className={ACCOUNT_ROW}>
               <div className="flex min-w-0 items-start gap-3">
                 <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-500" />
                 <div className="space-y-1">
@@ -867,7 +903,7 @@ export default function Account() {
           </div>
         ) : (
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-            <div className="flex flex-wrap items-start justify-between gap-4 p-4">
+            <div className={ACCOUNT_ROW}>
               <div className="flex min-w-0 items-start gap-3">
                 <ShieldOff className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                 <div className="space-y-1">
@@ -893,9 +929,49 @@ export default function Account() {
       </Section>
 
       <Section>
+        <SectionHeader title="Gateway" />
+        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+          <div className={ACCOUNT_ROW}>
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium">Role</p>
+              <p className="text-sm/relaxed text-muted-foreground">
+                Determines what this account can open and change in the console.
+              </p>
+            </div>
+            <Badge variant="secondary">{profile.role.charAt(0).toUpperCase() + profile.role.slice(1)}</Badge>
+          </div>
+
+          <div className={ACCOUNT_ROW}>
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium">Member since</p>
+              <p className="text-sm/relaxed text-muted-foreground">
+                When this account was created.
+              </p>
+            </div>
+            <div className="text-start sm:text-end">
+              <p className="text-sm">{absoluteTime(profile.createdAt)}</p>
+              <p className="text-xs text-muted-foreground">{relativeTime(profile.createdAt)}</p>
+            </div>
+          </div>
+
+          <div className={ACCOUNT_ROW}>
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium">Personal API keys</p>
+              <p className="text-sm/relaxed text-muted-foreground">
+                Create and revoke keys for scripts and clients that call the gateway as this
+                account.
+              </p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => navigate("/settings/keys")}>
+              Manage keys
+            </Button>
+          </div>
+        </div>
+      </Section>
+
+      <Section>
         <SectionHeader
           title="Sessions"
-          description="Devices signed in to this account. Revoked ones stay as a record."
           meta={sessionsQuery.data ? plural(activeSessions.length, "active session") : undefined}
           actions={
             tracked && otherActiveSessions.length > 0 ? (
@@ -920,10 +996,7 @@ export default function Account() {
         ) : null}
 
         {sessionsQuery.isLoading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-20 w-full" />
-            <Skeleton className="h-16 w-full" />
-          </div>
+          <ListSkeleton rows={2} leading="icon" trailing="actions" />
         ) : sessionsQuery.isError ? (
           <Empty className="w-full border py-12">
             <EmptyHeader>
@@ -937,12 +1010,18 @@ export default function Account() {
             </EmptyHeader>
           </Empty>
         ) : sessions.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            There are no sessions to show on this account.
-          </p>
+          <Empty className="w-full border py-12">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Globe />
+              </EmptyMedia>
+              <EmptyTitle>No sessions</EmptyTitle>
+              <EmptyDescription>There are no sessions to show on this account.</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-            {sessions.map((session) => {
+            {visibleSessions.map((session) => {
               const agent = describeAgent(session.userAgent)
               const AgentIcon =
                 agent.kind === "mobile" ? Smartphone : agent.kind === "desktop" ? Laptop : Globe
@@ -951,10 +1030,7 @@ export default function Account() {
               return (
                 <div
                   key={session.id}
-                  className={cn(
-                    "flex flex-wrap items-start justify-between gap-4 p-4",
-                    session.revoked && "opacity-60",
-                  )}
+                  className={cn(ACCOUNT_ROW, session.revoked && "opacity-60")}
                 >
                   <div className="flex min-w-0 items-start gap-3">
                     <AgentIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
@@ -994,10 +1070,16 @@ export default function Account() {
           </div>
         )}
 
-        {sessions.length > 0 ? (
-          <SectionNote>
-            {`Signed-in devices are kept for the ${sessionsQuery.data?.limit ?? 50} most recent sessions. Revoking a session takes effect on its next request.`}
-          </SectionNote>
+        {visibleSessionCount < sessions.length ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2 w-full text-muted-foreground"
+            onClick={() => setVisibleSessionCount((count) => count + 5)}
+          >
+            Show more
+            <ArrowRight className="size-3.5" />
+          </Button>
         ) : null}
       </Section>
 

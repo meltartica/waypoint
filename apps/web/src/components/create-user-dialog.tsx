@@ -43,6 +43,7 @@ export function CreateUserDialog({
   roles: { id: string; label: string; description?: string | null }[]
 }) {
   const qc = useQueryClient()
+  const [username, setUsername] = useState("")
   const [email, setEmail] = useState("")
   const [name, setName] = useState("")
   const [password, setPassword] = useState("")
@@ -51,12 +52,19 @@ export function CreateUserDialog({
   const create = useMutation({
     mutationFn: () =>
       api
-        .post("/users", { email: email.trim(), name: name.trim() || undefined, password, roleId })
+        .post("/users", {
+          username: username.trim(),
+          email: email.trim(),
+          name: name.trim() || undefined,
+          password,
+          roleId,
+        })
         .then((r) => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["users"] })
       toast.success("Account created")
       onOpenChange(false)
+      setUsername("")
       setEmail("")
       setName("")
       setPassword("")
@@ -67,6 +75,10 @@ export function CreateUserDialog({
   })
 
   const submit = () => {
+    const trimmedUsername = username.trim()
+    if (!/^[a-z0-9._-]{3,32}$/.test(trimmedUsername)) {
+      return toast.error("Username must be 3-32 lowercase letters, numbers, dots, underscores, or hyphens")
+    }
     if (!email.trim()) return toast.error("An email address is required")
     if (password.length < 8) return toast.error("The password needs at least 8 characters")
     if (!roleId) return toast.error("Pick a role")
@@ -85,6 +97,20 @@ export function CreateUserDialog({
         {/* The body pads for the drawer and not for the dialog, which already does. */}
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
           <div className="grid gap-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="new-user-username">Username</Label>
+              <Input
+                id="new-user-username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="person"
+                autoComplete="off"
+              />
+              <p className="text-xs text-muted-foreground">
+                3-32 lowercase letters, numbers, dots, underscores, or hyphens.
+              </p>
+            </div>
+
             <div className="grid gap-1.5">
               <Label htmlFor="new-user-email">Email</Label>
               <Input
@@ -135,12 +161,12 @@ export function CreateUserDialog({
               </Select>
               {/*
                 The role decides what the account can reach, and the two extremes are worth
-                naming: "Chat only" has no console permission, so this person lands in the
+                naming: "Chat" has no console permission, so this person lands in the
                 chat shell and nothing else.
               */}
               <p className="text-xs text-muted-foreground">
                 {roles.find((r) => r.id === roleId)?.description ??
-                  "A chat-only role signs in to chat and never sees the dashboard."}
+                  "A Chat role signs in to chat and never sees the dashboard."}
               </p>
             </div>
           </div>

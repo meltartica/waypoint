@@ -16,6 +16,7 @@ export default function Setup() {
   const { data: setup } = useSetupStatus()
 
   const [name, setName] = useState("")
+  const [username, setUsername] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
 
@@ -26,9 +27,15 @@ export default function Setup() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const trimmedUsername = username.trim()
+    if (!/^[a-z0-9._-]{3,32}$/.test(trimmedUsername)) {
+      toast.error("Username must be 3-32 lowercase letters, numbers, dots, underscores, or hyphens")
+      return
+    }
 
+    const body = { name: name || undefined, username: trimmedUsername, email, password }
     register.mutate(
-      { name: name || undefined, email, password },
+      body,
       {
         onSuccess: (data) => {
           if (data.success) {
@@ -67,6 +74,20 @@ export default function Setup() {
                 placeholder="Your name"
                 required
               />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Username</label>
+              <Input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="yourhandle"
+                autoComplete="username"
+                required
+              />
+              <p className="text-xs text-muted-foreground">
+                3-32 lowercase letters, numbers, dots, underscores, or hyphens.
+              </p>
             </div>
             <div className="space-y-2">
               <label className="text-sm font-medium">Email</label>

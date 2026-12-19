@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "../services/prisma.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { isLocalPasswordHash } from "../services/auth.js";
+import { getOwnProfile, updateOwnProfile } from "./account-profile.js";
 import { forgetSession, sweepSessions } from "../services/sessions.js";
 import {
   beginTwoFactorSetup,
@@ -39,140 +40,8 @@ accountSelfRoutes.use("*", authMiddleware);
 
 /* ------------------------------------------------------------------ profile */
 
-const updateProfileSchema = z
-  .object({
-    /**
-     * Space-only names are rejected rather than trimmed to empty by the client.
-     *
-     * `.trim()` runs BEFORE `.min(1)`, so `"   "` fails here as `""` - the right
-     * outcome, and it happens on the server where it cannot be skipped.
-     */
-    name: z.string().trim().min(1, "Enter a name.").max(64).optional(),
-    email: z.string().email("Enter a valid email address.").optional(),
-  })
-  .refine((value) => value.name !== undefined || value.email !== undefined, {
-    message: "Nothing to update.",
-  });
-
-/** The caller's profile, as the Account page reads it. */
-accountSelfRoutes.get("/", async (c) => {
-  const userId = c.get("userId");
-
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      createdAt: true,
-      passwordHash: true,
-      twoFactorEnabled: true,
-      twoFactorSecret: true,
-      twoFactorBackupCodes: true,
-      role: { select: { name: true } },
-    },
-  });
-
-  if (!user) {
-    return c.json(
-      { success: false, error: { code: "NOT_FOUND", message: "User not found." } },
-      404,
-    );
-  }
-
-  const twoFactor = describeSecondFactor(user);
-
-  return c.json({
-    success: true,
-    data: {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role?.name ?? "viewer",
-      createdAt: user.createdAt,
-      twoFactorEnabled: user.twoFactorEnabled,
-      /*
-       * Derived from the hash PREFIX, not from the column being null.
-       *
-       * SSO accounts are created with `sso:<random>` in `password_hash`, because the
-       * column is not nullable - so "has a hash" is true for exactly the accounts
-       * that have no password, and the naive check reports the opposite. The prefix
-       * test lives in `isLocalPasswordHash` so this rule exists once.
-       */
-      hasPassword: isLocalPasswordHash(user.passwordHash),
-      // Additive, and the page needs it to say how many recovery codes are left. The
-      // secret itself is never in this response.
-      twoFactorBackupCodesLeft: twoFactor.backupCodesLeft,
-      twoFactorHasSecret: twoFactor.hasSecret,
-    },
-  });
-});
-
-accountSelfRoutes.patch("/", async (c) => {
-  const userId = c.get("userId");
-  const parsed = updateProfileSchema.safeParse(await c.req.json().catch(() => ({})));
-
-  if (!parsed.success) {
-    return c.json(
-      { success: false, error: { code: "VALIDATION_ERROR", message: parsed.error.message } },
-      400,
-    );
-  }
-
-  const { name, email } = parsed.data;
-
-  if (email) {
-    /*
-     * Checked before the write so the answer is a 409 with a sentence a person can
-     * act on, rather than Prisma's unique-constraint error surfacing as a 500. The
-     * database constraint is still the authority - this is a nicer message for the
-     * common case, not a replacement for it - so the create/update below still
-     * catches the race where two people claim the same address at once.
-     */
-    const taken = await prisma.user.findFirst({
-      where: { email, id: { not: userId } },
-      select: { id: true },
-    });
-    if (taken) {
-      return c.json(
-        {
-          success: false,
-          error: { code: "EMAIL_TAKEN", message: "That email address is already in use." },
-        },
-        409,
-      );
-    }
-  }
-
-  try {
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        // Only the provided fields are written, so a PATCH that changes the name does
-        // not clear the email (which an `undefined` would do if it were spread).
-        ...(name !== undefined ? { name } : {}),
-        ...(email !== undefined ? { email } : {}),
-      },
-      select: { id: true, email: true, name: true, createdAt: true },
-    });
-
-    return c.json({ success: true, data: user });
-  } catch (err: any) {
-    // P2002 is Prisma's unique-constraint violation: the other half of the check above.
-    if (err?.code === "P2002") {
-      return c.json(
-        {
-          success: false,
-          error: { code: "EMAIL_TAKEN", message: "That email address is already in use." },
-        },
-        409,
-      );
-    }
-    throw err;
-  }
-});
-
-/* ----------------------------------------------------------------- password */
+accountSelfRoutes.get("/", getOwnProfile);
+accountSelfRoutes.patch("/", updateOwnProfile);
 
 const passwordSchema = z.object({
   currentPassword: z.string().min(1, "Enter your current password."),

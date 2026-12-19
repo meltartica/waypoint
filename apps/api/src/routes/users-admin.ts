@@ -10,6 +10,7 @@ import {
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
+import { listUsers } from "./users-list.js";
 import { resetRateLimit } from "../services/gateway-rate-limit.js";
 import { invalidateBudgetCache } from "../services/budgets.js";
 import { auditFrom, diff } from "../services/audit.js";
@@ -277,62 +278,7 @@ userRoutes.delete("/roles/:id", requirePermission("roles.manage"), async (c) => 
 
 // ─── Users ───────────────────────────────────────────────────────────────────
 
-userRoutes.get("/", requirePermission("users.view"), async (c) => {
-  const users = await prisma.user.findMany({
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      createdAt: true,
-      budget: true,
-      rateLimits: true,
-      role: { select: { id: true, name: true, label: true, permissions: true } },
-      _count: { select: { requests: true, gatewayKeys: true } },
-    },
-    orderBy: { createdAt: "asc" },
-  });
-
-  /*
-   * Spend for the current calendar month, in one grouped query rather than one per
-   * user. It is what makes a quota column mean something: a limit with no figure
-   * beside it does not tell an operator whether it is doing anything.
-   */
-  const monthStart = new Date();
-  monthStart.setDate(1);
-  monthStart.setHours(0, 0, 0, 0);
-  const spendRows = await prisma.$queryRaw<{ user_id: string; spent: number; requests: number }[]>`
-    SELECT user_id, coalesce(sum(cost), 0)::float8 AS spent, count(*)::int AS requests
-    FROM requests WHERE timestamp >= ${monthStart}
-    GROUP BY user_id
-  `;
-  const spend = new Map(spendRows.map((r) => [r.user_id, r]));
-
-  return c.json({
-    success: true,
-    data: users.map((u) => {
-      const usage = spend.get(u.id);
-      return {
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        createdAt: u.createdAt,
-        role: u.role
-          ? {
-              id: u.role.id,
-              name: u.role.name,
-              label: u.role.label,
-              isWildcard: u.role.permissions.includes(WILDCARD),
-            }
-          : null,
-        requestCount: u._count.requests,
-        gatewayKeyCount: u._count.gatewayKeys,
-        // Null when no quota is set, which is different from a zero quota.
-        quota: { budget: u.budget ?? null, rateLimits: u.rateLimits ?? null },
-        monthUsage: { spentUsd: Number(usage?.spent ?? 0), requests: Number(usage?.requests ?? 0) },
-      };
-    }),
-  });
-});
+userRoutes.get("/", requirePermission("users.view"), listUsers);
 
 /**
  * An operator setting someone else's limits.

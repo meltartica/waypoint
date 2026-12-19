@@ -305,13 +305,13 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
             </FieldDescription>
           </div>
           <Field>
-            <FieldLabel htmlFor="email">Email</FieldLabel>
+            <FieldLabel htmlFor="email">Email or username</FieldLabel>
             <Input
               id="email"
-              type="email"
+              type="text"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="m@example.com"
+              placeholder="you@example.com or username"
               autoComplete="username"
               disabled={needsCode}
               required

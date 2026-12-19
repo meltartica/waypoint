@@ -16,6 +16,8 @@ import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 import { auditFrom } from "../services/audit.js";
+import { USERNAME_MESSAGE, normalizeUsername } from "../services/user-profile.js";
+import { userAvatar } from "../services/user-avatar.js";
 
 export const userCreateRoutes = new Hono();
 
@@ -23,6 +25,7 @@ userCreateRoutes.use("*", authMiddleware);
 
 const createUserSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(200),
+  username: z.string().trim().min(3).max(32),
   name: z.string().trim().max(100).optional(),
   /** A temporary secret the admin hands over; the person can change it from Account. */
   password: z.string().min(8).max(200),
@@ -51,13 +54,27 @@ userCreateRoutes.post("/", requirePermission("users.manage"), async (c) => {
   }
 
   const email = parsed.data.email;
-  const [existing, role] = await Promise.all([
+  const username = normalizeUsername(parsed.data.username);
+  if (!username) {
+    return c.json(
+      { success: false, error: { code: "USERNAME_INVALID", message: USERNAME_MESSAGE } },
+      400,
+    );
+  }
+  const [existing, takenHandle, role] = await Promise.all([
     prisma.user.findUnique({ where: { email }, select: { id: true } }),
+    prisma.user.findUnique({ where: { username }, select: { id: true } }),
     prisma.role.findUnique({ where: { id: parsed.data.roleId } }),
   ]);
   if (existing) {
     return c.json(
       { success: false, error: { code: "EMAIL_TAKEN", message: `"${email}" already has an account` } },
+      409,
+    );
+  }
+  if (takenHandle) {
+    return c.json(
+      { success: false, error: { code: "USERNAME_TAKEN", message: `"${username}" is already taken` } },
       409,
     );
   }
@@ -68,11 +85,12 @@ userCreateRoutes.post("/", requirePermission("users.manage"), async (c) => {
   const user = await prisma.user.create({
     data: {
       email,
+      username,
       name: parsed.data.name?.trim() || null,
       passwordHash: await bcrypt.hash(parsed.data.password, 12),
       roleId: role.id,
     },
-    select: { id: true, email: true, name: true, createdAt: true, role: { select: { id: true, name: true, label: true } } },
+    select: { id: true, username: true, avatar: true, email: true, name: true, createdAt: true, role: { select: { id: true, name: true, label: true } } },
   });
 
   /*
@@ -82,11 +100,11 @@ userCreateRoutes.post("/", requirePermission("users.manage"), async (c) => {
   await auditFrom(c, {
     targetType: "user",
     targetId: user.id,
-    targetLabel: user.email,
+    targetLabel: username,
     action: "create",
-    changes: { role: role.name },
+    changes: { role: role.name, username },
   });
-  console.log(`User ${user.email} created with role ${role.name}`);
+  console.log(`User ${username} created with role ${role.name}`);
 
-  return c.json({ success: true, data: user }, 201);
+  return c.json({ success: true, data: { ...user, avatar: userAvatar(user) } }, 201);
 });

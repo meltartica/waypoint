@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "./prisma.js";
 import { setting, settingMs } from "./instance-settings.js";
 import { sessionForClaim } from "./sessions.js";
+import { loginLookup, normalizeUsername } from "./user-profile.js";
 
 /*
  * The signing key for every token this instance issues.
@@ -86,10 +87,18 @@ export async function openSession(
 }
 
 export class AuthService {
-  async register(email: string, password: string, name?: string) {
+  async register(email: string, password: string, name?: string, username?: string) {
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new Error("Email already registered");
+    }
+    const handle = username === undefined ? null : normalizeUsername(username);
+    if (username !== undefined && !handle) {
+      throw new Error("Invalid username");
+    }
+    if (handle) {
+      const taken = await prisma.user.findUnique({ where: { username: handle }, select: { id: true } });
+      if (taken) throw new Error("Username already taken");
     }
 
     // Registration is only reachable during first-run setup (the route refuses
@@ -99,6 +108,7 @@ export class AuthService {
     const user = await prisma.user.create({
       data: {
         email,
+        username: handle,
         passwordHash,
         name: name ?? null,
         role: { connect: { name: "admin" } },
@@ -108,8 +118,9 @@ export class AuthService {
     return this.generateTokens(user.id);
   }
 
-  async login(email: string, password: string) {
-    const user = await prisma.user.findUnique({ where: { email } });
+  async login(identifier: string, password: string) {
+    const lookup = loginLookup(identifier);
+    const user = lookup ? await prisma.user.findUnique({ where: lookup }) : null;
     if (!user) {
       throw new Error("Invalid credentials");
     }

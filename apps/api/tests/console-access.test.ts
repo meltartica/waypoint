@@ -12,6 +12,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { canUseConsole, ROLE_TEMPLATES, PERMISSIONS, SYSTEM_ROLE_IDS } from "@waypoint/types";
+import { roleSeedPatch } from "../src/services/roles-seed.js";
 
 describe("canUseConsole", () => {
   test("the wildcard is access, like everywhere else", () => {
@@ -39,8 +40,21 @@ describe("the role templates", () => {
   test("a chat-only role exists, grants nothing and therefore has no console", () => {
     const chat = ROLE_TEMPLATES.find((t) => t.id === "chat");
     expect(chat).toBeDefined();
+    expect(chat!.label).toBe("Chat");
     expect(chat!.permissions).toEqual([]);
     expect(canUseConsole(chat!.permissions)).toBe(false);
+  });
+
+  test("the seed advances the legacy Chat only label but keeps operator renames", () => {
+    const chat = { id: "chat", label: "Chat" };
+    expect(roleSeedPatch(chat, { system: true, label: "Chat only" })).toEqual({ label: "Chat" });
+    expect(roleSeedPatch(chat, { system: false, label: "Chat only" })).toEqual({
+      system: true,
+      label: "Chat",
+    });
+    expect(roleSeedPatch(chat, { system: true, label: "Concierge" })).toBeNull();
+    expect(roleSeedPatch(chat, { system: true, label: "Chat" })).toBeNull();
+    expect(roleSeedPatch({ id: "viewer", label: "Viewer" }, { system: true, label: "Chat only" })).toBeNull();
   });
 
   test("every other seeded role can use the console", () => {

@@ -18,12 +18,14 @@ export const authRoutes = new Hono();
 
 const registerSchema = z.object({
   name: z.string().trim().min(1).max(64).optional(),
+  username: z.string().trim().min(3).max(32).optional(),
   email: z.string().email(),
   password: z.string().min(8).max(128),
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  /** Email or username; both sign in with the same password. */
+  email: z.string().trim().min(1).max(200),
   password: z.string().min(1),
   /**
    * The Cap token, when this instance has a captcha configured.
@@ -128,7 +130,12 @@ authRoutes.post("/register", async (c) => {
   }
 
   try {
-    const tokens = await authService.register(parsed.data.email, parsed.data.password, parsed.data.name);
+    const tokens = await authService.register(
+      parsed.data.email,
+      parsed.data.password,
+      parsed.data.name,
+      parsed.data.username,
+    );
     /*
      * Setup signs the first administrator in, so it opens a session like any other
      * sign-in. Without this the very first session would be the one browser that
@@ -342,39 +349,4 @@ authRoutes.post("/refresh", async (c) => {
   // re-issuing from a token whose lifetime is running out for the other shell.
   c.header("Set-Cookie", refreshCookie(c, renewed.refreshToken), { append: true });
   return c.json({ success: true, data: renewed });
-});
-
-// GET /auth/me — current user profile
-authRoutes.get("/me", authMiddleware, async (c) => {
-  const userId = c.get("userId") as string;
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: { select: { id: true, name: true, label: true, permissions: true } },
-    },
-  });
-
-  if (!user) {
-    return c.json(
-      { success: false, error: { code: "NOT_FOUND", message: "User not found" } },
-      404,
-    );
-  }
-
-  // Permissions travel with the profile so the dashboard can hide what it cannot
-  // do. This is a convenience, never the control: every route re-checks.
-  return c.json({
-    success: true,
-    data: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role?.name ?? "viewer",
-      roleLabel: user.role?.label ?? "Viewer",
-      permissions: user.role?.permissions ?? [],
-    },
-  });
 });
