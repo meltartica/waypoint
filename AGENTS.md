@@ -26,7 +26,7 @@ Self-hosted multi-provider LLM gateway + dashboard. One normalized core (`ChatRe
 bun run dev | dev:api | dev:web   # dev servers, NOT the app under review
 bun run lint    # tsc --noEmit in every workspace; bun run test; bun run verify = both
 bunx prisma generate   # required before dev; client is never committed
-bun run db:push | db:migrate | db:seed | prices:sync
+bun run db:generate | db:seed | prices:sync
 docker compose up -d --build   # the real stack; -f docker-compose.scale.yml for N replicas
 ```
 
@@ -73,7 +73,7 @@ Grep these symbols: `requireCaller`, `callerOf`, `tenantScope`, `applyRoutingPol
 | `ProviderConfig` | `@@unique([userId, provider])` so a write is an upsert; JSON `customHeaders` |
 | `SystemSetting` | `key @id`, `value Json`: instance settings, legal documents, routing blob, aliases, instance cap |
 | `AuditLog` | `actorEmail` denormalised (deleting a user must not erase the trail), target, action, `changes Json?`, `via`, `coarse` |
-| `Conversation` / `ConversationFolder` / `ConversationMessage` / `SavedPrompt` | `folderId` FK **onDelete: SetNull**; folder `@@unique([userId,name])`; message `segments`/`attachments` JSON |
+| `Conversation` / `ConversationFolder` / `ConversationMessage` | `folderId` FK **onDelete: SetNull**; folder `@@unique([userId,name])`; message `segments`/`attachments` JSON |
 | `Memory`, `KnowledgeEntry`, `Skill`, `QuickAnswer`, `UserPersonalization` | user text is AES-256-GCM ciphertext; `Skill @@unique([userId,slug])`, `QuickAnswer @@unique([userId,command])` |
 | `ScheduledTask` | `schedule` + `nextRunAt`; the row **is** the schedule |
 | `McpServer` | `slug @unique` (the public path); `enabled` vs `invocable` are separate; `status` NULL = never checked |
@@ -365,7 +365,7 @@ Console pages, all at the root of the console origin: Dashboard (`/`), `/request
 10. **`PROVIDER_MAP` is many-to-one** (`openai` and `codex` both bill as `openai`); an inverted object keeps only the last entry.
 11. **Clearing a nullable `Json` column needs raw SQL.** Prisma distinguishes `DbNull` from `JsonNull` and neither is a plain `null`, so the obvious call silently leaves a budget cap in force. The same trap forces the JS filter in `GET /budgets`.
 12. **`hono-env.d.ts` must contain an `import`/`export`** so `declare module "hono"` augments rather than replaces the package types; omitting it breaks every `from "hono"` import. `Account` in `packages/types` must declare every credential field the adapters read.
-13. **Route order beats specificity**: `/v1/gateway-keys/usage` before `/:id`, `/conversations/folders` and `/prompts/*` before `/:id`, `/mcp/check-all` before `/:slug`. Hono dispatches to the first matching pattern, so the literal is read as an id and answers a 404 that looks like a missing row.
+13. **Route order beats specificity**: `/v1/gateway-keys/usage` before `/:id`, `/conversations/folders` before `/:id`, `/mcp/check-all` before `/:slug`. Hono dispatches to the first matching pattern, so the literal is read as an id and answers a 404 that looks like a missing row.
 14. **Local imports use `.js` extensions even in TS** (Bun resolves to `.ts`).
 15. **`bun test` writes its summary to stderr.** Piping it through PowerShell reports exit code 1 even with `0 fail` — a pipeline artifact. Check the unpiped exit code and never "fix" a green suite. Every test encodes something that was wrong at some point; add one when you fix a bug.
 16. **Bun's server needs `idleTimeout: 255`.** The 10s default reaps a silent stream mid-request (observed TTFT 11-21s).
@@ -404,5 +404,5 @@ Console pages, all at the root of the console origin: Dashboard (`/`), `/request
 
 Deferred: CPU-heavy work in a Bun Worker; per-chunk SSE framing without re-stringifying the envelope; Redis-shared rate limits; an admin UI for `outcome`/`upstream_attempts`; `stream()` for gemini/xiaomi_mimo/deepseek_web; Codex tool-call support in the client loop.
 
-**Cut, with tables dropped from the schema** (`prisma db push` drops them on container start, so in-flight work is discarded by design): embeddings (`/v1/embeddings`, `Adapter.embed`), the Batch API (`/v1/files`, `/v1/batches*`, `BatchFile`/`BatchJob`/`BatchItem`), the invoice view (`GET /tokens/invoice`), and the prompt cache in both forms - the semantic one (`cosineSimilarity`, `PromptCacheEntry.embedding`) and then the exact-match one (`services/prompt-cache.ts`, `GET /cache`, `outcome: "cache_hit"`, the `prompt_cache_entries` table, the Dashboard card). The exact-match cache fired zero times in a month of traffic because its trigger is an explicit `temperature: 0` with a byte-identical body, which streaming chat never sends. `GET /tokens/export` survived for `services/billing.ts`.
+**Cut, with tables dropped from the schema** (`crates/wp-db/migrations` is the schema owner; the cut tables were removed in a migration): embeddings (`/v1/embeddings`, `Adapter.embed`), the Batch API (`/v1/files`, `/v1/batches*`, `BatchFile`/`BatchJob`/`BatchItem`), the invoice view (`GET /tokens/invoice`), and the prompt cache in both forms - the semantic one (`cosineSimilarity`, `PromptCacheEntry.embedding`) and then the exact-match one (`services/prompt-cache.ts`, `GET /cache`, `outcome: "cache_hit"`, the `prompt_cache_entries` table, the Dashboard card). The exact-match cache fired zero times in a month of traffic because its trigger is an explicit `temperature: 0` with a byte-identical body, which streaming chat never sends. `GET /tokens/export` survived for `services/billing.ts`.
 
