@@ -41,6 +41,10 @@ export {
   opencodeSessionId,
   opencodeHeaders,
 } from "./opencode-session.js";
+export {
+  opencodeFreeExtraTools,
+  opencodeFreePromptSignature,
+} from "./opencode-free-signature.js";
 
 export { ProviderRouter, upstreamStatus, isAbortError, abortError } from "./router.js";
 export { withCustomHeaders, withCustomHeadersInline } from "./provider-headers.js";

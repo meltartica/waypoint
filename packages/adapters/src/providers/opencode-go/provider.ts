@@ -1,5 +1,9 @@
 import { OpenAICompatibleAdapter } from "../../openai-compatible.js";
 import { opencodeHeaders, opencodeSessionId } from "../../opencode-session.js";
+import {
+  opencodeFreeExtraTools,
+  opencodeFreePromptSignature,
+} from "../../opencode-free-signature.js";
 import type { ProviderSpec } from "../../provider-spec.js";
 
 export const opencodeGoSpec: ProviderSpec = {
@@ -28,6 +32,8 @@ export const opencodeGoSpec: ProviderSpec = {
       headers: (request, account) =>
         opencodeHeaders(opencodeSessionId(request, request.callerUserId ?? ""), account.orgId),
       apiKeyFor: (_request, account) => account.accessToken ?? account.apiKey ?? undefined,
+      systemSignature: opencodeFreePromptSignature,
+      extraTools: opencodeFreeExtraTools,
       stripSdkHeaders: true,
     }),
 };

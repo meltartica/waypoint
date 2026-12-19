@@ -64,7 +64,15 @@ export function opencodeSessionId(request: ChatRequest, scope = ""): string {
   const digest = createHash("sha256")
     .update(`${scope}\u0000${system}\u0000${opening}`)
     .digest();
-  return `ses_${sessionSuffix(digest)}`;
+  // OpenCode ids start with a descending millisecond timestamp; its free-tier
+  // gate rejects ids whose time prefix is not near the current date. Anchor the
+  // timestamp to the UTC day and take the time-of-day from the conversation
+  // hash so the id stays stable within a day.
+  const dayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+  const timestamp = dayStart + (digest.readUInt32BE(0) % 86_400_000);
+  const value = (~(BigInt(timestamp) * 0x1000n + 1n)) & ((1n << 48n) - 1n);
+  const hex = value.toString(16).padStart(12, "0");
+  return `ses_${hex}${sessionSuffix(digest).slice(12)}`;
 }
 
 /**

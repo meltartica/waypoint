@@ -98,6 +98,13 @@ export interface OpenAICompatibleOptions {
    */
   apiKeyFor?: (request: ChatRequest, account: Account) => string | undefined;
   /**
+   * Extra system message prepended ahead of the caller's messages for providers
+   * that require their own prompt signature in the request body.
+   */
+  systemSignature?: (request: ChatRequest) => string | undefined;
+  /** Extra tool definitions appended after the caller's (OpenCode free-tier tool marker). */
+  extraTools?: (request: ChatRequest) => any[] | undefined;
+  /**
    * OpenCode's own client does not send the OpenAI SDK's `x-stainless-*`
    * fingerprint headers; stripping them keeps the spoof wire-identical.
    */
@@ -148,24 +155,30 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
 
   /** The message array, flattened or multimodal depending on `vision`. */
   private messages(request: ChatRequest) {
-    if (this.options.vision) return toOpenAIMessages(request.messages) as any;
-    // A provider without vision still needs role and text; `contentToText`
-    // turns a content-part array into its text, dropping images.
-    return request.messages.map((m) => ({ role: m.role, content: contentToText(m.content) }));
+    const messages = this.options.vision
+      ? (toOpenAIMessages(request.messages) as any)
+      : request.messages.map((m) => ({ role: m.role, content: contentToText(m.content) }));
+    const signature = this.options.systemSignature?.(request);
+    return signature ? [{ role: "system", content: signature }, ...messages] : messages;
   }
 
   /** Tool fields, omitted entirely when the provider does not take them. */
   private toolFields(request: ChatRequest) {
     if (!this.options.tools) return {};
-    const tools = toOpenAITools(request);
+    const tools = [
+      ...(toOpenAITools(request) ?? []),
+      ...(this.options.extraTools?.(request) ?? []),
+    ];
     const toolChoice = toOpenAIToolChoice(request.toolChoice);
     return {
-      ...(tools ? { tools } : {}),
+      ...(tools.length ? { tools } : {}),
       ...(toolChoice ? { tool_choice: toolChoice as any } : {}),
     };
   }
 
   async chat(request: ChatRequest, account: Account): Promise<ChatResponse> {
+    // OpenCode's free tier rejects non-streaming requests; buffer its stream for non-stream callers.
+    if (this.options.systemSignature?.(request)) return this.chatFromStream(request, account);
     const start = Date.now();
 
     const response = await this.client(request, account).chat.completions.create(
@@ -215,6 +228,60 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       usage,
       latencyMs: Date.now() - start,
       ...(toolCalls ? { toolCalls } : {}),
+    };
+  }
+
+  private async chatFromStream(request: ChatRequest, account: Account): Promise<ChatResponse> {
+    const start = Date.now();
+    let id = "";
+    let model = request.model;
+    let content = "";
+    let finishReason: ChatResponse["finishReason"] = "stop";
+    let usage: ChatResponse["usage"] = {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    const pending = new Map<number, { id?: string; name?: string; arguments: string }>();
+    for await (const chunk of this.stream(request, account)) {
+      if (!id) id = chunk.id;
+      for (const event of chunk.events) {
+        if (event.type === "text") content += event.delta;
+        else if (event.type === "tool_call") {
+          const entry = pending.get(event.index) ?? { arguments: "" };
+          if (event.id) entry.id = event.id;
+          if (event.name) entry.name = event.name;
+          entry.arguments += event.argumentsDelta ?? "";
+          pending.set(event.index, entry);
+        } else if (event.type === "usage") usage = event.usage;
+        else if (event.type === "done") {
+          finishReason = event.finishReason;
+          if (event.model) model = event.model;
+          if (event.id) id = event.id;
+          if (event.usage) usage = event.usage;
+        }
+      }
+    }
+    const toolCalls = this.options.tools
+      ? [...pending.entries()]
+          .sort(([a], [b]) => a - b)
+          .flatMap(([index, entry]) =>
+            entry.name
+              ? [{ id: entry.id ?? `call_${index}`, name: entry.name, arguments: entry.arguments }]
+              : [],
+          )
+      : [];
+    return {
+      id,
+      provider: this.name,
+      model,
+      content,
+      finishReason,
+      usage,
+      latencyMs: Date.now() - start,
+      ...(toolCalls.length ? { toolCalls } : {}),
     };
   }
 

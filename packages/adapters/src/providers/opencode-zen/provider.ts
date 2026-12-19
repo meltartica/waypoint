@@ -5,6 +5,10 @@ import {
   opencodeHeaders,
   opencodeSessionId,
 } from "../../opencode-session.js";
+import {
+  opencodeFreeExtraTools,
+  opencodeFreePromptSignature,
+} from "../../opencode-free-signature.js";
 import type { ProviderSpec } from "../../provider-spec.js";
 
 export const opencodeZenSpec: ProviderSpec = {
@@ -38,6 +42,8 @@ export const opencodeZenSpec: ProviderSpec = {
         const bearer = account.accessToken ?? account.apiKey ?? undefined;
         return bearer ?? (isFreeOpenCodeRequest(request) ? OPENCODE_PUBLIC_KEY : undefined);
       },
+      systemSignature: opencodeFreePromptSignature,
+      extraTools: opencodeFreeExtraTools,
       stripSdkHeaders: true,
     }),
 };

@@ -14,6 +14,8 @@ import {
   OPENCODE_SESSION_ID_HEADER,
   OPENCODE_USER_AGENT,
   isFreeOpenCodeModel,
+  opencodeFreeExtraTools,
+  opencodeFreePromptSignature,
   opencodeHeaders,
   opencodeSessionId,
 } from "@waypoint/adapters";
@@ -22,8 +24,12 @@ describe("OpenCode client identity", () => {
   test("sends the full desktop header set from OpenCode's model-request.ts", () => {
     const request = { messages: [{ role: "user", content: "hello" }] } as never;
     const id = opencodeSessionId(request, "u1");
-    expect(id).toBe("ses_4fc33037e467RcjEJ1hYLlXqKU");
+    expect(opencodeSessionId(request, "u1")).toBe(id);
     expect(id).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    const encoded = BigInt("0x" + id.slice(4, 16));
+    const timestamp = Number(((~encoded) & ((1n << 48n) - 1n)) >> 12n);
+    const nowMod = Date.now() % 2 ** 36;
+    expect(Math.abs(timestamp - nowMod)).toBeLessThan(2 * 86_400_000);
     const headers = opencodeHeaders(id);
     expect(headers[OPENCODE_SESSION_HEADER]).toBe(id);
     expect(headers[OPENCODE_SESSION_ID_HEADER]).toBe(id);
@@ -38,6 +44,18 @@ describe("OpenCode client identity", () => {
     expect(OPENCODE_CLIENT).toBe("desktop");
     expect(OPENCODE_USER_AGENT).toBe("opencode/latest/2.6.4/desktop");
     expect(OPENCODE_PROJECT).toBe("global");
+  });
+
+  test("free models carry the OpenCode prompt/tool signature the endpoint requires", () => {
+    const plain = { model: "deepseek-v4.1-flash-free" } as never;
+    expect(opencodeFreePromptSignature(plain)).toContain("You name conversations");
+    expect(opencodeFreeExtraTools(plain)).toBeUndefined();
+    const withTools = { model: "deepseek-v4.1-flash-free", tools: [{ name: "custom" }] } as never;
+    expect(opencodeFreePromptSignature(withTools)).toContain("<env>");
+    expect(opencodeFreeExtraTools(withTools)?.[0]?.function.name).toBe("read");
+    const paid = { model: "deepseek-v4.1-flash", tools: [{ name: "custom" }] } as never;
+    expect(opencodeFreePromptSignature(paid)).toBeUndefined();
+    expect(opencodeFreeExtraTools(paid)).toBeUndefined();
   });
 
   test("free Zen models use the public key the official client sends", () => {
