@@ -127,12 +127,74 @@ describe("two page documents", () => {
 
   test("compose publishes the two documents on two origins", () => {
     const compose = read("docker-compose.yml");
-    expect(compose).toContain('"3000:80"');
-    expect(compose).toContain('"3100:80"');
+    expect(compose).toContain('"3000:443"');
+    expect(compose).toContain('"3100:443"');
+    expect(compose).toContain('"3000:443/udp"');
+    expect(compose).toContain('"3100:443/udp"');
     // The address of the other shell is generated per container, not baked into
     // the bundle: it is a deployment fact.
-    expect(compose).toContain("CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}");
-    expect(compose).toContain("CHAT_ORIGIN: ${CHAT_ORIGIN:-http://localhost:3100}");
+    expect(compose).toContain("CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://localhost:3000}");
+    expect(compose).toContain("CHAT_ORIGIN: ${CHAT_ORIGIN:-https://localhost:3100}");
+    expect(compose).not.toContain("WAYPOINT_TLS_CERT");
+    expect(compose).not.toContain("WAYPOINT_TLS_KEY");
+    expect(compose).not.toContain("fullchain.pem:ro");
+    expect(compose.match(/\/run\/waypoint-tls:rw,nosuid,nodev,noexec,size=1048576,mode=0700/g)?.length).toBe(2);
+    expect(compose).not.toContain("/etc/nginx/waypoint/tls");
+  });
+
+  test("only the public model listing has a stale-on-error proxy cache", () => {
+    const common = read("apps/web/nginx/common.conf");
+    const proxies = read("apps/web/nginx/proxies.conf");
+    expect(common).toContain("proxy_cache_path /var/cache/nginx/waypoint-public");
+    expect(proxies).toMatch(/location = \/v1\/models \{/);
+    const block = proxies.slice(proxies.indexOf("location = /v1/models {"));
+    expect(block.slice(0, block.indexOf("location /v1/"))).toContain(
+      "proxy_cache_use_stale error timeout invalid_header updating",
+    );
+    expect(proxies).toContain("proxy_cache_background_update on;");
+    expect(block).toContain('proxy_cache_key "$scheme$request_method$host$http_origin$request_uri";');
+    expect(proxies).toContain("add_header X-Waypoint-Cache $upstream_cache_status always;");
+  });
+
+  test("both origins terminate TLS 1.3 with hybrid PQ key exchange only", () => {
+    for (const name of ["console.conf", "chat.conf"]) {
+      const conf = read(`apps/web/nginx/${name}`);
+      expect(conf).toContain("listen 443 ssl;");
+      expect(conf).toContain("listen 443 quic reuseport;");
+      expect(conf).toContain("http2 on;");
+      expect(conf).toContain("http3 on;");
+      expect(conf).toContain("ssl_protocols TLSv1.3;");
+      expect(conf).toContain("ssl_session_cache shared:WaypointTLS:10m;");
+      expect(conf).toContain("ssl_session_tickets on;");
+      expect(conf).toContain("add_header Alt-Svc 'h3=\"$waypoint_h3_authority\"; ma=86400' always;");
+      expect(read("apps/web/nginx/common.conf")).toContain("map $http_host $waypoint_h3_authority");
+      expect(conf).toContain("ssl_conf_command Groups X25519MLKEM768;");
+      expect(conf).toContain(
+        "ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;"
+      );
+      expect(conf).toContain(
+        'add_header Strict-Transport-Security "max-age=63072000" always;'
+      );
+      expect(conf).toContain("ssl_certificate /run/waypoint-tls/fullchain.pem;");
+      expect(conf).toContain("ssl_certificate_key /run/waypoint-tls/privkey.pem;");
+      expect(conf).not.toContain("X25519:P-256");
+    }
+    const dockerfile = read("apps/web/Dockerfile");
+    expect(dockerfile).toContain("RUN apk add --no-cache openssl");
+    expect(dockerfile).toContain("openssl req -x509");
+    expect(dockerfile).toContain("rm -rf /run/waypoint-tls");
+  });
+
+  test("TLS keypair is generated inside the container, never mounted from the host", () => {
+    const script = read("apps/web/nginx/docker-entrypoint.d/50-waypoint-tls.sh");
+    expect(script).toContain('tls_dir="${WAYPOINT_TLS_DIR:-/run/waypoint-tls}"');
+    expect(script).toContain("umask 077");
+    expect(script).toContain('chmod 600 "$tls_dir/privkey.pem"');
+    expect(script).toContain("CONSOLE_ORIGIN");
+    expect(script).toContain("CHAT_ORIGIN");
+    expect(script).toContain("-addext \"subjectAltName=$san\"");
+    expect(script).toContain("openssl req -x509");
+    expect(script).not.toContain("/etc/nginx/waypoint/tls");
   });
 
   test("one image, two main configs, both validated at build", () => {

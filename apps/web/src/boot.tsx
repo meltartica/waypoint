@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import { ThemeProvider } from "next-themes";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster } from "@/components/ui/sonner";
 import { store, persistor, type RootState } from "@/store";
 import { queryClient } from "@/lib/query-client";
@@ -127,6 +128,99 @@ export function CrossDocument({ name, path }: { name: DocumentName; path: string
   return <HardRedirect to={documentUrl(name, path)} />;
 }
 
+/** Skeleton shown while a lazy route chunk resolves on the sign-in/setup screens. */
+function AuthLoadingSkeleton() {
+  return (
+    <div
+      className="flex min-h-svh items-center justify-center bg-background p-6 md:p-10"
+      aria-busy="true"
+      aria-label="Loading sign in"
+    >
+      <div className="w-full max-w-sm space-y-6">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-36" />
+          <Skeleton className="h-4 w-60" />
+        </div>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-12" />
+            <Skeleton className="h-10 w-full rounded-lg" />
+          </div>
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-16" />
+            <Skeleton className="h-10 w-full rounded-lg" />
+          </div>
+          <Skeleton className="h-10 w-full rounded-lg" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Skeleton shown while the authenticated shell or a lazy page resolves. */
+function AppLoadingSkeleton() {
+  return (
+    <div
+      className="flex min-h-svh w-full bg-background"
+      aria-busy="true"
+      aria-label="Loading application"
+    >
+      <aside className="hidden w-64 shrink-0 flex-col gap-3 border-e p-3 md:flex">
+        <div className="flex items-center gap-2 px-2 py-1.5">
+          <Skeleton className="size-8 rounded-lg" />
+          <Skeleton className="h-4 w-28" />
+        </div>
+        <div className="mt-2 space-y-2">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="flex items-center gap-2 px-2 py-1.5">
+              <Skeleton className="size-4 shrink-0 rounded-sm" />
+              <Skeleton className="h-4 w-32" />
+            </div>
+          ))}
+        </div>
+        <div className="mt-auto flex items-center gap-2 rounded-md p-2">
+          <Skeleton className="size-8 shrink-0 rounded-full" />
+          <div className="grid flex-1 gap-1.5">
+            <Skeleton className="h-3 w-24 rounded-sm" />
+            <Skeleton className="h-2.5 w-32 rounded-sm" />
+          </div>
+        </div>
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4 lg:px-6">
+          <Skeleton className="size-7 rounded-md md:hidden" />
+          <Skeleton className="h-5 w-36" />
+          <div className="ms-auto flex items-center gap-2">
+            <Skeleton className="size-8 rounded-full" />
+          </div>
+        </header>
+        <main className="flex-1 space-y-6 p-4 lg:p-6">
+          <div className="flex items-center justify-between gap-3">
+            <Skeleton className="h-7 w-44" />
+            <Skeleton className="h-9 w-28 rounded-lg" />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-24 w-full rounded-xl" />
+            ))}
+          </div>
+          <Skeleton className="h-72 w-full rounded-xl" />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+/** Route-aware skeleton while lazy pages resolve and the session gate checks. */
+export function RouteLoading() {
+  const path =
+    typeof location === "undefined"
+      ? ""
+      : location.pathname.replace(/\/+$/, "").replace(/^\/chat(?=\/|$)/, "") || "/";
+  const authRoute = path === "/login" || path === "/setup";
+  return authRoute ? <AuthLoadingSkeleton /> : <AppLoadingSkeleton />;
+}
+
 /**
  * The gate both pages share.
  *
@@ -168,7 +262,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
     };
   }, [isAuthenticated]);
 
-  if (verdict === "checking") return null;
+  if (verdict === "checking") return <RouteLoading />;
   if (verdict === "out") return <HardRedirect to={loginPath()} />;
   return <>{children}</>;
 }

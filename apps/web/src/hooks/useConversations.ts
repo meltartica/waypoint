@@ -3,8 +3,6 @@ import api from "../lib/api";
 import { writeCachedConversation } from "../lib/conversation-cache";
 
 /**
- * Conversations and saved prompts.
- *
  * The chat page already streams its own responses over `fetch` rather than
  * axios, because SSE needs the raw body. Everything NON-streaming goes through
  * the shared axios client, so auth headers and 401 handling stay in one place.
@@ -88,14 +86,6 @@ export interface ConversationDetail extends ConversationSummary {
   lastRun?: LastRun | null;
 }
 
-export interface SavedPrompt {
-  id: string;
-  title: string;
-  body: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
 /** A message as the chat sends it for storage. */
 export interface OutgoingMessage {
   role: "user" | "assistant";
@@ -110,7 +100,7 @@ export interface OutgoingMessage {
   ttftMs?: number;
 }
 
-// ─── Conversations ─────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────
 
 /**
  * The conversation list, optionally filtered by a search term.
@@ -305,28 +295,4 @@ export function useDeleteFolder() {
   });
 }
 
-// ─── Saved prompts ─────────────────────────────────────────────────
-
-export function useSavedPrompts() {
-  return useQuery({
-    queryKey: ["saved-prompts"],
-    queryFn: () => api.get("/conversations/prompts/all").then((r) => r.data.data as SavedPrompt[]),
-  });
-}
-
-export function useCreatePrompt() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (data: { title: string; body: string }) =>
-      api.post("/conversations/prompts/all", data).then((r) => r.data.data as SavedPrompt),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["saved-prompts"] }),
-  });
-}
-
-export function useDeletePrompt() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.delete(`/conversations/prompts/${id}`).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["saved-prompts"] }),
-  });
-}
+// ─────────────────────────────────────────────────────────────────

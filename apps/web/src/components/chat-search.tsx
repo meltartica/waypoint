@@ -305,7 +305,7 @@ export function ChatSearchDialog({
         over the rendered text, which would hide a row the server matched on a word in a message body
         that the snippet happens to have trimmed.
       */}
-      <CommandList className="max-h-[50dvh]">
+      <CommandList className="max-h-[50dvh] max-md:max-h-none! max-md:min-h-0 max-md:flex-1">
         {/*
           The filters are items, not chips above the field: the palette is keyboard-driven, and an item
           is reachable with the arrow keys like every row below it. Only the kinds actually present are

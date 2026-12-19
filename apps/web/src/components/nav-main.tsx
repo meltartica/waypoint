@@ -7,7 +7,9 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar"
+import { cn } from "@/lib/utils"
 
 export type NavMainItem = {
   title: string
@@ -46,34 +48,65 @@ function isCurrent(pathname: string, url: string) {
  */
 export function NavMain({ label, items }: { label: string; items: NavMainItem[] }) {
   const { pathname } = useLocation()
+  const { isMobile, setOpenMobile } = useSidebar()
 
   return (
     <SidebarGroup>
       <SidebarGroupLabel>{label}</SidebarGroupLabel>
       <SidebarGroupContent>
-        <SidebarMenu>
-          {items.map((item) => {
-            const active = isCurrent(pathname, item.url)
-            return (
-              <SidebarMenuItem key={item.title}>
-                <SidebarMenuButton
-                  tooltip={item.title}
-                  isActive={active}
-                  /*
-                   * `isActive` is the visual state; this is the one assistive
-                   * tech reads. Without it the highlight is a colour and nothing
-                   * more, which is the whole of the information it carries.
-                   */
+        {isMobile ? (
+          <div className="grid grid-cols-3 gap-2">
+            {items.map((item) => {
+              const active = isCurrent(pathname, item.url)
+              return (
+                <Link
+                  key={item.title}
+                  to={item.url}
                   aria-current={active ? "page" : undefined}
-                  render={<Link to={item.url} />}
+                  onClick={() => setOpenMobile(false)}
+                  className={cn(
+                    "flex min-h-20 touch-manipulation flex-col items-center justify-center gap-2 rounded-xl border border-border/60 bg-muted p-3 text-center text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-accent",
+                    active && "border-ring bg-accent text-accent-foreground",
+                  )}
                 >
-                  {item.icon}
-                  <span>{item.title}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )
-          })}
-        </SidebarMenu>
+                  <span
+                    className={cn(
+                      "text-muted-foreground [&_svg]:size-6",
+                      active && "text-foreground",
+                    )}
+                  >
+                    {item.icon}
+                  </span>
+                  <span className="leading-tight">{item.title}</span>
+                </Link>
+              )
+            })}
+          </div>
+        ) : (
+          <SidebarMenu>
+            {items.map((item) => {
+              const active = isCurrent(pathname, item.url)
+              return (
+                <SidebarMenuItem key={item.title}>
+                  <SidebarMenuButton
+                    tooltip={item.title}
+                    isActive={active}
+                    /*
+                     * `isActive` is the visual state; this is the one assistive
+                     * tech reads. Without it the highlight is a colour and nothing
+                     * more, which is the whole of the information it carries.
+                     */
+                    aria-current={active ? "page" : undefined}
+                    render={<Link to={item.url} />}
+                  >
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )
+            })}
+          </SidebarMenu>
+        )}
       </SidebarGroupContent>
     </SidebarGroup>
   )

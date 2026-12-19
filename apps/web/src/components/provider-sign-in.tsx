@@ -142,7 +142,6 @@ export function ProviderSignIn({ provider, onSignedIn }: { provider: string; onS
   return (
     <Button
       type="button"
-      variant="outline"
       className="w-full"
       disabled={start.isPending}
       onClick={() => start.mutate()}

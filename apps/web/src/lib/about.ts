@@ -32,6 +32,7 @@ export const MODEL_GROUPS: ModelGroup[] = [
       { name: "DeepSeek V4 Flash", mark: "DeepSeek" },
       { name: "DeepSeek V4.1 Flash", mark: "DeepSeek" },
       { name: "DeepSeek V4.1 Flash 1017", mark: "DeepSeek" },
+      { name: "DeepSeek V4.1 Flash 1214", mark: "DeepSeek" },
     ],
   },
   {
@@ -49,6 +50,7 @@ export const MODEL_GROUPS: ModelGroup[] = [
     models: [
       { name: "Muse Spark 1.3", mark: "Meta" },
       { name: "Muse Spark 1.2 Contributor", mark: "Meta" },
+      { name: "Muse Ember 1.1", mark: "Meta" },
     ],
   },
   {

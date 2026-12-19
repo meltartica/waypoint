@@ -61,6 +61,70 @@ function HealthDot({ accounts }: { accounts: any[] | undefined }) {
  * models.dev's for a catalogue provider, and the id sits under the label because it is what an
  * account stores and what the URL path holds.
  */
+function PinButton({
+  provider,
+  isPinned,
+  onTogglePin,
+}: {
+  provider: any
+  isPinned: boolean
+  onTogglePin: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onTogglePin()
+      }}
+      title={isPinned ? "Unpin" : "Pin to the top"}
+      aria-label={isPinned ? `Unpin ${provider.label}` : `Pin ${provider.label}`}
+      aria-pressed={isPinned}
+      className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+    >
+      <Pin className={`size-3.5 ${isPinned ? "fill-current" : ""}`} />
+    </button>
+  )
+}
+
+/** The compact provider row used by the A–Z catalogue and narrow provider sections. */
+function ProviderCompactRow({
+  provider,
+  pinned,
+  onTogglePin,
+}: {
+  provider: any
+  pinned?: boolean
+  onTogglePin?: () => void
+}) {
+  const isPinned = pinned ?? provider.pinned === true
+  return (
+    <Link
+      to={`/providers/${provider.urlName}`}
+      className="flex items-center gap-3 px-3 py-2 transition-colors hover:bg-accent/40"
+    >
+      <img
+        src={providerLogos[provider.urlName] ?? remoteLogo(provider.urlName)}
+        alt=""
+        className="size-4 shrink-0 object-contain dark:grayscale dark:brightness-0 dark:invert"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{provider.label}</p>
+        <p className="truncate text-[11px] text-muted-foreground">
+          {provider.name}
+          {provider.defaultEndpoint ? ` · ${provider.defaultEndpoint}` : " · endpoint required"}
+        </p>
+      </div>
+      {onTogglePin ? (
+        <PinButton provider={provider} isPinned={isPinned} onTogglePin={onTogglePin} />
+      ) : null}
+      <HealthDot accounts={provider.accounts} />
+      <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+    </Link>
+  )
+}
+
 function ProviderCard({
   provider,
   pinned,
@@ -73,40 +137,32 @@ function ProviderCard({
 }) {
   const isPinned = pinned ?? provider.pinned === true
   return (
-    <Link to={`/providers/${provider.urlName}`}>
-      <Card className="h-full hover:border-primary/50 transition-colors cursor-pointer group">
-        <CardHeader className="flex flex-row items-center gap-3 space-y-0">
-          <img
-            src={providerLogos[provider.urlName] ?? remoteLogo(provider.urlName)}
-            alt=""
-            className="h-5 w-5 shrink-0 object-contain dark:grayscale dark:brightness-0 dark:invert"
-          />
-          <div className="min-w-0 flex-1">
-            <CardTitle className="truncate text-base">{provider.label}</CardTitle>
-            <p className="truncate font-mono text-[11px] text-muted-foreground">{provider.name}</p>
-          </div>
-          <HealthDot accounts={provider.accounts} />
-          {/* Inside the Link, so the click has to be stopped: pinning is not navigating. */}
-          {onTogglePin ? (
-            <button
-              type="button"
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                onTogglePin()
-              }}
-              title={isPinned ? "Unpin" : "Pin to the top"}
-              aria-label={isPinned ? `Unpin ${provider.label}` : `Pin ${provider.label}`}
-              aria-pressed={isPinned}
-              className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <Pin className={`size-3.5 ${isPinned ? "fill-current" : ""}`} />
-            </button>
-          ) : null}
-          <ChevronRight size={16} className="shrink-0 text-muted-foreground group-hover:text-foreground transition-colors" />
-        </CardHeader>
-      </Card>
-    </Link>
+    <div className="h-full">
+      <div className="md:hidden">
+        <ProviderCompactRow provider={provider} pinned={isPinned} onTogglePin={onTogglePin} />
+      </div>
+      <Link to={`/providers/${provider.urlName}`} className="hidden h-full md:block">
+        <Card className="h-full hover:border-primary/50 transition-colors cursor-pointer group">
+          <CardHeader className="flex flex-row items-center gap-3 space-y-0">
+            <img
+              src={providerLogos[provider.urlName] ?? remoteLogo(provider.urlName)}
+              alt=""
+              className="h-5 w-5 shrink-0 object-contain dark:grayscale dark:brightness-0 dark:invert"
+            />
+            <div className="min-w-0 flex-1">
+              <CardTitle className="truncate text-base">{provider.label}</CardTitle>
+              <p className="truncate font-mono text-[11px] text-muted-foreground">{provider.name}</p>
+            </div>
+            <HealthDot accounts={provider.accounts} />
+            {/* Inside the Link, so the click has to be stopped: pinning is not navigating. */}
+            {onTogglePin ? (
+              <PinButton provider={provider} isPinned={isPinned} onTogglePin={onTogglePin} />
+            ) : null}
+            <ChevronRight size={16} className="shrink-0 text-muted-foreground group-hover:text-foreground transition-colors" />
+          </CardHeader>
+        </Card>
+      </Link>
+    </div>
   )
 }
 
@@ -257,6 +313,8 @@ export default function Providers() {
     return () => ro.disconnect()
   }, [])
   const gridCols = ["grid-cols-1", "grid-cols-2", "grid-cols-3", "grid-cols-4", "grid-cols-5"][cols - 1]
+  // One compact list on a phone (same rows as the A–Z tail), the card grid on wider screens.
+  const providerGrid = `grid max-md:grid-cols-1! ${gridCols} gap-0 divide-y divide-border overflow-hidden rounded-xl border bg-card md:gap-4 md:divide-y-0 md:overflow-visible md:rounded-none md:border-0 md:bg-transparent`
 
   return (
     <div ref={gridRef}>
@@ -363,8 +421,9 @@ export default function Providers() {
         <>
           {/*
             Configured first: the page's first question is "what am I already running". Then the
-            starting grid, then the tail. Every group uses the SAME card, so a provider does not
-            change size because of which list it landed in - and `space-y-8` spaces the groups, so a
+            starting grid, then the tail. Desktop cards share one shape; on a phone the first
+            groups collapse into the same compact rows as the A–Z tail, so a provider never changes
+            size because of which list it landed in - and `space-y-8` spaces the groups, so a
             section cannot end up hugging the one above it because it was the one that forgot `mt`.
           */}
           <div className="space-y-8">
@@ -374,7 +433,7 @@ export default function Providers() {
                 <Pin className="size-3.5 text-muted-foreground" />
                 Pinned
               </h2>
-              <div className={`grid ${gridCols} gap-4`}>
+              <div className={providerGrid}>
                 {pinnedProviders
                   .filter((provider) => providerMatches(provider))
                   .map((provider) => (
@@ -392,7 +451,7 @@ export default function Providers() {
           {filteredConnected.length > 0 && (filters.size === 0 || filters.has("configured")) ? (
             <section>
               <h2 className="mb-2 text-sm font-medium">Configured</h2>
-              <div className={`grid ${gridCols} gap-4`}>
+              <div className={providerGrid}>
                 {filteredConnected.map((provider: any) => (
                   <ProviderCard key={provider.name} provider={provider} onTogglePin={() => togglePin(provider.name)} />
                 ))}
@@ -403,7 +462,7 @@ export default function Providers() {
           {filteredPersonal.length > 0 && (filters.size === 0 || filters.has("personal")) ? (
             <section className="mt-8">
               <h2 className="mb-2 text-sm font-medium">Personal</h2>
-              <div className={`grid ${gridCols} gap-4`}>
+              <div className={providerGrid}>
                 {filteredPersonal.map((provider: any) => (
                   <ProviderCard key={provider.name} provider={provider} onTogglePin={() => togglePin(provider.name)} />
                 ))}
@@ -433,40 +492,11 @@ export default function Providers() {
               </h2>
               <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
                 {group.rows.map((provider: any) => (
-                  <Link
+                  <ProviderCompactRow
                     key={provider.name}
-                    to={`/providers/${provider.urlName}`}
-                    className="flex items-center gap-3 px-3 py-2 transition-colors hover:bg-accent/40"
-                  >
-                    <img
-                      src={providerLogos[provider.urlName] ?? remoteLogo(provider.urlName)}
-                      alt=""
-                      className="size-4 shrink-0 object-contain dark:grayscale dark:brightness-0 dark:invert"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{provider.label}</p>
-                      <p className="truncate text-[11px] text-muted-foreground">
-                        {provider.name}
-                        {provider.defaultEndpoint ? ` · ${provider.defaultEndpoint}` : " · endpoint required"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        togglePin(provider.name)
-                      }}
-                      title={provider.pinned ? "Unpin" : "Pin to the top"}
-                      aria-label={provider.pinned ? `Unpin ${provider.label}` : `Pin ${provider.label}`}
-                      aria-pressed={provider.pinned === true}
-                      className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <Pin className={`size-3.5 ${provider.pinned ? "fill-current" : ""}`} />
-                    </button>
-                    <HealthDot accounts={provider.accounts} />
-                    <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
-                  </Link>
+                    provider={provider}
+                    onTogglePin={() => togglePin(provider.name)}
+                  />
                 ))}
               </div>
             </div>

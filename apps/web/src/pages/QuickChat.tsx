@@ -59,13 +59,6 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
 import { Badge } from "@/components/ui/badge"
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Brain, ChevronDown, ChevronRight, Sparkles } from "lucide-react"
 import {
@@ -124,7 +117,6 @@ import {
   Paperclip,
   Plus,
   X,
-  Slash,
   BookMarked,
   MessageSquarePlus,
   Settings2,
@@ -187,8 +179,6 @@ import {
   useAppendMessages,
   useConversation,
   useCreateConversation,
-  useCreatePrompt,
-  useSavedPrompts,
   useUpdateConversation,
   type OutgoingMessage,
 } from "@/hooks/useConversations"
@@ -450,8 +440,6 @@ const SLASH_COMMANDS: SlashCommand[] = [
  *
  * Each entry is a real gap in the current feature set rather than a wish list:
  *  - **Edit / regenerate** — the transcript is append-only today.
- *  - **Prompt variables** — saved prompts paste verbatim, so one prompt cannot
- *    serve several cases.
  *  - **Branching** — regenerating from an earlier turn needs a tree; the flat
  *    `conversation_messages` table deliberately does not model one yet.
  *  - **Search history** — the sidebar groups by date but cannot find a thread by
@@ -465,7 +453,6 @@ const SLASH_COMMANDS: SlashCommand[] = [
  */
 const COMING_SOON: { title: string; description: string }[] = [
   { title: "Edit and regenerate", description: "Change an earlier message, or re-run the last reply" },
-  { title: "Prompt variables", description: "One saved prompt with placeholders for many cases" },
   { title: "Conversation branching", description: "Explore another direction without losing the first" },
   { title: "Search history", description: "Find an old conversation by what was said in it" },
   { title: "Share a conversation", description: "Hand a thread to a colleague with a link" },
@@ -1672,181 +1659,14 @@ function ModelMenu({
 }
 
 /**
- * The "+" control: three attach tiles and the saved prompts.
- *
- * A popover on a desktop and a drawer on a phone, like Model and Tools. The
- * tiles are square cards with the icon above its label - Gallery, Camera, File -
- * because they are three ways to hand the model something, not a menu of
- * commands. Saved prompts live in their own card below them: they are a
- * different kind of thing (text you wrote earlier) and mixing the two in one
- * list is what made the old menu read as a wall of rows.
+ * The composer's attachment and context control: one ring-wrapped plus button
+ * opens a single panel carrying the Gallery/Camera/File tiles and the context
+ * breakdown (system prompt, tools, messages, and this conversation's tokens).
  */
-function PlusMenu({
+function ComposerMenu({
   onPickGallery,
   onPickCamera,
   onPickFile,
-  prompts,
-  onInsertPrompt,
-  onSavePrompt,
-}: {
-  onPickGallery: () => void
-  onPickCamera: () => void
-  onPickFile: () => void
-  prompts: { id: string; title: string; body: string }[]
-  onInsertPrompt: (body: string) => void
-  onSavePrompt: () => void
-}) {
-  const isMobile = useIsMobile()
-
-  const tiles = [
-    { key: "gallery", label: "Gallery", icon: <Image className="size-6" />, onClick: onPickGallery },
-    { key: "camera", label: "Camera", icon: <Camera className="size-6" />, onClick: onPickCamera },
-    { key: "file", label: "File", icon: <FileText className="size-6" />, onClick: onPickFile },
-  ]
-
-  const body = (
-    <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-3 gap-2">
-        {tiles.map((tile) => (
-          <button
-            key={tile.key}
-            type="button"
-            onClick={tile.onClick}
-            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/60 bg-muted p-3 text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            <span className="text-muted-foreground">{tile.icon}</span>
-            {tile.label}
-          </button>
-        ))}
-      </div>
-
-      {/*
-        A section, not a second card.
-        
-        The prompts used to sit in their own bordered, tinted box inside the popover - a
-        card within a card, with an all-caps label, for what is three more rows of the same
-        thing the tiles above are. A rule and a heading separate it just as clearly without
-        asking the eye to parse a nested frame, and the rows are the app's ordinary
-        list-row: icon, title, hover.
-      */}
-      <div className="pt-2">
-        <div className="mb-1 px-1.5 text-sm font-semibold text-foreground">Saved prompts</div>
-
-        {prompts.length === 0 ? (
-          /*
-            The app's ordinary empty state, at this popover's scale.
-            
-            It was one grey sentence ("Nothing saved yet."), which is the shape every other
-            list in this app stopped using: a dashed frame, an icon, a title and one line that
-            says what the thing is FOR. `py-6` and no `EmptyContent` because the action - save
-            the current text - is the row directly below, and a button inside the dashed box
-            would duplicate it two lines later.
-          */
-          <Empty className="w-full border py-6">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Bookmark className="size-4" />
-              </EmptyMedia>
-              <EmptyTitle className="text-sm">No saved prompts</EmptyTitle>
-              <EmptyDescription className="text-xs">
-                Save text you retype often, then insert it with one click.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <ScrollArea viewportStyle={{ maxHeight: "10rem" }}>
-            <div className="flex flex-col">
-              {prompts.map((prompt) => (
-                <button
-                  key={prompt.id}
-                  type="button"
-                  onClick={() => onInsertPrompt(prompt.body)}
-                  title={prompt.body.slice(0, 120)}
-                  className="flex items-center gap-2 rounded-md px-1.5 py-1.5 text-start text-xs transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <Bookmark className="size-3 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{prompt.title}</span>
-                </button>
-              ))}
-            </div>
-          </ScrollArea>
-        )}
-
-        {/*
-          A button, not a sentence.
-          
-          "Save current text as a prompt" was a full-width row of running prose, so the eye read
-          it as help text rather than as something to press, and it wrapped in the popover at
-          the default width. "Save as prompt" beside the same plus glyph in the header says the
-          same thing in two words and matches the section's own row height.
-        */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onSavePrompt}
-          className="mt-1 w-full justify-start gap-2 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-        >
-          <Plus className="size-3 shrink-0" />
-          Save as prompt
-        </Button>
-      </div>
-    </div>
-  )
-
-  const trigger = (
-    <InputGroupButton
-      type="button"
-      size="icon-sm"
-      variant="outline"
-      className="rounded-full"
-      aria-label="More actions"
-      title="Attach files and saved prompts"
-    />
-  )
-
-  if (isMobile) {
-    return (
-      <Drawer showSwipeHandle>
-        <DrawerTrigger render={trigger}>
-          <Plus />
-        </DrawerTrigger>
-        <DrawerContent>
-          <DrawerHeader>
-            <DrawerTitle>Attach</DrawerTitle>
-          </DrawerHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-10">{body}</div>
-        </DrawerContent>
-      </Drawer>
-    )
-  }
-
-  return (
-    <Popover>
-      <PopoverTrigger render={trigger}>
-        <Plus />
-      </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-80 p-3">
-        {body}
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-/**
- * The context panel: what the next message will send, and what this
- * conversation has used.
- *
- * The percentage and the ring are the same number the composer shows; the panel
- * adds the breakdown the composer has no room for. The system-prompt and tool
- * figures come from `GET /v1/chat/context` - the gateway assembles both, so it
- * is the only place that can count them - while the message figure is the
- * transcript's own sum.
- *
- * A popover on a desktop and a drawer on a phone, like the other composer
- * controls.
- */
-function ContextMenu({
   usedTokens,
   contextLimit,
   contextRatio,
@@ -1857,6 +1677,9 @@ function ContextMenu({
   tools,
   mcp,
 }: {
+  onPickGallery: () => void
+  onPickCamera: () => void
+  onPickFile: () => void
   usedTokens: number
   contextLimit: number
   contextRatio: number
@@ -1870,19 +1693,17 @@ function ContextMenu({
   const isMobile = useIsMobile()
   const [open, setOpen] = useState(false)
   const [parts, setParts] = useState<{ systemPromptTokens: number; toolTokens: number } | null>(null)
+  const toolKey = tools.join(",")
 
-  // Fetched on open, not on mount: the numbers depend on the toggles and change
-  // as the caller edits their knowledge and skills.
   useEffect(() => {
     if (!open) return
     let cancelled = false
     api
       .get("/v1/chat/context", {
-        params: { tools: tools.join(","), ...(mcp ? { mcp: "1" } : {}) },
+        params: { tools: toolKey, ...(mcp ? { mcp: "1" } : {}) },
       })
-      .then((res) => {
+      .then(({ data }) => {
         if (cancelled) return
-        const data = res.data?.data ?? {}
         setParts({
           systemPromptTokens: Number(data.systemPromptTokens ?? 0),
           toolTokens: Number(data.toolTokens ?? 0),
@@ -1894,14 +1715,38 @@ function ContextMenu({
     return () => {
       cancelled = true
     }
-  }, [open, tools.join(","), mcp])
+  }, [open, toolKey, mcp])
+
+  const tiles = [
+    { key: "gallery", label: "Gallery", icon: <Image className="size-6" />, onClick: onPickGallery },
+    { key: "camera", label: "Camera", icon: <Camera className="size-6" />, onClick: onPickCamera },
+    { key: "file", label: "File", icon: <FileText className="size-6" />, onClick: onPickFile },
+  ]
 
   const pct = contextLimit > 0 ? Math.round(contextRatio * 100) : null
+  const pctLabel =
+    contextLimit <= 0 ? "context unknown" : contextRatio > 0 && contextRatio < 0.01 ? "under 1%" : `${pct}%`
   const cacheHit = inputTokens > 0 ? Math.round((cacheReadTokens / inputTokens) * 100) : null
 
   const body = (
     <div className="flex flex-col gap-4">
-      {/* The window card: percentage, ring, and the breakdown line. */}
+      <div className="grid grid-cols-3 gap-2">
+        {tiles.map((tile) => (
+          <button
+            key={tile.key}
+            type="button"
+            onClick={() => {
+              setOpen(false)
+              tile.onClick()
+            }}
+            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/60 bg-muted p-3 text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <span className="text-muted-foreground">{tile.icon}</span>
+            {tile.label}
+          </button>
+        ))}
+      </div>
+
       <div className="rounded-xl border border-border/60 bg-muted p-4">
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -1929,11 +1774,6 @@ function ContextMenu({
             />
           </svg>
         </div>
-        {/*
-          What the next message sends, by source. The system prompt and the tool
-          definitions are the gateway's to count; the messages are this
-          transcript's own total.
-        */}
         <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span>
             System Prompt{" "}
@@ -1954,7 +1794,6 @@ function ContextMenu({
         </div>
       </div>
 
-      {/* This conversation's usage. */}
       <div>
         <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
           This conversation
@@ -1976,34 +1815,30 @@ function ContextMenu({
   )
 
   const trigger = (
-    <button
+    <InputGroupButton
       type="button"
-      aria-label="Context usage"
-      title="Context usage"
-      className="ms-auto flex items-center gap-1.5 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      size="icon-sm"
+      variant="outline"
+      className="relative ms-auto rounded-full"
+      aria-label={`Attach files or view context usage (${pctLabel})`}
+      title={`Attach files and context (${pctLabel})`}
     >
-      <svg viewBox="0 0 20 20" className="size-5 -rotate-90" aria-hidden="true">
-        <circle cx="10" cy="10" r="8" fill="none" strokeWidth="2.5" className="stroke-muted" />
+      <svg viewBox="0 0 28 28" className="absolute inset-0 size-full -rotate-90" aria-hidden="true">
+        <circle cx="14" cy="14" r="12" fill="none" strokeWidth="2" className="stroke-muted" />
         <circle
-          cx="10"
-          cy="10"
-          r="8"
+          cx="14"
+          cy="14"
+          r="12"
           fill="none"
-          strokeWidth="2.5"
+          strokeWidth="2"
           strokeLinecap="round"
-          className={contextTone}
           stroke="currentColor"
-          strokeDasharray={`${contextRatio * 50.27} 50.27`}
+          className={contextTone}
+          strokeDasharray={`${contextRatio * 75.4} 75.4`}
         />
       </svg>
-      <span className={cn("text-[11px] tabular-nums", contextTone)}>
-        {contextLimit > 0
-          ? contextRatio > 0 && contextRatio < 0.01
-            ? "<1%"
-            : `${pct}%`
-          : "-"}
-      </span>
-    </button>
+      <Plus className="relative size-3.5" />
+    </InputGroupButton>
   )
 
   if (isMobile) {
@@ -2012,7 +1847,7 @@ function ContextMenu({
         <DrawerTrigger render={trigger} />
         <DrawerContent>
           <DrawerHeader>
-            <DrawerTitle>Context</DrawerTitle>
+            <DrawerTitle>Attach & context</DrawerTitle>
           </DrawerHeader>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-10">{body}</div>
         </DrawerContent>
@@ -2023,7 +1858,7 @@ function ContextMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger render={trigger} />
-      <PopoverContent side="top" align="end" className="w-80 p-3">
+      <PopoverContent side="top" align="end" className="max-h-[min(75dvh,600px)] w-80 overflow-y-auto p-3">
         {body}
       </PopoverContent>
     </Popover>
@@ -2073,8 +1908,6 @@ export default function QuickChat() {
   const { data: conversation } = useConversation(conversationId)
   const createConversation = useCreateConversation()
   const appendMessages = useAppendMessages()
-  const { data: prompts } = useSavedPrompts()
-  const createPrompt = useCreatePrompt()
   const [settingsOpen, setSettingsOpen] = useState(false)
   /** The `/help` overlay. */
   const [showHelp, setShowHelp] = useState(false)
@@ -2795,7 +2628,7 @@ export default function QuickChat() {
         ...(files.length ? { attachments: fileSummaries } : {}),
         ...(assistantOnly ? { appendUser: false } : {}),
       })
-      const { runId, messageId, userMessageId: savedPromptId } = res.data.data as {
+      const { runId, messageId, userMessageId: persistedUserMessageId } = res.data.data as {
         runId: string
         messageId: string
         userMessageId: string | null
@@ -2804,7 +2637,7 @@ export default function QuickChat() {
       setMessages((prev) =>
         prev.map((m) => {
           if (m.id === pendingId) return { ...m, id: messageId }
-          if (savedPromptId && m.id === userMessageId) return { ...m, id: savedPromptId }
+          if (persistedUserMessageId && m.id === userMessageId) return { ...m, id: persistedUserMessageId }
           return m
         }),
       )
@@ -3366,27 +3199,6 @@ export default function QuickChat() {
                   }}
                 />
                 {/*
-                  The "+" control: attach tiles and saved prompts, in a popover
-                  on a desktop and a drawer on a phone.
-                */}
-                <PlusMenu
-                  onPickGallery={() => pickFile("image/*")}
-                  onPickCamera={() => pickFile("image/*", "environment")}
-                  onPickFile={() => pickFile("")}
-                  prompts={prompts ?? []}
-                  onInsertPrompt={(body) => setInput((prev) => (prev ? `${prev}\n\n${body}` : body))}
-                  onSavePrompt={() => {
-                    const body = input.trim()
-                    if (!body) {
-                      toast.error("Type the prompt in the composer first, then save it.")
-                      return
-                    }
-                    const title = body.length > 40 ? `${body.slice(0, 40)}…` : body
-                    createPrompt.mutate({ title, body })
-                  }}
-                />
-
-                {/*
                   Tools, as their own control beside the "+": a menu on a
                   desktop, a drawer on a phone.
                 */}
@@ -3422,10 +3234,13 @@ export default function QuickChat() {
                 />
 
                 {/*
-                  Context usage: the ring is the trigger, the panel behind it
-                  carries the breakdown.
+                  Attach tiles and context usage share one control: the plus sits
+                  inside the context ring, and the same panel carries both.
                 */}
-                <ContextMenu
+                <ComposerMenu
+                  onPickGallery={() => pickFile("image/*")}
+                  onPickCamera={() => pickFile("image/*", "environment")}
+                  onPickFile={() => pickFile("")}
                   usedTokens={usedTokens}
                   contextLimit={contextLimit}
                   contextRatio={contextRatio}

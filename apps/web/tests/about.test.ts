@@ -61,6 +61,8 @@ describe("MODEL_GROUPS", () => {
   test("lists the models this instance routes", () => {
     const names = MODEL_GROUPS.flatMap((group) => group.models.map((model) => model.name));
     expect(names).toContain("DeepSeek V4.1 Flash 1017");
+    expect(names).toContain("DeepSeek V4.1 Flash 1214");
+    expect(names).toContain("Muse Ember 1.1");
     expect(names).toContain("GLM 5.3");
     expect(names).toContain("GLM 5.3 Flash");
   });
@@ -74,6 +76,8 @@ describe("MODEL_GROUPS", () => {
       MODEL_GROUPS.map((group) => [group.company, group.models.map((model) => model.name)]),
     );
     expect(byCompany.DeepSeek).toContain("DeepSeek V4.1 Flash 1017");
+    expect(byCompany.DeepSeek).toContain("DeepSeek V4.1 Flash 1214");
+    expect(byCompany.Muse).toContain("Muse Ember 1.1");
     expect(byCompany.Zhipu).toContain("GLM 5.3");
     expect(byCompany.Zhipu).toContain("GLM 5.3 Flash");
     expect(byCompany.Zhipu).not.toContain("DeepSeek V4.1 Flash 1017");

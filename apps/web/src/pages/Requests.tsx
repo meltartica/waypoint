@@ -30,7 +30,7 @@ import { Section, SectionHeader } from "@/components/section";
 import { RequestDetailPanel } from "@/components/request-detail-panel";
 import { StatusBadge, statusTone } from "@/components/recent-request-rows";
 import type { RequestRow } from "@/lib/request-row";
-import { useRequests, type UsageRange } from "@/hooks/useApi";
+import { isCursorRequestPage, useRequests, type UsageRange } from "@/hooks/useApi";
 import { providerLabels, toUrlName } from "@/pages/Providers";
 
 const PAGE_SIZE = 25;
@@ -38,15 +38,42 @@ const PAGE_SIZE = 25;
 export default function Requests() {
   const [range, setRange] = useState<UsageRange>("days");
   const [page, setPage] = useState(1);
+  const [cursors, setCursors] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<RequestRow | null>(null);
+  const cursor = cursors.length > 0 ? cursors[cursors.length - 1] : undefined;
 
-  const { data, isLoading, isError } = useRequests(range, page, PAGE_SIZE);
+  const { data, isLoading, isError, isFetching } = useRequests(range, page, PAGE_SIZE, cursor);
+  const cursorMode = isCursorRequestPage(data);
   const rows = ((data?.items ?? []) as RequestRow[]).filter(
     (row) => row.provider && row.provider !== "unknown",
   );
   const total: number = data?.total ?? 0;
+  const totalCapped = Boolean(data?.totalCapped);
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const activePage = cursorMode ? cursors.length + 1 : page;
+  const hasPrev = cursorMode ? cursors.length > 0 : page > 1;
+  const hasNext = cursorMode ? Boolean(data?.nextCursor) : page < pages;
+
+  function changeRange(next: UsageRange) {
+    setRange(next);
+    setPage(1);
+    setCursors([]);
+  }
+
+  function goPrev() {
+    if (cursorMode) setCursors((stack) => stack.slice(0, -1));
+    else setPage((n) => Math.max(1, n - 1));
+  }
+
+  function goNext() {
+    if (cursorMode) {
+      const next: string | null | undefined = data?.nextCursor;
+      if (next) setCursors((stack) => [...stack, next]);
+    } else {
+      setPage((n) => Math.min(pages, n + 1));
+    }
+  }
 
   /*
    * Search is client-side on the page's own rows. The API's list endpoint pages the newest N in a
@@ -68,14 +95,20 @@ export default function Requests() {
     <div className="w-full space-y-6">
       <PageHeaderActions>
         <div className="hidden items-center gap-2 sm:flex">
-          <RangeSelector value={range} onChange={(next) => { setRange(next); setPage(1); }} />
+          <RangeSelector value={range} onChange={changeRange} />
         </div>
       </PageHeaderActions>
 
       <Section>
         <SectionHeader
           title="Requests"
-          meta={total > 0 ? `${total} in range` : undefined}
+          meta={
+            total > 0
+              ? totalCapped
+                ? `${total}+ in range`
+                : `${total} in range`
+              : undefined
+          }
           actions={
             <div className="relative w-full max-w-56">
               <Input
@@ -91,7 +124,7 @@ export default function Requests() {
 
         {/* The phone's range control: the header slot is where the page name lives. */}
         <div className="flex items-center gap-2 sm:hidden">
-          <RangeSelector value={range} onChange={(next) => { setRange(next); setPage(1); }} />
+          <RangeSelector value={range} onChange={changeRange} />
         </div>
 
         {isError ? (
@@ -154,20 +187,25 @@ export default function Requests() {
           </div>
         )}
 
-        {pages > 1 ? (
+        {hasPrev || hasNext ? (
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-xs text-muted-foreground tabular-nums">
-              Page {page} of {pages}
+              {cursorMode ? `Page ${activePage}` : `Page ${activePage} of ${pages}`}
             </span>
             <div className="flex items-center gap-1">
-              <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((n) => n - 1)}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!hasPrev || isFetching}
+                onClick={goPrev}
+              >
                 Previous
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={page >= pages}
-                onClick={() => setPage((n) => n + 1)}
+                disabled={!hasNext || isFetching}
+                onClick={goNext}
               >
                 Next
               </Button>

@@ -6,7 +6,9 @@ import { Link } from "react-router-dom"
 import { NavMain, type NavMainItem } from "@/components/nav-main"
 import { NavSecondary, type NavSecondaryItem } from "@/components/nav-secondary"
 import { NavUser } from "@/components/nav-user"
+import { ConsoleSearchDialog, type ConsoleSearchPage } from "@/components/console-search"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { useMe } from "@/hooks/useApi"
 import { documentUrl } from "@/lib/origins"
 import { leaveDocument } from "@/boot"
@@ -35,6 +37,11 @@ import {
   BellIcon,
   ScrollTextIcon,
   SettingsIcon,
+  SearchIcon,
+  KeyIcon,
+  CircleUserRoundIcon,
+  SparklesIcon,
+  PanelLeftCloseIcon,
 } from "lucide-react"
 
 type NavItem = {
@@ -202,7 +209,8 @@ export function AppSidebar({
   onOpenAbout: () => void
 }) {
   const { data: me } = useMe()
-  const { setOpenMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
+  const [searchOpen, setSearchOpen] = React.useState(false)
   const user = {
     name: me?.name ?? "Waypoint User",
     email: me?.email ?? "user@example.com",
@@ -246,11 +254,54 @@ export function AppSidebar({
         : { title: item.title, url: item.url, icon: item.icon },
     )
 
+  const extraSearchPages: (ConsoleSearchPage & { permission?: string })[] = [
+    {
+      title: "Personalization",
+      url: "/personalization",
+      icon: <SparklesIcon />,
+      group: "Account",
+    },
+    {
+      title: "API Keys",
+      url: "/settings/keys",
+      icon: <KeyIcon />,
+      permission: "keys.view",
+      group: "Account",
+    },
+    {
+      title: "Account",
+      url: "/account",
+      icon: <CircleUserRoundIcon />,
+      group: "Account",
+    },
+  ]
+  const searchPages: ConsoleSearchPage[] = [
+    ...navGroups.flatMap((group) =>
+      group.items.map((item) => ({
+        title: item.title,
+        url: item.url,
+        icon: item.icon,
+        group: group.label,
+      })),
+    ),
+    ...extraSearchPages.filter(
+      (item) => !item.permission || hasPermission(me?.permissions ?? [], item.permission),
+    ),
+  ]
+
+  /* Search is a dialog over the page, so on a phone the full-screen sheet has to
+   * close first or it sits above the dialog the user just opened. */
+  const openSearch = () => {
+    setOpenMobile(false)
+    setSearchOpen(true)
+  }
+
   return (
-    <Sidebar collapsible="offcanvas" {...props}>
+    <>
+      <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
         <SidebarMenu>
-          <SidebarMenuItem>
+          <SidebarMenuItem className="flex items-center gap-1">
             <SidebarMenuButton
               size="lg"
               className="data-[slot=sidebar-menu-button]:p-1.5!"
@@ -266,6 +317,30 @@ export function AppSidebar({
                 Console
               </Badge>
             </SidebarMenuButton>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 max-md:size-10"
+              aria-label="Search console"
+              title="Search pages, providers and settings"
+              onClick={openSearch}
+            >
+              <SearchIcon className="size-4 max-md:size-5" />
+            </Button>
+            {isMobile ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0 max-md:size-10"
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar"
+                onClick={() => setOpenMobile(false)}
+              >
+                <PanelLeftCloseIcon className="size-4 max-md:size-5" />
+              </Button>
+            ) : null}
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
@@ -278,6 +353,12 @@ export function AppSidebar({
       <SidebarFooter>
         <NavUser user={user} />
       </SidebarFooter>
-    </Sidebar>
+      </Sidebar>
+      <ConsoleSearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        pages={searchPages}
+      />
+    </>
   )
 }

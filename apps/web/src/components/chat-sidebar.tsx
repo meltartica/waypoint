@@ -2,7 +2,13 @@
 
 import * as React from "react"
 import { Link, useNavigate } from "react-router-dom"
-import { ArchiveIcon, ArrowLeftIcon, SearchIcon, ZapIcon } from "lucide-react"
+import {
+  ArchiveIcon,
+  ArrowLeftIcon,
+  PanelLeftCloseIcon,
+  SearchIcon,
+  ZapIcon,
+} from "lucide-react"
 
 import { ChatHistory } from "@/components/chat-history"
 import { ChatSearchDialog } from "@/components/chat-search"
@@ -194,14 +200,27 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="shrink-0"
+                className="shrink-0 max-md:size-10"
                 aria-label="Search"
                 title="Search chats, messages and documents"
                 onClick={openSearch}
               >
-                <SearchIcon className="size-4" />
+                <SearchIcon className="size-4 max-md:size-5" />
               </Button>
             )}
+            {isMobile ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0 max-md:size-10"
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar"
+                onClick={() => setOpenMobile(false)}
+              >
+                <PanelLeftCloseIcon className="size-4 max-md:size-5" />
+              </Button>
+            ) : null}
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>

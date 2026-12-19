@@ -9,6 +9,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/ui/sidebar"
 
 export type NavSecondaryItem = {
@@ -38,6 +39,8 @@ export function NavSecondary({
 }: {
   items: NavSecondaryItem[]
 } & React.ComponentPropsWithoutRef<typeof SidebarGroup>) {
+  const { setOpenMobile } = useSidebar()
+  const close = () => setOpenMobile(false)
   return (
     <SidebarGroup {...props}>
       <SidebarGroupContent>
@@ -47,7 +50,13 @@ export function NavSecondary({
               {item.onSelect ? (
                 // The item opens a dialog, so it is a button, not a link: an
                 // anchor with href="#" would also push a history entry.
-                <SidebarMenuButton onClick={item.onSelect}>
+                <SidebarMenuButton
+                  className="max-md:min-h-10"
+                  onClick={() => {
+                    item.onSelect?.()
+                    close()
+                  }}
+                >
                   {item.icon}
                   <span>{item.title}</span>
                 </SidebarMenuButton>
@@ -59,13 +68,25 @@ export function NavSecondary({
                 // entry is relative in a single-origin development run.
                 isAbsolute(item.url) ? (
                   <SidebarMenuButton
-                    render={<a href={item.url} onClick={item.onNavigate} />}
+                    className="max-md:min-h-10"
+                    render={
+                      <a
+                        href={item.url}
+                        onClick={(event) => {
+                          item.onNavigate?.(event)
+                          close()
+                        }}
+                      />
+                    }
                   >
                     {item.icon}
                     <span>{item.title}</span>
                   </SidebarMenuButton>
                 ) : (
-                  <SidebarMenuButton render={<Link to={item.url} />}>
+                  <SidebarMenuButton
+                    className="max-md:min-h-10"
+                    render={<Link to={item.url} onClick={close} />}
+                  >
                     {item.icon}
                     <span>{item.title}</span>
                   </SidebarMenuButton>

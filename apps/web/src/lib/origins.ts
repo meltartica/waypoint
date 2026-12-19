@@ -19,9 +19,10 @@
  *    behaviour both documents had before they were split.
  *
  * 2. A document that is redirected to `/login` has to mean ITS OWN login page.
- *    Each origin has one, with its own session - there is no "sign in once and
- *    both work", because sharing the token is the exact thing the split
- *    removes.
+ *    Each origin has one and its own localStorage. With `AUTH_COOKIE_DOMAIN` set
+ *    to the shared parent (`.wincs.dev`), the console's HTTP-only refresh cookie
+ *    reaches chat too, so `RequireAuth` asks `/auth/refresh` once and lands
+ *    signed in without a second login.
  */
 
 /** The two documents. One bundle each, one origin each. */
@@ -226,9 +227,10 @@ export function homePath(): string {
 /**
  * This document's own login page.
  *
- * `/login` exists in both, each with its own session, and reads the same on both
- * because the path is the same string - a `loginPath()` that returned different
- * paths per shell would be a bug waiting for the first shared component.
+ * `/login` exists in both, and reads the same on both because the path is the
+ * same string - a `loginPath()` that returned different paths per shell would
+ * be a bug waiting for the first shared component. A shared parent-domain
+ * refresh cookie means a session started in one shell opens the other too.
  */
 export function loginPath(): string {
   return "/login";

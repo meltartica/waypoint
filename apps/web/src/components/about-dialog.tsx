@@ -65,25 +65,25 @@ const CREDITS = [
     name: "models.dev",
     mark: "models.dev",
     href: "https://models.dev",
-    note: "model pricing and capability data",
+    note: "Model pricing, metadata, and logos",
   },
   {
     name: "Lobe Icons",
     mark: "LobeHub",
     href: "https://lobehub.com/icons",
-    note: "the brand icons in this dialog",
+    note: "Provider and model icons",
   },
   {
     name: "shadcn/ui",
     mark: "shadcn/ui",
     href: "https://ui.shadcn.com",
-    note: "the components in this dashboard",
+    note: "Console and chat UI components",
   },
   {
     name: "OmniRoute",
     mark: "OmniRoute",
     href: "https://github.com/diegosouzapw/OmniRoute",
-    note: "the provider layers it was researched against",
+    note: "Provider, OAuth, and quota reference",
   },
 ]
 

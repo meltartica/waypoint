@@ -1,6 +1,6 @@
 /**
- * Both shells have a real shadcn `Button` for entering chat: the console's header CTA and the chat
- * sidebar's New chat stay on the same component, so their scale and states match.
+ * The chat shell's sidebar CTA uses the standard shadcn `Button`; the console
+ * header no longer carries a Chat button (chat is reachable from the sidebar).
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -9,10 +9,10 @@ const consoleLayout = readFileSync("apps/web/src/components/console-layout.tsx",
 const chatHistory = readFileSync("apps/web/src/components/chat-history.tsx", "utf8");
 
 describe("chat entry buttons", () => {
-  test("the console header uses a shadcn Button and the leave transition", () => {
-    expect(consoleLayout).toContain("<Button");
-    expect(consoleLayout).toContain('leaveDocument(documentUrl("chat", "/"))');
-    expect(consoleLayout).toContain("MessagesSquareIcon");
+  test("the console header has no Chat button", () => {
+    expect(consoleLayout).not.toContain("MessagesSquareIcon");
+    expect(consoleLayout).not.toContain('documentUrl("chat", "/")');
+    expect(consoleLayout).not.toContain("leaveDocument");
   });
 
   test("New chat is the standard shadcn button, not a custom secondary pill", () => {

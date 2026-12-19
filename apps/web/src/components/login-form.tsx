@@ -342,7 +342,7 @@ export function LoginForm({ className, ...props }: React.ComponentProps<"div">) 
             )}
             aria-hidden={hasEmail ? undefined : true}
           >
-            <div className="min-h-0 overflow-hidden">
+            <div className="min-h-0 overflow-hidden -m-1 p-1">
               <Field>
                 <FieldLabel htmlFor="password">Password</FieldLabel>
                 <Input

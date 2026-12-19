@@ -2,12 +2,12 @@ import { useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import api from "@/lib/api"
 import { Copy, Plus, MoreHorizontal, RefreshCw, Trash2, Edit, Key, AlertTriangle, Check } from "lucide-react"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { PageHeaderActions } from "@/components/page-header-actions"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
-import { ScrollArea } from "@/components/ui/scroll-area"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Field, FieldGroup, FieldLabel, FieldDescription, FieldSeparator } from "@/components/ui/field"
 import {
@@ -35,10 +35,13 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import {
-  createAppColumnHelper,
-  DataTable,
-  SortableHeader,
-} from "@/components/data-table"
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -51,13 +54,41 @@ import {
   useUpdateGatewayKey,
   useDeleteGatewayKey,
   useRotateGatewayKey,
-  useSetKeyGrace,
   type GatewayKey,
   type CreateGatewayKeyInput,
 } from "@/hooks/useApi"
 import { toast } from "@/lib/notify"
 
 // ─── Form State ─────────────────────────────────────────────────
+
+// ─── Expiration ────────────────────────────────────────────────
+
+/**
+ * The expiration control's choices. Values are the labels the trigger prints, so the
+ * closed select never shows a raw token, and `expiresAt` stays the one submitted value.
+ */
+type ExpiryPreset = "Never" | "1 day" | "7 days" | "30 days" | "90 days" | "Custom"
+
+const EXPIRY_PRESETS: ExpiryPreset[] = ["Never", "1 day", "7 days", "30 days", "90 days", "Custom"]
+
+/** `datetime-local` wants local wall-clock time, not the UTC ISO string the API takes. */
+function localDateTimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/** The `expiresAt` value a preset stands for; `""` means no expiration. */
+function expiresAtFor(preset: ExpiryPreset): string {
+  const days: Record<ExpiryPreset, number> = {
+    Never: 0,
+    "1 day": 1,
+    "7 days": 7,
+    "30 days": 30,
+    "90 days": 90,
+    Custom: 1,
+  }
+  return days[preset] ? localDateTimeInput(new Date(Date.now() + days[preset] * 86_400_000)) : ""
+}
 
 interface KeyFormState {
   name: string
@@ -75,6 +106,8 @@ interface KeyFormState {
   noLog: boolean
   autoResolve: boolean
   expiresAt: string
+  /** What the expiration control shows; `expiresAt` is the value actually submitted. */
+  expiresPreset: ExpiryPreset
   configManage: boolean
   allowedConnections: "all" | "restrict"
   allowedConnectionsList: string
@@ -100,6 +133,7 @@ const defaultForm: KeyFormState = {
   noLog: false,
   autoResolve: false,
   expiresAt: "",
+  expiresPreset: "Never",
   configManage: false,
   allowedConnections: "all",
   allowedConnectionsList: "",
@@ -141,7 +175,8 @@ function keyToForm(key: GatewayKey): KeyFormState {
     scheduleDays: key.schedule?.days ?? [1, 2, 3, 4, 5],
     noLog: key.noLog,
     autoResolve: key.autoResolve,
-    expiresAt: key.expiresAt ? new Date(key.expiresAt).toISOString().slice(0, 16) : "",
+    expiresAt: key.expiresAt ? localDateTimeInput(new Date(key.expiresAt)) : "",
+    expiresPreset: key.expiresAt ? "Custom" : "Never",
     configManage: key.configManage,
     allowedConnections: key.allowedConnections === "all" ? "all" : "restrict",
     allowedConnectionsList: key.allowedConnections === "all" ? "" : key.allowedConnections.join(", "),
@@ -185,150 +220,122 @@ function formToInput(form: KeyFormState): CreateGatewayKeyInput {
     budget: form.budgetEnabled && Number(form.budgetLimit) > 0
       ? { limitUsd: Number(form.budgetLimit), period: form.budgetPeriod, action: form.budgetAction }
       : null,
-    expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+    // A half-typed date is a Date of NaN, and `toISOString()` on that THROWS, so the
+    // guard keeps a partly filled field from failing the submit with a RangeError.
+    expiresAt:
+      form.expiresAt && !Number.isNaN(new Date(form.expiresAt).getTime())
+        ? new Date(form.expiresAt).toISOString()
+        : null,
   }
 }
 
 // ─── Component ──────────────────────────────────────────────────
 
 /**
- * The gateway-key list, as column definitions for the shared data table.
+ * One gateway key, as a card.
  *
- * The row menu stays in the last cell, so the table gets sorting and the sticky
- * header without the actions moving.
+ * A card rather than a table row because a key is a handful of unrelated facts and a
+ * table forces them into one line: on a phone the row scrolled sideways and the status
+ * was off-screen. Here the identity is the header, the facts are a wrapping grid, and
+ * the menu is the only action surface.
  */
-function useKeyColumns({
-  openEdit,
-  handleRotate,
-  setDeleteConfirm,
-  usageByKey,
+function KeyCard({
+  gatewayKey,
+  usage,
+  onEdit,
+  onRotate,
+  onDelete,
 }: {
-  openEdit: (key: GatewayKey) => void
-  handleRotate: (id: string) => void
-  setDeleteConfirm: (id: string | null) => void
-  usageByKey: Map<string, { requests: number; cost: number }>
+  gatewayKey: GatewayKey
+  usage?: { requests: number; cost: number }
+  onEdit: (key: GatewayKey) => void
+  onRotate: (id: string) => void
+  onDelete: (id: string) => void
 }) {
-  return useMemo(() => {
-    const helper = createAppColumnHelper<GatewayKey>()
-    const optionalDate = (value: string | null) =>
-      value ? (
-        new Date(value).toLocaleDateString()
-      ) : (
-        <span className="text-muted-foreground">Never</span>
-      )
+  const key = gatewayKey
+  const expired = key.expiresAt ? new Date(key.expiresAt).getTime() <= Date.now() : false
+  const grace =
+    key.previousKeyExpiresAt && new Date(key.previousKeyExpiresAt).getTime() > Date.now()
+      ? key.previousKeyExpiresAt
+      : null
+  const facts: { label: string; value: string }[] = [
+    { label: "Models", value: key.allowedModels === "all" ? "All" : `${key.allowedModels.length} allowed` },
+    { label: "Concurrent", value: key.maxSessions === 0 ? "Unlimited" : String(key.maxSessions) },
+    { label: "Expires", value: key.expiresAt ? new Date(key.expiresAt).toLocaleString() : "Never" },
+    { label: "Last used", value: key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : "Never" },
+  ]
 
-    return helper.columns([
-      helper.accessor("name", {
-        id: "name",
-        header: ({ column }) => <SortableHeader column={column} title="Name" />,
-        cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
-      }),
-      helper.accessor("keyPrefix", {
-        id: "key",
-        meta: { className: "w-[14%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Key" />,
-        cell: ({ row }) => (
-          <code className="rounded bg-muted px-2 py-1 text-xs">{row.original.keyPrefix}...</code>
-        ),
-      }),
-      helper.accessor((row) => (row.active ? 1 : 0), {
-        id: "status",
-        meta: { className: "w-[10%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Status" />,
-        cell: ({ row }) => (
-          <Badge variant={row.original.active ? "default" : "secondary"}>
-            {row.original.active ? "Active" : "Disabled"}
-          </Badge>
-        ),
-      }),
-      helper.accessor((row) => (row.allowedModels === "all" ? -1 : row.allowedModels.length), {
-        id: "models",
-        meta: { className: "w-[10%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Models" />,
-        cell: ({ row }) =>
-          row.original.allowedModels === "all" ? (
-            <Badge variant="outline">All</Badge>
-          ) : (
-            <Badge variant="outline">{row.original.allowedModels.length} models</Badge>
-          ),
-      }),
-      helper.accessor("maxSessions", {
-        id: "concurrency",
-        meta: { className: "w-[10%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Concurrent" />,
-        cell: ({ row }) =>
-          row.original.maxSessions === 0 ? "Unlimited" : row.original.maxSessions,
-      }),
-      helper.accessor((row) => row.expiresAt ?? "", {
-        id: "expires",
-        meta: { className: "w-[12%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Expires" />,
-        cell: ({ row }) => optionalDate(row.original.expiresAt),
-      }),
-      helper.accessor((row) => row.lastUsedAt ?? "", {
-        id: "lastUsed",
-        meta: { className: "w-[12%]" },
-        header: ({ column }) => <SortableHeader column={column} title="Last Used" />,
-        cell: ({ row }) => {
-          const usage = usageByKey.get(row.original.id)
-          return (
-            <div className="space-y-0.5">
-              {optionalDate(row.original.lastUsedAt)}
-              {/*
-                Usage THIS WINDOW, beside last-used. The pair answers the question a
-                rotation decision actually needs: a key used yesterday and quiet all
-                month is in use; one last used a month ago is not.
-              */}
-              <div className="text-xs text-muted-foreground tabular-nums">
-                {usage ? `${usage.requests} req, $${usage.cost.toFixed(4)}` : "-"}
-              </div>
-              {/* A grace window is a security state, so it is labelled, not implied. */}
-              {row.original.previousKeyExpiresAt &&
-              new Date(row.original.previousKeyExpiresAt).getTime() > Date.now() ? (
-                <Badge variant="secondary" className="text-[10px]">
-                  old key until {new Date(row.original.previousKeyExpiresAt).toLocaleTimeString()}
-                </Badge>
-              ) : null}
-            </div>
-          )
-        },
-      }),
-      helper.display({
-        id: "actions",
-        meta: { className: "w-[5%]" },
-        header: () => null,
-        cell: ({ row }) => {
-          const key = row.original
-          return (
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
-                <MoreHorizontal className="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => openEdit(key)}>
-                  <Edit className="h-4 w-4 mr-2" />
-                  Edit
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => handleRotate(key.id)}>
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                  Rotate
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="text-destructive"
-                  onClick={() => setDeleteConfirm(key.id)}
-                >
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )
-        },
-        enableSorting: false,
-        enableHiding: false,
-      }),
-    ])
-  }, [openEdit, handleRotate, setDeleteConfirm, usageByKey])
+  return (
+    <li className="rounded-xl border bg-card p-4">
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+          <Key className="size-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 truncate font-medium" title={key.name}>
+              {key.name}
+            </p>
+            <Badge variant={key.active ? "default" : "secondary"}>
+              {key.active ? "Active" : "Disabled"}
+            </Badge>
+            {expired && <Badge variant="outline">Expired</Badge>}
+            {grace && (
+              <Badge variant="secondary" className="max-w-full whitespace-normal text-left">
+                old key until {new Date(grace).toLocaleTimeString()}
+              </Badge>
+            )}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <code className="max-w-full truncate rounded bg-muted px-1.5 py-0.5">{key.keyPrefix}...</code>
+            {/* Usage beside the prefix: a key used yesterday and quiet all month is in
+                use, one last used a month ago is not. */}
+            <span className="tabular-nums">
+              {usage ? `${usage.requests} req · $${usage.cost.toFixed(4)}` : "no usage yet"}
+            </span>
+          </div>
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                className="shrink-0"
+                aria-label={`Actions for ${key.name}`}
+              />
+            }
+          >
+            <MoreHorizontal className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => onEdit(key)}>
+              <Edit className="mr-2 size-4" />
+              Edit
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onRotate(key.id)}>
+              <RefreshCw className="mr-2 size-4" />
+              Rotate
+            </DropdownMenuItem>
+            <DropdownMenuItem className="text-destructive" onClick={() => onDelete(key.id)}>
+              <Trash2 className="mr-2 size-4" />
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-3 text-xs sm:grid-cols-4">
+        {facts.map(({ label, value }) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="truncate font-medium" title={value}>
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </li>
+  )
 }
 
 export default function GatewayKeys() {
@@ -366,6 +373,7 @@ export default function GatewayKeys() {
   const [revealIsRotate, setRevealIsRotate] = useState(false)
   const [copied, setCopied] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  const [rotateConfirm, setRotateConfirm] = useState<string | null>(null)
 
   const openCreate = () => {
     setEditingKey(null)
@@ -420,7 +428,7 @@ export default function GatewayKeys() {
   /*
    * Rotation is a decision, not a button.
    *
-   * `graceHours` is chosen here because it is the difference between "agents keep working
+   * `graceHours` is chosen in the rotate dialog because it is the difference between "agents keep working
    * while I roll the new key out" and "everything holding the old key stops now". The
    * toast says which one happened, including when the window closes.
    */
@@ -454,7 +462,6 @@ export default function GatewayKeys() {
     })
   }
 
-  const keyColumns = useKeyColumns({ openEdit, handleRotate, setDeleteConfirm, usageByKey })
 
   const copyKey = () => {
     if (revealedKey) {
@@ -479,100 +486,89 @@ export default function GatewayKeys() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex justify-end">
-        <Button onClick={openCreate}>
-          <Plus className="h-4 w-4 mr-2" />
+      {/* The shell prints the page name; this slot is the page's one action, the same
+          slot MCP and Models use, so the three pages put their control in one place. */}
+      <PageHeaderActions>
+        <Button size="sm" onClick={openCreate}>
+          <Plus className="size-3.5" />
           Create API Key
         </Button>
+      </PageHeaderActions>
+
+      <div className="flex min-h-0 flex-1 flex-col">
+        {isLoading ? (
+          <div className="space-y-3">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <Skeleton key={i} className="h-32 w-full rounded-xl" />
+            ))}
+          </div>
+        ) : !keys || keys.length === 0 ? (
+          <Empty className="w-full border">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Key />
+              </EmptyMedia>
+              <EmptyTitle>No API keys yet</EmptyTitle>
+              <EmptyDescription>
+                Create a key to let clients authenticate with the gateway.
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button variant="outline" size="sm" onClick={openCreate}>
+                <Plus className="h-4 w-4" />
+                Create your first key
+              </Button>
+            </EmptyContent>
+          </Empty>
+        ) : (
+          <ul className="space-y-3">
+            {keys.map((key) => (
+              <KeyCard
+                key={key.id}
+                gatewayKey={key}
+                usage={usageByKey.get(key.id)}
+                onEdit={openEdit}
+                onRotate={setRotateConfirm}
+                onDelete={setDeleteConfirm}
+              />
+            ))}
+          </ul>
+        )}
       </div>
 
-      {/* Keys Table */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Gateway Keys</CardTitle>
-          <CardDescription>
-            {keys?.length ?? 0} key{keys?.length !== 1 ? "s" : ""} configured
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <div className="text-sm text-muted-foreground py-8 text-center">Loading...</div>
-          ) : !keys || keys.length === 0 ? (
-            <Empty className="w-full border">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Key />
-                </EmptyMedia>
-                <EmptyTitle>No API keys yet</EmptyTitle>
-                <EmptyDescription>
-                  Create a key to let clients authenticate with the gateway.
-                </EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent>
-                <Button variant="outline" size="sm" onClick={openCreate}>
-                  <Plus className="h-4 w-4" />
-                  Create your first key
-                </Button>
-              </EmptyContent>
-            </Empty>
-          ) : (
-            <DataTable
-              columns={keyColumns}
-              data={keys}
-              emptyLabel="No API keys yet."
-              getRowId={(key) => key.id}
-              /* Required once the key list can exceed the page size — DataTable
-                 slices rows regardless but only renders a pager when this is set. */
-              pagination
-              initialPageSize={25}
-              /* Key, prefix, models, limits, created, last used, actions. */
-              minWidth={860}
-            />
-          )}
-        </CardContent>
-      </Card>
-
       {/* Create/Edit Dialog */}
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
-          <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
-            <DialogHeader>
-              <DialogTitle>{editingKey ? "Edit API Key" : "Create API Key"}</DialogTitle>
-              <DialogDescription>
+      <ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <ResponsiveDialogContent className="sm:max-w-lg">
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+            <ResponsiveDialogHeader>
+              <ResponsiveDialogTitle>{editingKey ? "Edit API Key" : "Create API Key"}</ResponsiveDialogTitle>
+              <ResponsiveDialogDescription>
                 {editingKey
                   ? "Update the configuration for this API key."
                   : "Configure a new gateway API key for client authentication."}
-              </DialogDescription>
-            </DialogHeader>
+              </ResponsiveDialogDescription>
+            </ResponsiveDialogHeader>
 
             {/*
-              `flex` rather than `grid` is load-bearing, and it is a fix rather than
-              a restyle: a grid container clamped by `max-h-[85vh]` still sizes its
-              row to the content, so the tall form overflowed and `overflow-hidden`
-              clipped the footer off the bottom instead of scrolling. A flex
-              container clamped by a max-height counts as definite, so the
-              `flex-1 min-h-0` chain below actually shrinks and the ScrollArea has
-              something to scroll.
-
-              The footer is a sibling of the tabs, outside the scroller, so submit
-              and cancel stay put on every tab.
+              One scroller: the dialog body. The tabs and the footer are inside it, so
+              a tall form scrolls as a whole instead of a nested region fighting the
+              outer one, and nothing is clipped off the bottom on a small screen.
             */}
             <Tabs
               value={activeTab}
               onValueChange={(value) => setActiveTab(value as TabValue)}
-              className="min-h-0 flex-1"
+              className="flex min-h-0 flex-1 flex-col"
             >
-              <TabsList className="w-full">
-                <TabsTrigger value="basics">Basics</TabsTrigger>
-                <TabsTrigger value="access">Access</TabsTrigger>
-                <TabsTrigger value="limits">Limits</TabsTrigger>
-                <TabsTrigger value="advanced">Advanced</TabsTrigger>
+              <TabsList className="mx-4 mt-3 grid w-[calc(100%-2rem)] shrink-0 grid-cols-4 sm:mx-0 sm:mt-2 sm:w-full">
+                <TabsTrigger value="basics" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Basics</TabsTrigger>
+                <TabsTrigger value="access" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Access</TabsTrigger>
+                <TabsTrigger value="limits" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Limits</TabsTrigger>
+                <TabsTrigger value="advanced" className="min-w-0 px-1 text-xs sm:px-3 sm:text-sm">Advanced</TabsTrigger>
               </TabsList>
 
               {/* min-h-0 lets this flex child shrink below its content height, which is
                   what makes the region scroll instead of pushing the footer off-screen. */}
-              <ScrollArea className="-mx-6 min-h-0 flex-1 px-6 pt-1">
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-0">
                 <TabsContent value="basics">
                   <FieldGroup className="py-1">
                     {/* Key Name */}
@@ -604,16 +600,56 @@ export default function GatewayKeys() {
 
                     <FieldSeparator />
 
-                    {/* Expiration Date */}
+                    {/* Expiration */}
                     <Field>
-                      <FieldLabel>Expiration Date</FieldLabel>
-                      <Input
-                        type="datetime-local"
-                        value={form.expiresAt}
-                        onChange={(e) => updateForm({ expiresAt: e.target.value })}
-                      />
+                      <FieldLabel>Expiration</FieldLabel>
+                      {/* The preset is a Select and the exact moment is a native
+                          datetime input, so a phone gets its own date/time wheel for
+                          the one case that needs a minute, and a thumb gets four
+                          one-tap choices for the common ones. */}
+                      <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                        <Select
+                          value={form.expiresPreset}
+                          onValueChange={(value) => {
+                            if (!value) return
+                            const preset = value as ExpiryPreset
+                            // `Custom` keeps whatever moment is already chosen, so
+                            // switching to it to fine-tune a preset does not reset it.
+                            const keeps = preset === "Custom" && form.expiresAt
+                            updateForm({
+                              expiresPreset: preset,
+                              expiresAt: keeps ? form.expiresAt : expiresAtFor(preset),
+                            })
+                          }}
+                        >
+                          <SelectTrigger className="w-full">
+                            <SelectValue placeholder="Never" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {EXPIRY_PRESETS.map((preset) => (
+                              <SelectItem key={preset} value={preset}>
+                                {preset === "Never" ? "Never expires" : preset}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {form.expiresPreset !== "Never" && (
+                          <Input
+                            type="datetime-local"
+                            aria-label="Expiration date and time"
+                            className="min-w-0"
+                            value={form.expiresAt}
+                            onChange={(e) =>
+                              // Editing the moment by hand is no longer any preset,
+                              // so the select says so instead of lying about it.
+                              updateForm({ expiresAt: e.target.value, expiresPreset: "Custom" })
+                            }
+                          />
+                        )}
+                      </div>
                       <FieldDescription>
-                        Key will automatically stop working after this date.
+                        The key stops working after this moment. Never expires keeps it
+                        valid until you delete it.
                       </FieldDescription>
                     </Field>
                   </FieldGroup>
@@ -801,7 +837,7 @@ export default function GatewayKeys() {
                           </FieldDescription>
                         </>
                       ) : (
-                        <div className="flex flex-wrap items-end gap-3">
+                        <div className="grid gap-3 sm:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
                           <div className="flex flex-col gap-1.5">
                             <FieldLabel className="text-xs">Requests</FieldLabel>
                             <Input
@@ -865,12 +901,12 @@ export default function GatewayKeys() {
                         </>
                       ) : (
                         <>
-                          <div className="flex flex-wrap items-end gap-3">
+                          <div className="grid gap-3 sm:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_minmax(0,1fr)] sm:items-end">
                             <div className="flex flex-col gap-1.5">
                               <FieldLabel className="text-xs">Limit (USD)</FieldLabel>
                               <Input
                                 inputMode="decimal"
-                                className="w-28"
+                                className="w-full"
                                 placeholder="20.00"
                                 value={form.budgetLimit}
                                 onChange={(e) => updateForm({ budgetLimit: e.target.value })}
@@ -882,7 +918,7 @@ export default function GatewayKeys() {
                                 value={form.budgetPeriod}
                                 onValueChange={(v) => v != null && updateForm({ budgetPeriod: v as typeof form.budgetPeriod })}
                               >
-                                <SelectTrigger className="w-40">
+                                <SelectTrigger className="w-full">
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -898,7 +934,7 @@ export default function GatewayKeys() {
                                 value={form.budgetAction}
                                 onValueChange={(v) => v != null && updateForm({ budgetAction: v as typeof form.budgetAction })}
                               >
-                                <SelectTrigger className="w-36">
+                                <SelectTrigger className="w-full">
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -979,18 +1015,18 @@ export default function GatewayKeys() {
                     </div>
                   </FieldGroup>
                 </TabsContent>
-              </ScrollArea>
+              </div>
             </Tabs>
 
-            <DialogFooter className="mt-4">
-              <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <ResponsiveDialogFooter className="mt-0">
+              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
               <Button type="submit" disabled={createKey.isPending || updateKey.isPending}>
                 {editingKey ? "Save Changes" : "Create Key"}
               </Button>
-            </DialogFooter>
+            </ResponsiveDialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
 
       {/* Key Reveal Dialog */}
       <Dialog open={!!revealedKey} onOpenChange={() => { setRevealedKey(null); setCopied(false) }}>
@@ -1029,6 +1065,70 @@ export default function GatewayKeys() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Rotate Dialog: the grace window is the decision, so it is asked, not assumed. */}
+      <ResponsiveDialog
+        open={!!rotateConfirm}
+        onOpenChange={(open) => {
+          if (!open) setRotateConfirm(null)
+        }}
+      >
+        <ResponsiveDialogContent className="sm:max-w-sm">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle>Rotate API Key</ResponsiveDialogTitle>
+            <ResponsiveDialogDescription>
+              A new secret is issued. The old one keeps working for the grace window you
+              choose, then stops.
+            </ResponsiveDialogDescription>
+          </ResponsiveDialogHeader>
+          <FieldGroup className="px-4 py-2 sm:px-0">
+            <Field>
+              <FieldLabel>Old key stays valid for</FieldLabel>
+              <Select
+                items={{
+                  "0": "Nothing: cut over now",
+                  "1": "1 hour",
+                  "24": "24 hours",
+                  "72": "3 days",
+                  "168": "1 week",
+                }}
+                value={String(graceHours)}
+                onValueChange={(value) => value && setGraceHours(Number(value))}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">Nothing: cut over now</SelectItem>
+                  <SelectItem value="1">1 hour</SelectItem>
+                  <SelectItem value="24">24 hours</SelectItem>
+                  <SelectItem value="72">3 days</SelectItem>
+                  <SelectItem value="168">1 week</SelectItem>
+                </SelectContent>
+              </Select>
+              <FieldDescription>
+                Every agent still holding the old key stops working when this window
+                closes.
+              </FieldDescription>
+            </Field>
+          </FieldGroup>
+          <ResponsiveDialogFooter>
+            <Button type="button" variant="outline" onClick={() => setRotateConfirm(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={rotateKey.isPending}
+              onClick={() => {
+                if (rotateConfirm) handleRotate(rotateConfirm)
+                setRotateConfirm(null)
+              }}
+            >
+              Rotate Key
+            </Button>
+          </ResponsiveDialogFooter>
+        </ResponsiveDialogContent>
+      </ResponsiveDialog>
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={!!deleteConfirm} onOpenChange={() => setDeleteConfirm(null)}>

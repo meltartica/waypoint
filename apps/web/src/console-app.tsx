@@ -1,25 +1,31 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import ConsoleLayout from "./components/console-layout";
-import Dashboard from "./pages/Dashboard";
-import Requests from "./pages/Requests";
-import Providers from "./pages/Providers";
-import ProviderDetail from "./pages/ProviderDetail";
-import Settings from "./pages/Settings";
-import GatewayKeys from "./pages/GatewayKeys";
-import Login from "./pages/Login";
-import Setup from "./pages/Setup";
-import Health from "./pages/Health";
-import Mcp from "./pages/Mcp";
-import Quota from "./pages/Quota";
-import Models from "./pages/Models";
-import Users from "./pages/Users";
-import Webhooks from "./pages/Webhooks";
-import Audit from "./pages/Audit";
-import Account from "./pages/Account";
-import Personalization from "./pages/Personalization";
-import { CrossDocument, RequireAuth } from "./boot";
+import { CrossDocument, RequireAuth, RouteLoading } from "./boot";
 import { useMe } from "@/hooks/useApi";
 import { canUseConsole } from "@waypoint/types";
+
+const ConsoleLayout = lazy(() => import("./components/console-layout"));
+const Login = lazy(() => import("./pages/Login"));
+const Setup = lazy(() => import("./pages/Setup"));
+const Health = lazy(() => import("./pages/Health"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Requests = lazy(() => import("./pages/Requests"));
+const Providers = lazy(() => import("./pages/Providers"));
+const ProviderDetail = lazy(() => import("./pages/ProviderDetail"));
+const Settings = lazy(() => import("./pages/Settings"));
+const GatewayKeys = lazy(() => import("./pages/GatewayKeys"));
+const Mcp = lazy(() => import("./pages/Mcp"));
+const Quota = lazy(() => import("./pages/Quota"));
+const Models = lazy(() => import("./pages/Models"));
+const Users = lazy(() => import("./pages/Users"));
+const Webhooks = lazy(() => import("./pages/Webhooks"));
+const Audit = lazy(() => import("./pages/Audit"));
+const Account = lazy(() => import("./pages/Account"));
+const Personalization = lazy(() => import("./pages/Personalization"));
+
+const page = (element: React.ReactNode) => (
+  <Suspense fallback={<RouteLoading />}>{element}</Suspense>
+);
 
 /*
  * The console document (`index.html`).
@@ -39,21 +45,21 @@ import { canUseConsole } from "@waypoint/types";
  */
 const consoleRoutes = (
   <>
-    <Route index element={<Dashboard />} />
-    <Route path="providers" element={<Providers />} />
-    <Route path="providers/:providerName" element={<ProviderDetail />} />
-    <Route path="mcp" element={<Mcp />} />
-    <Route path="quota" element={<Quota />} />
+    <Route index element={page(<Dashboard />)} />
+    <Route path="providers" element={page(<Providers />)} />
+    <Route path="providers/:providerName" element={page(<ProviderDetail />)} />
+    <Route path="mcp" element={page(<Mcp />)} />
+    <Route path="quota" element={page(<Quota />)} />
     {/* The full request log: the dashboard's section is a summary of this page. */}
-    <Route path="requests" element={<Requests />} />
-    <Route path="personalization" element={<Personalization />} />
-    <Route path="models" element={<Models />} />
-    <Route path="users" element={<Users />} />
-    <Route path="webhooks" element={<Webhooks />} />
-    <Route path="audit" element={<Audit />} />
-    <Route path="settings" element={<Settings />} />
-    <Route path="settings/keys" element={<GatewayKeys />} />
-    <Route path="account" element={<Account />} />
+    <Route path="requests" element={page(<Requests />)} />
+    <Route path="personalization" element={page(<Personalization />)} />
+    <Route path="models" element={page(<Models />)} />
+    <Route path="users" element={page(<Users />)} />
+    <Route path="webhooks" element={page(<Webhooks />)} />
+    <Route path="audit" element={page(<Audit />)} />
+    <Route path="settings" element={page(<Settings />)} />
+    <Route path="settings/keys" element={page(<GatewayKeys />)} />
+    <Route path="account" element={page(<Account />)} />
   </>
 );
 
@@ -101,11 +107,12 @@ function ConsoleFallback() {
  * A chat-only role holds no console permission, so rendering the shell would hand it a
  * sidebar whose every entry answers 403 - the page would look broken rather than
  * unavailable. It goes to the chat document instead, which is a different origin and
- * therefore a real navigation, and which has its own sign-in.
+ * therefore a real navigation; the shared parent-domain refresh cookie carries the
+ * session across under `AUTH_COOKIE_DOMAIN`.
  */
 function RequireConsole({ children }: { children: React.ReactNode }) {
   const { data: me, isLoading } = useMe();
-  if (isLoading) return null;
+  if (isLoading) return <RouteLoading />;
   if (!canUseConsole(me?.permissions ?? [])) {
     return <CrossDocument name="chat" path="/" />;
   }
@@ -128,9 +135,9 @@ function LegacyConsolePath() {
 export default function ConsoleApp() {
   return (
     <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route path="/setup" element={<Setup />} />
-      <Route path="/health" element={<Health />} />
+      <Route path="/login" element={page(<Login />)} />
+      <Route path="/setup" element={page(<Setup />)} />
+      <Route path="/health" element={page(<Health />)} />
 
       {/*
         The console is the root of this origin. `RequireAuth` wraps the layout, so a
@@ -141,7 +148,7 @@ export default function ConsoleApp() {
         element={
           <RequireAuth>
             <RequireConsole>
-              <ConsoleLayout />
+              {page(<ConsoleLayout />)}
             </RequireConsole>
           </RequireAuth>
         }

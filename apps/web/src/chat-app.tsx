@@ -1,14 +1,20 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import Layout from "./components/Layout";
-import QuickChat from "./pages/QuickChat";
-import Tasks from "./pages/Tasks";
-import Plugins from "./pages/Plugins";
-import PluginPage from "./pages/PluginPage";
-import Skills from "./pages/Skills";
-import ChatSettings from "./pages/ChatSettings";
-import ArchivePage from "./pages/Archive";;
-import Login from "./pages/Login";
-import { CrossDocument, RequireAuth } from "./boot";
+import { CrossDocument, RequireAuth, RouteLoading } from "./boot";
+
+const Layout = lazy(() => import("./components/Layout"));
+const Login = lazy(() => import("./pages/Login"));
+const QuickChat = lazy(() => import("./pages/QuickChat"));
+const Tasks = lazy(() => import("./pages/Tasks"));
+const Plugins = lazy(() => import("./pages/Plugins"));
+const PluginPage = lazy(() => import("./pages/PluginPage"));
+const Skills = lazy(() => import("./pages/Skills"));
+const ChatSettings = lazy(() => import("./pages/ChatSettings"));
+const ArchivePage = lazy(() => import("./pages/Archive"));
+
+const page = (element: React.ReactNode) => (
+  <Suspense fallback={<RouteLoading />}>{element}</Suspense>
+);
 
 /*
  * The chat document (`chat.html`), served from its own origin (:3100).
@@ -20,9 +26,9 @@ import { CrossDocument, RequireAuth } from "./boot";
  * only the code it can actually reach.
  *
  * The two documents share the redux store shape, the API client and the design
- * system, but NOT their storage: an origin owns its localStorage, so this
- * document's session is its own. A user with console access signs in here once
- * too - that is the isolation, not an oversight.
+ * system, but NOT their localStorage: an origin owns its localStorage. The
+ * HTTP-only refresh cookie is shared on the parent domain (`AUTH_COOKIE_DOMAIN`),
+ * so signing in on the console lets chat's `bootSession()` renew silently.
  */
 function ChatFallback() {
   const { pathname } = useLocation();
@@ -49,7 +55,7 @@ export default function ChatApp() {
         `Login` sends a fresh instance to `/setup`, which is a console page, so
         that path falls through to `ChatFallback` and crosses the origin.
       */}
-      <Route path="/login" element={<Login />} />
+      <Route path="/login" element={page(<Login />)} />
 
       {/*
         Chat is its own document with its own shell: its sidebar is the
@@ -60,31 +66,31 @@ export default function ChatApp() {
         path="/"
         element={
           <RequireAuth>
-            <Layout />
+            {page(<Layout />)}
           </RequireAuth>
         }
       >
-        <Route index element={<QuickChat />} />
+        <Route index element={page(<QuickChat />)} />
         {/*
           Scheduled tasks and Skills live in the chat shell: they are things you
           reach for while working in a conversation, and the sidebar buttons that
           open them sit beside the conversation list.
         */}
-        <Route path="tasks" element={<Tasks />} />
-        <Route path="archive" element={<ArchivePage />} />
-        <Route path="skills" element={<Skills />} />
-        <Route path="plugins" element={<Plugins />} />
-        <Route path="plugins/:id/:page?" element={<PluginPage />} />
+        <Route path="tasks" element={page(<Tasks />)} />
+        <Route path="archive" element={page(<ArchivePage />)} />
+        <Route path="skills" element={page(<Skills />)} />
+        <Route path="plugins" element={page(<Plugins />)} />
+        <Route path="plugins/:id/:page?" element={page(<PluginPage />)} />
         {/*
           Assistant settings are pages now, one per tab, listed in the chat
           sidebar the way the console lists its sections.
         */}
         <Route path="settings" element={<Navigate to="/settings/instructions" replace />} />
-        <Route path="settings/instructions" element={<ChatSettings />} />
-        <Route path="settings/memory" element={<ChatSettings />} />
-        <Route path="settings/quick-answers" element={<ChatSettings />} />
-        <Route path="settings/knowledge" element={<ChatSettings />} />
-        <Route path="settings/plugins" element={<ChatSettings />} />
+        <Route path="settings/instructions" element={page(<ChatSettings />)} />
+        <Route path="settings/memory" element={page(<ChatSettings />)} />
+        <Route path="settings/quick-answers" element={page(<ChatSettings />)} />
+        <Route path="settings/knowledge" element={page(<ChatSettings />)} />
+        <Route path="settings/plugins" element={page(<ChatSettings />)} />
       </Route>
 
       <Route path="*" element={<ChatFallback />} />

@@ -316,10 +316,11 @@ export function useRegister() {
  * already loaded the list, without each one having to fetch it. The catalogue
  * is static for the life of a deployment, so it is cached for the session.
  */
-export function useProviders() {
+export function useProviders(options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: ["providers"],
     queryFn: () => api.get("/providers").then((r) => r.data.data),
+    enabled: options.enabled ?? true,
     staleTime: Infinity,
     select: (rows: unknown): ProviderCatalogRow[] => {
       setProviderCatalog(rows)
@@ -409,6 +410,10 @@ export function useAnalytics(range: UsageRange, includeUsers: boolean) {
     // Keep the previous range on screen while the new one loads, so adjusting
     // the range updates the numbers in place instead of blanking the page.
     placeholderData: keepPreviousData,
+    // Server caches already bound usage to 10 s; avoid a refetch on every
+    // navigation/remount inside the same window (background refresh still runs
+    // after it goes stale).
+    staleTime: 10_000,
     queryFn: () =>
       api
         .get(`/tokens/analytics?range=${range}${includeUsers ? "&include=users" : ""}`)
@@ -416,13 +421,48 @@ export function useAnalytics(range: UsageRange, includeUsers: boolean) {
   });
 }
 
-export function useRequests(range: UsageRange, page: number, pageSize = 20) {
+/**
+ * URL for one page of the request log. Cursor pages omit the retired legacy `page`
+ * parameter; a legacy page=1 call (Dashboard) still sends it and gets the first keyset page.
+ */
+export function requestsPath(
+  range: UsageRange,
+  page: number,
+  pageSize: number,
+  cursor?: string | null,
+) {
+  const params = new URLSearchParams({ range, pageSize: String(pageSize) });
+  if (cursor) params.set("cursor", cursor);
+  else params.set("page", String(page));
+  return `/tokens/requests?${params.toString()}`;
+}
+
+/**
+ * Whether a `/tokens/requests` response speaks keyset paging. The Rust API always
+ * serializes `nextCursor` and `totalCapped` (even null/false); the legacy TypeScript API
+ * returns only `items`, `total`, `page`, `pageSize`, so absence means page navigation.
+ */
+export function isCursorRequestPage(page: unknown): boolean {
+  return Boolean(
+    page &&
+      typeof page === "object" &&
+      ("nextCursor" in page || "totalCapped" in page),
+  );
+}
+
+export function useRequests(
+  range: UsageRange,
+  page: number,
+  pageSize = 20,
+  cursor?: string | null,
+) {
   return useQuery({
-    queryKey: ["requests", range, page, pageSize],
+    queryKey: ["requests", range, page, pageSize, cursor ?? null],
     placeholderData: keepPreviousData,
+    staleTime: 10_000,
     queryFn: () =>
       api
-        .get(`/tokens/requests?range=${range}&page=${page}&pageSize=${pageSize}`)
+        .get(requestsPath(range, page, pageSize, cursor))
         .then((r) => r.data.data),
   });
 }
@@ -469,6 +509,7 @@ export interface CatalogModelRow {
 export function useModelCatalog() {
   return useQuery({
     queryKey: ["model-catalog"],
+    staleTime: 10_000,
     queryFn: () => api.get("/models").then((r) => (r.data.data ?? []) as CatalogModelRow[]),
   });
 }

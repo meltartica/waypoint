@@ -21,7 +21,7 @@ import { Check, Copy, Pencil, Plus, Upload } from "lucide-react"
 import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/lib/notify"
-import { ProviderSignIn } from "@/components/provider-sign-in"
+import { ProviderSignIn, useAccountFlows } from "@/components/provider-sign-in"
 import { providerLabels, toUrlName } from "@/pages/Providers"
 import {
   clientProfileChoices,
@@ -454,14 +454,24 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
    * that changes nothing for eleven of twelve providers reads as decoration.
    */
   const [clientProfile, setClientProfile] = useState(account?.clientProfile ?? "")
+  /** Providers with an account flow offer OAuth or an API key from one selector. */
+  const [authMethod, setAuthMethod] = useState<"oauth" | "api_key">("oauth")
   /** Edit-mode submit is its own request; the create path uses the mutation's own pending flag. */
   const [saving, setSaving] = useState(false)
 
   const { data: providers } = useProviders()
+  const flows = useAccountFlows()
   const createAccount = useCreateAccount()
+
+  useEffect(() => {
+    setAuthMethod("oauth")
+  }, [provider])
 
   const isFixed = !!fixedProvider
   const selectedProvider = (providers ?? []).find((p: any) => p.name === provider)
+  const accountFlow = !editing ? (flows.data ?? []).find((entry) => entry.provider === provider) : undefined
+  const canChooseAuth = Boolean(accountFlow) && selectedProvider?.type === "api_key"
+  const oauthSelected = canChooseAuth && authMethod === "oauth"
   const filteredProviders = (providers ?? []).filter((p: any) => p.name !== "deepseek_web")
   const urlName = toUrlName(provider)
   const endpoints = providerEndpointsFor(provider)
@@ -597,19 +607,41 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
             onSubmit={handleSubmit}
             className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pb-4 sm:px-0 sm:pb-0"
           >
+          {canChooseAuth ? (
+            <div className="space-y-2">
+              <label className="text-sm font-medium" htmlFor="account-auth-method">
+                Authentication
+              </label>
+              <Select
+                items={AUTH_METHOD_ITEMS}
+                value={authMethod}
+                onValueChange={(value) => {
+                  if (value === "oauth" || value === "api_key") setAuthMethod(value)
+                }}
+              >
+                <SelectTrigger id="account-auth-method" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="oauth">OAuth</SelectItem>
+                  <SelectItem value="api_key">API Key</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           {/*
             Sign in with the provider's own account, before the key field: the two are alternatives,
-            and an account signed in this way stores no key at all. Rendered only for a provider
-            this deployment has a flow for, so it never appears where it cannot work.
+            and an account signed in this way stores no key at all. Rendered only when OAuth is the
+            selected method and this deployment has a flow for the provider.
           */}
-          {!editing ? (
-          <ProviderSignIn
-            provider={provider}
-            onSignedIn={() => {
-              setOpen(false)
-              createAccount.reset?.()
-            }}
-          />
+          {oauthSelected ? (
+            <ProviderSignIn
+              provider={provider}
+              onSignedIn={() => {
+                setOpen(false)
+                createAccount.reset?.()
+              }}
+            />
           ) : null}
 
           <div className="space-y-2">
@@ -816,7 +848,9 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
           ) : null}
 
           {/* API Key for api_key providers (not DeepSeek which has its own) */}
-          {selectedProvider?.type === "api_key" && provider !== "deepseek" && (
+          {selectedProvider?.type === "api_key" &&
+            provider !== "deepseek" &&
+            !oauthSelected && (
             <div className="space-y-2">
               <label className="text-sm font-medium">API Key</label>
               <Input
@@ -884,21 +918,29 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
 
           </form>
 
-          <ResponsiveDialogFooter>
-            <Button
-              type="submit"
-              form="add-account-form"
-              className="w-full"
-              disabled={!provider || createAccount.isPending || saving}
-            >
-              {editing ? (saving ? "Saving..." : "Save") : createAccount.isPending ? "Adding..." : "Add Account"}
-            </Button>
-          </ResponsiveDialogFooter>
+          {!oauthSelected ? (
+            <ResponsiveDialogFooter>
+              <Button
+                type="submit"
+                form="add-account-form"
+                className="w-full"
+                disabled={!provider || createAccount.isPending || saving}
+              >
+                {editing ? (saving ? "Saving..." : "Save") : createAccount.isPending ? "Adding..." : "Add Account"}
+              </Button>
+            </ResponsiveDialogFooter>
+          ) : null}
         </ResponsiveDialogContent>
       </ResponsiveDialog>
     </>
   )
 }
+
+/** Sign-in methods offered when a provider supports both an account flow and a key. */
+const AUTH_METHOD_ITEMS = [
+  { value: "oauth", label: "OAuth" },
+  { value: "api_key", label: "API Key" },
+]
 
 /** The priority ladder, in the order it reads: best first. */
 const PRIORITY_ITEMS = ["1", "2", "3", "4", "5"].map((value) => ({
