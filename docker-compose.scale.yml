@@ -13,9 +13,9 @@
 #   - All host traffic goes through nginx (console:3000), which resolves `api` through
 #     Docker's DNS on every request (apps/web/nginx/proxies.conf), so it spreads across
 #     replicas instead of pinning the one it resolved at boot.
-#   - Each replica applies the schema at start (`prisma db push`). Concurrent
-#     pushes are safe here (idempotent DDL, same schema); set SKIP_DB_PUSH=1 on all
-#     but one if a deployment ever needs it strictly serialized.
+#   - Each replica applies the schema at start. `crates/wp-db` is the owner and sqlx takes
+#     a Postgres advisory lock for the duration, so a replica that starts late waits for the
+#     one already migrating instead of racing it through a schema change.
 #   - Catalog-cache invalidations are broadcast over Redis, so a write served by
 #     one replica is seen by the others.
 #   - Concurrency caps and rate limits are PER REPLICA, so the effective limits

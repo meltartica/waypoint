@@ -31,11 +31,13 @@
 #
 # ## What is deliberately NOT overridden
 #
-# `migrate` stays the TypeScript image running `prisma db push`, and it stays a
-# dependency of `api`. The schema is one artifact with one owner, and the Prisma
-# schema is it: the Rust queries were written against those 30 models. Two
-# migration systems racing over the same tables is how a column gets dropped by
-# the side that did not know about it.
+# The schema is not overridden, it is *owned* here: `crates/wp-db/migrations` is applied by
+# each Rust role's first boot step (`wp_db::pool::migrate`), and the base file's TypeScript
+# entrypoint no longer touches DDL at all (`apps/api/docker-entrypoint.sh`). A database built
+# by the old `prisma db push` service is adopted: `0001` is already true of it, so the row is
+# recorded rather than the file re-run, and `0002_schema_parity.sql` adds the six tables and
+# nine columns that schema never had. Two migration systems racing over the same tables is how
+# a column gets dropped by the side that did not know about it; there is now one.
 #
 # `command` on `worker` is cleared. The base file starts it with
 # `bun run apps/api/dist/worker.js`; the Rust binary takes nothing on the command

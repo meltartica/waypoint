@@ -11,12 +11,18 @@ below was run in order and the output was read, not assumed.
 
 | Service | Image | Why it is that image |
 |---|---|---|
-| `api` | **`waypoint-api-rust:latest`** (`crates/Dockerfile`) | the port under test |
+| `api` | **`waypoint-api-rust:latest`** (`crates/Dockerfile`) | the port itself; applies the schema on boot from `crates/wp-db/migrations` |
 | `console` | `waypoint-web:latest` | nginx + the built SPA; unchanged |
 | `postgres`, `redis`, `searxng`, `cap`, `sandbox-python` | upstream | dependencies, unchanged |
-| `migrate` | `waypoint-api:latest` (TS) | one-shot `prisma db push`: the schema has one owner |
 | `worker` | **`waypoint-api-rust:latest`** | `WAYPOINT_ROLE=worker`: the five loops, liveness on `:3003` |
 | `oauth` | **`waypoint-api-rust:latest`** | a second API replica that also answers the Codex callback on `:1455`, because `CODEX_OAUTH_PORT` is set |
+
+There is no `migrate` service. The schema has one owner and that owner is the image that
+reads it: every Rust role calls `wp_db::pool::migrate` as the first boot step, which applies
+`0001_init.sql` and `0002_schema_parity.sql` under sqlx's Postgres advisory lock. A database
+the TypeScript stack created is **adopted** — every object `0001` creates is already there,
+so the row is recorded as applied instead of the file being re-run — and `0002` then adds
+the six tables and nine columns that schema never had.
 
 `docker-compose.rust.yml` is an **overlay**. Compose merges it fieldwise, so `api` keeps
 the 40-variable `environment` anchor, `expose: ["3001"]`, `restart`, `stop_grace_period`
@@ -52,21 +58,26 @@ server that fails at every probe.
 ## Run it
 
 ```sh
-# 1. the schema. One owner: Prisma. Skipping this leaves the port reading a
-#    schema the TypeScript last wrote, which works until someone adds a column.
-bunx prisma db push
-
-# 2. the datastores. `api` is deliberately NOT in this list: `--no-deps` is used
-#    below so the `migrate` service does not have to build the 1.9 GB TS image.
+# 1. the schema. One owner: `crates/wp-db`. The Rust image applies its embedded
+#    migrations on boot (`wp_db::pool::migrate`, before any listener opens), so there
+#    is no separate migrate step and nothing runs `prisma db push`. A database the
+#    TypeScript stack created is adopted rather than rebuilt: `0001` is recorded as
+#    applied (it already is), and `0002` adds the six tables and nine columns the old
+#    schema was missing.
+#
+# 2. the datastores. Nothing to apply first: `api` brings the schema with it.
 docker compose up -d postgres redis cap searxng sandbox-python
 
 # 3. build the Rust image (multi-stage; the build stage is the only one with cargo)
 docker compose -f docker-compose.yml -f docker-compose.rust.yml build api
 
-# 4. start the three Rust services without pulling in `migrate`
+# 4. start the three Rust services; each applies the schema under sqlx's advisory lock,
+#    so a worker starting beside the api waits instead of racing it
 docker compose -f docker-compose.yml -f docker-compose.rust.yml up -d --no-deps api oauth worker
 
-# 5. nginx, so :3000 proxies /api to the container
+# 5. nginx, so :3000 proxies /api to the container. It terminates TLS 1.3 with
+#    hybrid PQ X25519MLKEM768 only. Each container generates a self-signed
+#    keypair on tmpfs at start; no host certificate variables are needed.
 docker compose up -d --no-deps web
 ```
 
@@ -77,9 +88,9 @@ docker compose up -d --no-deps web
 
 ```sh
 curl -s localhost:3001/healthz                     # liveness, no DB
-curl -s localhost:3000/api/healthz                 # the same through nginx
-curl -s localhost:3000/api/v1/models | head -c 300 # the real catalogue from Postgres
-curl -s localhost:3000/api/prices                  # 401 without a token: the route exists
+curl -sk https://localhost:3000/api/healthz        # the same through nginx
+curl -sk https://localhost:3000/api/v1/models | head -c 300 # the real catalogue from Postgres
+curl -sk https://localhost:3000/api/prices         # 401 without a token: the route exists
 ```
 
 A 401 is the answer that proves routing: it means the path reached the app and the guard
@@ -89,8 +100,8 @@ matched by a different template.
 With an admin bearer token (`Authorization: Bearer …`):
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" localhost:3000/api/prices        # now 200
-curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:3000/api/prices/sync
+curl -sk -H "Authorization: Bearer $TOKEN" https://localhost:3000/api/prices        # now 200
+curl -sk -X POST -H "Authorization: Bearer $TOKEN" https://localhost:3000/api/prices/sync
 ```
 
 The second call is exactly what the dashboard's **Refresh prices** button does. Expected
@@ -120,7 +131,7 @@ docker exec waypoint-worker-1 curl -sS http://127.0.0.1:3003/healthz
 curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:1455/auth/callback?state=x&code=y'
 
 # and the dashboard's own probe, through nginx, with an admin token
-curl -s -H "Authorization: Bearer $TOKEN" localhost:3000/api/oauth/codex/callback-status
+curl -sk -H "Authorization: Bearer $TOKEN" https://localhost:3000/api/oauth/codex/callback-status
 # -> {"data":{"listening":true,"port":1455,...},"success":true}
 ```
 
@@ -138,19 +149,19 @@ protocol, so a browser will never exercise it:
 H='-H Content-Type:application/json -H Accept:application/json,text/event-stream'
 
 # initialize -> 200 with the registered server's own serverInfo
-curl -s $H -X POST localhost:3000/mcp/<slug> \
+curl -sk $H -X POST https://localhost:3000/mcp/<slug> \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"p","version":"1"}}}'
 
 # tools/list -> the tools that server advertises
-curl -s $H -X POST localhost:3000/mcp/<slug> -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+curl -sk $H -X POST https://localhost:3000/mcp/<slug> -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 
 # a notification -> 202 with a zero-length body, not 200 and not a JSON-RPC answer
-curl -s -o /dev/null -w '%{http_code}\n' $H -X POST localhost:3000/mcp/<slug> \
+curl -sk -o /dev/null -w '%{http_code}\n' $H -X POST https://localhost:3000/mcp/<slug> \
   -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 
 # GET -> 405 (this gateway holds no server-initiated stream); unknown slug -> 404
-curl -s -o /dev/null -w '%{http_code}\n' localhost:3000/mcp/<slug>
-curl -s -o /dev/null -w '%{http_code}\n' $H -X POST localhost:3000/mcp/no-such-slug -d '{}'
+curl -sk -o /dev/null -w '%{http_code}\n' https://localhost:3000/mcp/<slug>
+curl -sk -o /dev/null -w '%{http_code}\n' $H -X POST https://localhost:3000/mcp/no-such-slug -d '{}'
 ```
 
 A `stdio` row that reports a red status is an image problem, not a code problem: the runtime
@@ -169,15 +180,27 @@ the same process.
 - **`boot complete settings=0` is normal here.** `stored_count()` counts *registry*
   settings that came from the database, and this instance's only stored setting is
   `routing.instance`, which is not in the registry.
+- **Pooling is a mode, not a URL.** Set `WAYPOINT_POOL_MODE=pgbouncer` when
+  `DATABASE_URL` points at PgBouncer (the `pooling` profile), which turns the
+  prepared-statement cache off; and set `WAYPOINT_DIRECT_DATABASE_URL` to the Postgres URL,
+  because migrations take a session-scoped advisory lock and apply DDL that a
+  transaction-mode pooler cannot promise. Both are read at boot and nothing else reads them.
 - **No Redis.** The Rust binary opens no Redis client at all: cross-replica catalogue
   invalidation, bench propagation and the TypeScript `scheduled-task` lease were not
-  ported. The lease is replaced rather than missed - each loop claims its own row in the
+  ported, and the lease module that briefly existed here was deleted once the loops were
+  shown to claim their own row instead. Each loop claims its own row in the
   statement that reads it - so a multi-replica Rust deployment still cannot run a task
   twice. What is genuinely absent is cross-replica cache invalidation, which costs at most
   `MODEL_CATALOG_TTL_MS` (10 s) of stale catalogue per replica.
-- **`migrate` is still the TypeScript image.** One schema, one owner; the overlay does not
-  touch it, and `--no-deps` is used for the Rust services so a build of the 1.9 GB TS
-  image is not a prerequisite.
+- **The schema belongs to `crates/wp-db`.** There is no `migrate` service, and no image applies
+  DDL except the Rust one: `apps/api/docker-entrypoint.sh` now only `exec`s its command. The
+  first Rust role to boot records `0001` as applied on a database that already has it, runs
+  `0002`, and every later role sees both as done under sqlx's advisory lock.
+  `prisma/schema.prisma` is still what the TypeScript image generates its client from while it
+  runs, but it is no longer a migration path: running `prisma db push` by hand drops
+  `_sqlx_migrations`, and the next boot records `0001` again (the baseline is never re-run) and
+  re-applies `0002`, which is written entirely as `IF NOT EXISTS`.
+
 ## Why the image builds without `ring`
 
 `docs/rust-porting-guide.md` §3 forbids crates whose build script compiles C, because

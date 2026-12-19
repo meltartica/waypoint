@@ -53,12 +53,8 @@ COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/prisma.config.ts ./
 COPY --from=builder /app/package.json ./
 
-# Apply the schema on startup (no committed migrations in this repo) then serve.
-# CRLF is stripped so the script runs under the image's /bin/sh.
-COPY apps/api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
- && chmod +x /usr/local/bin/docker-entrypoint.sh
+# No entrypoint applies schema: `crates/wp-db` owns it and the Rust image applies it at
+# boot. This image only reads the database it was given.
 
 EXPOSE 3001
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["bun", "run", "apps/api/dist/index.js"]

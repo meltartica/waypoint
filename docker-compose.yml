@@ -2,9 +2,14 @@
 #
 #   docker compose up -d --build
 #
-# Then:  http://localhost:3000        the dashboard
-#        http://localhost:3000/v1/models   OpenAI-compatible surface (proxied)
-#        http://localhost:3000/mcp/<slug>  MCP gateway (proxied)
+# Then:  https://localhost:3000        the dashboard
+#        https://localhost:3000/v1/models   OpenAI-compatible surface (proxied)
+#        https://localhost:3000/mcp/<slug>  MCP gateway (proxied)
+#
+# TLS is terminated by both page containers: TLS 1.3 only with post-quantum
+# hybrid key exchange X25519MLKEM768 only. Each container generates its
+# self-signed certificate and private key at start inside its own tmpfs; no
+# certificate path or key is configured, mounted, or persisted on the host.
 #
 # Everything is reachable through the web origin (port 3000) because nginx
 # proxies /api, /v1, /v1beta and /mcp to the api container. The api port is also
@@ -68,19 +73,15 @@ services:
   #
   # Transaction mode: a server connection is handed to a client only for the
   # duration of a transaction. That is the mode that pools well and the mode that
-  # can break anything needing session state across statements. Two consequences
-  # this repo already handles, and one it does not:
-  #   - `prisma db push` is the risky one, because it applies DDL. The api
-  #     entrypoint pushes against DIRECT_DATABASE_URL (set below) so the schema is
-  #     applied straight to Postgres while the app talks through the pooler. That
-  #     removes the question rather than answering it: measured, a db push with
-  #     NOTHING to change succeeds through the pooler ("already in sync"), so a
-  #     DDL-applying push through it is untested and the direct URL is the safe
-  #     path. See docker-entrypoint.sh.
-  #   - Prisma's own connection ceiling is DATABASE_POOL_MAX; the pooler's
-  #     server-side ceiling is PGBOUNCER_POOL_SIZE.
-  #   - NOT handled: a long-running `LISTEN`/session-level advisory lock. Nothing
-  #     in this app uses either today.
+  # can break anything needing session state across statements:
+  #   - The prepared-statement cache is **off** for a pooled deployment
+  #     (`WAYPOINT_POOL_MODE=pgbouncer`), because the server session changes between
+  #     statements and a cached statement is then missing or already taken.
+  #   - Migrations do **not** run through the pooler. `wp_db::pool::migrate` takes a
+  #     session-scoped advisory lock and applies DDL, so a pooled deployment sets
+  #     WAYPOINT_DIRECT_DATABASE_URL (below) and the migrator borrows one direct
+  #     connection for the duration of the boot.
+  #   - NOT handled: a long-running `LISTEN`. Nothing in this app uses it.
   pgbouncer:
     image: edoburu/pgbouncer:v1.23.1-p2
     profiles: ["pooling"]
@@ -201,7 +202,7 @@ services:
       # rather than carrying a second localhost default: a deployment on
       # `waypoint.example.com` that set only CONSOLE_ORIGIN used to leave Cap answering
       # a challenge for a page that no longer exists.
-      CORS_ORIGIN: ${CAP_CORS_ORIGIN:-${CONSOLE_ORIGIN:-http://localhost:3000}}
+      CORS_ORIGIN: ${CAP_CORS_ORIGIN:-${CONSOLE_ORIGIN:-https://localhost:3000}}
       # Behind nginx, so the client address is in X-Forwarded-For. Without this
       # every request would appear to come from the proxy and the per-IP rate
       # limit would throttle the whole world as one client.
@@ -232,8 +233,8 @@ services:
     restart: unless-stopped
 
   api:
-    # Named explicitly so `worker`, `oauth` and `migrate` can run THIS image instead
-    # of each building an identical 1.9 GB copy of it. One definition, four roles.
+    # Named explicitly so `worker` and `oauth` can run THIS image instead
+    # of each building an identical 1.9 GB copy of it. One definition, three roles.
     image: waypoint-api:latest
     build:
       context: .
@@ -255,10 +256,15 @@ services:
       #   WAYPOINT_DATABASE_URL=postgresql://waypoint:changeme@pgbouncer:5432/waypoint_db
       #   WAYPOINT_DIRECT_DATABASE_URL=postgresql://waypoint:changeme@postgres:5432/waypoint_db
       DATABASE_URL: ${WAYPOINT_DATABASE_URL:-postgresql://waypoint:${POSTGRES_PASSWORD:-changeme}@postgres:5432/waypoint_db}
-      # Used ONLY by `prisma db push` in the entrypoint. Set it when DATABASE_URL
-      # goes through a transaction-mode pooler, because db push cannot run there.
-      # Empty by default, in which case push uses DATABASE_URL.
-      DIRECT_DATABASE_URL: ${WAYPOINT_DIRECT_DATABASE_URL:-}
+      # Turn the prepared-statement cache off when DATABASE_URL goes through a
+      # transaction-mode pooler: the pooler hands a client a different server session
+      # between statements, so a cached statement is missing or already taken.
+      WAYPOINT_POOL_MODE: ${WAYPOINT_POOL_MODE:-direct}
+      # Used ONLY by the migrator (`wp_db::pool::migrate`), for the same reason: it takes a
+      # session-scoped advisory lock and applies DDL, neither of which a transaction-mode
+      # pooler can promise. Set it when DATABASE_URL goes through pgbouncer, so migrations
+      # reach Postgres itself. Empty by default, in which case migrate uses DATABASE_URL.
+      WAYPOINT_DIRECT_DATABASE_URL: ${WAYPOINT_DIRECT_DATABASE_URL:-}
       # Ceiling on Postgres connections THIS process holds. Must stay well under
       # the server's max_connections divided by the replica count; set
       # DIRECT_DATABASE_URL and use the `pooling` profile to decouple the two.
@@ -287,7 +293,7 @@ services:
       PERSONALIZATION_KEY: ${PERSONALIZATION_KEY:-}
       # The console origin, from the same variable the page containers read, so one
       # value configures the browser links, this allowlist and Cap's.
-      CORS_ORIGIN: ${CORS_ORIGIN:-${CONSOLE_ORIGIN:-http://localhost:3000}}
+      CORS_ORIGIN: ${CORS_ORIGIN:-${CONSOLE_ORIGIN:-https://localhost:3000}}
       # Where GET /health probes the two page documents. They are two origins now
       # (console :3000, chat :3100), so each is probed through its own compose
       # service. Container-to-container, so these name the services rather than
@@ -297,7 +303,7 @@ services:
       # The public console origin. Used to build the MCP OAuth callback URL, which is
       # registered with each remote server's authorization server and must be
       # reachable by the OPERATOR's browser - not by this container.
-      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://localhost:3000}
       # Override only when that callback lives on another hostname.
       MCP_OAUTH_REDIRECT_URI: ${MCP_OAUTH_REDIRECT_URI:-}
       CHAT_WEB_ORIGIN: ${CHAT_WEB_ORIGIN:-http://chat:80}
@@ -316,7 +322,7 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-http://localhost:3000/api/auth/oidc/callback}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-https://localhost:3000/api/auth/oidc/callback}
       OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
       OIDC_BUTTON_LABEL: ${OIDC_BUTTON_LABEL:-}
       OIDC_ROLE_CLAIM: ${OIDC_ROLE_CLAIM:-groups}
@@ -362,10 +368,6 @@ services:
       # `worker` service, because each of them is a charge or a delivery that must
       # happen once rather than once per replica. See apps/api/src/services/roles.ts.
       WAYPOINT_ROLE: api
-      # `migrate` applies the schema before this container starts. Without this flag
-      # every replica would run `db push --accept-data-loss` on boot, so `--scale
-      # api=3` would be three processes racing to alter the same tables.
-      SKIP_DB_PUSH: "1"
     # No published port: nginx reaches this over the compose network as api:3001,
     # and a published port is what makes `--scale api=N` fail with "port is already
     # allocated". Direct access to the API from the host is the `oauth` service's
@@ -373,12 +375,6 @@ services:
     expose:
       - "3001"
     depends_on:
-      # Nothing starts against a schema nobody has applied. `service_completed_
-      # successfully` waits for a one-shot container to exit 0, which is exactly the
-      # ordering a schema change needs: the code that expects the new column must not
-      # be able to start before the column exists.
-      migrate:
-        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -425,32 +421,6 @@ services:
       - default
       - sandbox-internal
 
-  # ── One-shot: apply the schema, then exit ─────────────────────────────
-  #
-  # This exists so that "who runs DDL" has one answer. Before it, every api container
-  # ran `prisma db push --accept-data-loss` on boot, which made `--scale api=N` N
-  # processes altering the same tables concurrently, and made a rolling restart a
-  # window where the old and new containers pushed different schemas at each other.
-  #
-  # `--accept-data-loss` stays because there are still no committed migrations (the
-  # directory is gitignored) and a dropped column would otherwise block the push. It
-  # is confined to this one container that runs once and exits, which at least means
-  # the destructive flag is not sitting in a long-lived process's boot path.
-  migrate:
-    image: waypoint-api:latest
-    environment:
-      <<: *api-env
-      MIGRATE_ONLY: "1"
-      # The anchor sets SKIP_DB_PUSH=1 for the long-lived services. This container is
-      # the one that DOES the push, so the inherited value has to be undone here -
-      # otherwise it would skip the schema and exit 0, which every `depends_on`
-      # would happily read as "the schema is ready".
-      SKIP_DB_PUSH: "0"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
-
   # ── The timers ───────────────────────────────────────────────────────
   #
   # Single by design. Each loop here is a charge, a delivery or a delete that must
@@ -469,8 +439,6 @@ services:
       # `PORT` is inherited and unused here; the worker's only listener is this one.
       WORKER_PORT: 3003
     depends_on:
-      migrate:
-        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -515,8 +483,6 @@ services:
       - "3001:3001"
       - "1455:1455"
     depends_on:
-      migrate:
-        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -570,14 +536,17 @@ services:
     image: waypoint-web
     command: ["nginx", "-c", "/etc/nginx/waypoint/console.conf", "-g", "daemon off;"]
     ports:
-      - "3000:80"
+      - "3000:443"
+      - "3000:443/udp"
+    tmpfs:
+      - /run/waypoint-tls:rw,nosuid,nodev,noexec,size=1048576,mode=0700
     environment:
       # What `/origins.js` is generated from at start (see the entrypoint hook in
       # the image). The client needs the absolute URL of the OTHER document, and
       # that is a deployment fact: a port here, a domain behind a proxy. Both
       # containers get both values.
-      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}
-      CHAT_ORIGIN: ${CHAT_ORIGIN:-http://localhost:3100}
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://localhost:3000}
+      CHAT_ORIGIN: ${CHAT_ORIGIN:-https://localhost:3100}
     depends_on:
       api:
         condition: service_healthy
@@ -605,10 +574,13 @@ services:
     # chat document from an address that owns its storage, or the split is a
     # naming convention over a shared session.
     ports:
-      - "3100:80"
+      - "3100:443"
+      - "3100:443/udp"
+    tmpfs:
+      - /run/waypoint-tls:rw,nosuid,nodev,noexec,size=1048576,mode=0700
     environment:
-      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-http://localhost:3000}
-      CHAT_ORIGIN: ${CHAT_ORIGIN:-http://localhost:3100}
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://localhost:3000}
+      CHAT_ORIGIN: ${CHAT_ORIGIN:-https://localhost:3100}
     # Serves the chat document at /chat (see chat.conf; `/` answers a 301 to it),
     # so the probe cannot pass without the document being on disk.
     healthcheck:

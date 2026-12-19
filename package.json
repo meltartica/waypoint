@@ -29,8 +29,6 @@
     "check:crates": "bun run scripts/check-crate-budget.ts",
     "typecheck:scripts": "tsc -p scripts/tsconfig.json",
     "db:generate": "bunx prisma generate",
-    "db:push": "bunx prisma db push",
-    "db:migrate": "bunx prisma migrate dev",
     "db:seed": "bunx prisma db seed",
     "prices:sync": "bun run prisma/sync-prices.ts",
     "docker:up": "docker-compose up --build",

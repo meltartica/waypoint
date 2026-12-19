@@ -5,7 +5,7 @@ Live state of the migration described in
 each crate lands; the last column is what a reader should trust over any prose.
 
 Last verified: `cargo check --workspace --all-targets` **0 errors, 0 warnings**;
-`cargo test --workspace` **1,145 passed / 0 failed / 1 ignored**. No endpoint in the
+`cargo test --workspace` **1,132 passed / 0 failed / 1 ignored**. No endpoint in the
 workspace answers `501`, and no capability is unreachable: the last two holes — the
 `NOT_PORTABLE` handlers and the agent loop that had no caller outside its own tests —
 were closed in this pass.
@@ -124,8 +124,8 @@ credential window to twenty-four hours.
 | `apps/web` (React dashboard) | out of scope by design — the plan ports the backend only |
 | Session retention sweep | **ported, and R1 is fixed** - `crates/wp-api/src/jobs/sessions.rs`. The TypeScript deleted by `createdAt` and never looked at `revokedAt`, so it could sign out live sessions. The port deletes revoked rows past retention, and a *live* row only when `COALESCE(last_used_at, created_at)` is older than `max(retention, auth.refreshTokenTtl)` - at which point every token minted from it has provably expired. A refresh lifetime longer than the retention therefore *extends* the live cutoff instead of shortening it, which is R1 with a different trigger |
 | `deepseek_web` model discovery | no catalogue a stored credential can read **and** no models.dev entry, so the sync still answers `NO_CATALOGUE` with a message naming both. `opencode_zen` and `opencode_go` had the same shape and no longer do: `crates/wp-api/src/routes/admin/providers/ask.rs` takes their list from models.dev, keyed by the same billing id the price snapshot already uses |
-| Prisma migration workflow | replaced by `crates/wp-db/migrations/0001_init.sql` + `sqlx::migrate!`; the `db push` habit is gone and that is deliberate. The one table the Rust side needs and TS does not know about (`codex_sign_ins`) was added to the Prisma schema so a TS container start cannot drop it |
-| Catalogue sync, quarantine sync | not ported, and both are per-replica loops that own in-process state: the catalogue cache is rebuilt on read, so a timer would only pre-warm it, and the quarantine set is applied per request from the account rows. `start_replica_loops` therefore starts the prompt-cache sweep and nothing else |
+| Prisma migration workflow | replaced by `crates/wp-db/migrations` + `sqlx::migrate!`, applied as the first boot step of every Rust role under sqlx's advisory lock. A database built by `prisma db push` is **adopted**: `0001` is already true of it, so the row is recorded as applied instead of the file re-run, and `0002_schema_parity.sql` adds the six tables and nine columns that schema never had (`catalog_providers`, `codex_sign_ins`, `conversation_runs`, `notifications`, `plugins`, `provider_logos`, plus `"cacheRead"`, `"cacheWrite"`, `usedCount`, `scope`, `client_profile`, `model_checks`, `archived_at`, `plugin_id`, `auto_capture`). `prisma/schema.prisma` is now only what the TypeScript image generates its client from; `db push` is a manual dev command, and dropping `_sqlx_migrations` is survivable: the next boot re-adopts the baseline (it only ever records `0001`, never runs it twice) and `0002` is written entirely as `IF NOT EXISTS` |
+| Catalogue sync, quarantine sync | not ported, and both are per-replica loops that own in-process state: the listing is now cached for `MODEL_CATALOG_TTL_MS` in `wp-api/src/wiring/catalog_cache.rs`, so a timer would only pre-warm it, and the quarantine set is applied per request from the account rows. There are therefore **no per-replica loops left**, and `boot` has four steps, not five |
 
 Model discovery for the two OpenCode providers now comes from models.dev rather than
 from the operator's keyboard. `opencode_zen` and `opencode_go` declare
@@ -167,11 +167,10 @@ a delete by deadline) or claims its own row in the same statement that reads it
 two replicas cannot both run a task and there is no lock to leak. The cost is stated
 where it is paid: a crash loses one occurrence instead of retrying it.
 
-Nothing on this list is a Rust limitation. The four that used to be listed as
+Nothing on this list is a Rust limitation. The three that used to be listed as
 "cannot": the catalogue request builder exists (`wp_adapters::discovery`), the
-`McpServerRow → McpServerRecord` projection already existed, the webhook `Http`
-seam already existed, and replay re-enters `generate::buffered` — the same function
-every public surface uses.
+`McpServerRow → McpServerRecord` projection already existed, and the webhook `Http`
+seam already existed.
 
 The price snapshot's **write** path is the one gap this table never listed, because it
 looked like it had one: `crates/wp-admin/src/pricing/` carried the parse, the staleness
