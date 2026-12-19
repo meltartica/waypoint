@@ -13,6 +13,7 @@
 import { describe, expect, test } from "bun:test";
 
 const {
+  absoluteVerificationUri,
   bearerFor,
   deviceRequestBody,
   flowFor,
@@ -83,6 +84,17 @@ describe("the two request bodies", () => {
 });
 
 describe("parsing the answers", () => {
+  test("a provider-relative verification_uri resolves to the provider origin", () => {
+    const flow = flowFor("opencode_zen")!;
+    expect(absoluteVerificationUri(flow, "/console/device")).toBe("https://opencode.ai/console/device");
+    expect(absoluteVerificationUri(flow, "/console/device?user_code=ABCD")).toBe(
+      "https://opencode.ai/console/device?user_code=ABCD",
+    );
+    expect(absoluteVerificationUri(flow, "https://auth.example/verify")).toBe(
+      "https://auth.example/verify",
+    );
+  });
+
   test("a device grant needs all three fields, and defaults the interval", () => {
     expect(parseDeviceResponse({ device_code: "d", user_code: "u" })).toBeNull();
     const grant = parseDeviceResponse({

@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { authMiddleware } from "../middleware/auth.js";
 import { prisma } from "../services/prisma.js";
 import {
+  absoluteVerificationUri,
   bodyContentType,
   deviceRequestBody,
   flowFor,
@@ -64,6 +65,12 @@ accountOAuthRoutes.post("/:provider/account/start", authMiddleware, async (c) =>
       signal: AbortSignal.timeout(15_000),
     });
     const grant = parseDeviceResponse(await response.json().catch(() => null));
+    if (grant) {
+      grant.verificationUri = absoluteVerificationUri(flow, grant.verificationUri);
+      if (grant.verificationUriComplete) {
+        grant.verificationUriComplete = absoluteVerificationUri(flow, grant.verificationUriComplete);
+      }
+    }
     if (!grant) {
       return c.json(
         {

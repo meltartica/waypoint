@@ -25,4 +25,10 @@ describe("provider credential options", () => {
     expect(dialog).toContain("!oauthSelected && (");
     expect(dialog).toContain("{!oauthSelected ? (");
   });
+
+  test("OAuth mode hides manual console cookie/workspace fields and pairs priority/client identity", () => {
+    expect(dialog).toContain('provider.startsWith("opencode") && !oauthSelected ?');
+    expect(dialog).toContain('clientProfiles.length > 0 ? "grid grid-cols-2 gap-3"');
+    expect(dialog).toContain("const clientProfiles = clientProfileItems(provider)");
+  });
 });

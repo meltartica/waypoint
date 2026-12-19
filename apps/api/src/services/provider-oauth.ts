@@ -199,6 +199,12 @@ export function parseDeviceResponse(body: unknown): DeviceGrant | null {
   };
 }
 
+/** Resolve relative device URLs (OpenCode's /console/device) to the provider origin. */
+export function absoluteVerificationUri(flow: ProviderOAuthFlow, uri: string): string {
+  if (!uri || /^https?:\/\//i.test(uri)) return uri;
+  return new URL(uri, new URL(flow.deviceEndpoint).origin).toString();
+}
+
 /**
  * The organization and workspace an ID token belongs to.
  *
@@ -272,7 +278,12 @@ export function bearerFor(flow: ProviderOAuthFlow, tokens: TokenSet): string | n
 }
 
 /**
- * Store a completed sign-in on the account.
+ * Create a new account for a completed sign-in.
+ *
+ * Each completed Add Account sign-in creates its own row (the Rust port already
+ * does the same); updating the user's first matching account silently swallowed
+ * the new login and left the account list unchanged. Token renewal is a separate
+ * route keyed by account id.
  *
  * `mistral` is a provider that normally authenticates with a key; an account signed in by OAuth
  * therefore stores no key at all and puts the bearer in `accessToken`, which is what the adapter
@@ -294,16 +305,6 @@ export async function saveAccount(
     tokenExpiresAt: tokens.expiresAt,
     active: true,
   };
-
-  const existing = await prisma.account.findFirst({
-    where: { provider: flow.provider, createdByUserId: userId },
-    select: { id: true },
-  });
-
-  if (existing) {
-    await prisma.account.update({ where: { id: existing.id }, data });
-    return { accountId: existing.id };
-  }
 
   const account = await prisma.account.create({
     data: {

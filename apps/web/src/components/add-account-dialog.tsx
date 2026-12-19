@@ -24,7 +24,6 @@ import { toast } from "@/lib/notify"
 import { ProviderSignIn, useAccountFlows } from "@/components/provider-sign-in"
 import { providerLabels, toUrlName } from "@/pages/Providers"
 import {
-  clientProfileChoices,
   clientProfileItems,
   initialEndpointFor,
   providerEndpointsFor,
@@ -472,6 +471,7 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
   const accountFlow = !editing ? (flows.data ?? []).find((entry) => entry.provider === provider) : undefined
   const canChooseAuth = Boolean(accountFlow) && selectedProvider?.type === "api_key"
   const oauthSelected = canChooseAuth && authMethod === "oauth"
+  const clientProfiles = clientProfileItems(provider)
   const filteredProviders = (providers ?? []).filter((p: any) => p.name !== "deepseek_web")
   const urlName = toUrlName(provider)
   const endpoints = providerEndpointsFor(provider)
@@ -659,6 +659,7 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
             the control for a list you cannot see the end of - for 1..5 it was three interactions and
             two nested portals to choose a number.
           */}
+          <div className={clientProfiles.length > 0 ? "grid grid-cols-2 gap-3" : "space-y-2"}>
           <div className="space-y-2">
             <label className="text-sm font-medium">Priority</label>
             <Select
@@ -687,11 +688,11 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
             provider it would be a control with no reader. "Waypoint" is the default and is what
             the gateway did before this existed.
           */}
-          {clientProfileChoices(provider).length > 0 ? (
+          {clientProfiles.length > 0 ? (
             <div className="space-y-2">
               <label className="text-sm font-medium">Client identity</label>
               <Select
-                items={clientProfileItems(provider)}
+                items={clientProfiles}
                 value={clientProfile || "waypoint"}
                 onValueChange={(v) => setClientProfile(v === "waypoint" ? "" : (v ?? ""))}
               >
@@ -699,7 +700,7 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
                   <SelectValue placeholder="Waypoint (default)" />
                 </SelectTrigger>
                 <SelectContent>
-                  {clientProfileItems(provider).map((item) => (
+                  {clientProfiles.map((item) => (
                     <SelectItem key={item.value} value={item.value}>
                       {item.label}
                     </SelectItem>
@@ -708,6 +709,7 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
               </Select>
             </div>
           ) : null}
+          </div>
 
           {/* Provider selector — only when creating: an account's provider is its identity. */}
           {!isFixed && !editing && (
@@ -818,7 +820,7 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
             the add and edit dialogs were unified, so the only metered provider on the instance was
             unreadable.
           */}
-          {provider.startsWith("opencode") ? (
+          {provider.startsWith("opencode") && !oauthSelected ? (
             <>
               <div className="space-y-2">
                 <label className="text-sm font-medium">Console cookie</label>
