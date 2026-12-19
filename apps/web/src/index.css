@@ -124,6 +124,8 @@ html.dark[data-incognito] {
 
 @theme inline {
   --font-sans: 'Inter Variable', sans-serif;
+  /* One typeface across the gateway UI: technical values use the same family, not Consolas. */
+  --font-mono: 'Inter Variable', sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -270,5 +272,10 @@ html.dark[data-incognito] {
   }
   .katex-display > .katex {
     white-space: normal;
+  }
+}
+@layer base {
+  html, body, code, kbd, samp, pre {
+    font-family: 'Inter Variable', sans-serif;
   }
 }

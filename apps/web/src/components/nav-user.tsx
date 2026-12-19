@@ -14,8 +14,17 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { UserAvatar } from "@/components/user-avatar"
+import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+  DrawerTrigger,
+} from "@/components/ui/drawer"
+import { ToolbarRadioMenu } from "@/components/toolbar-radio-menu"
 import { useMe } from "@/hooks/useApi"
 import { hasPermission } from "@waypoint/types"
 import {
@@ -33,12 +42,12 @@ import {
 import { useTheme } from "next-themes"
 import { useState } from "react"
 import { toast } from "@/lib/notify"
+import { cn } from "@/lib/utils"
 import {
   alertsEnabled,
   alertsSupported,
   setAlertsEnabled,
 } from "@/lib/desktop-alerts"
-import { cn } from "@/lib/utils"
 import { useDispatch } from "react-redux"
 import { useNavigate } from "react-router-dom"
 import { signOut } from "@/lib/api"
@@ -49,10 +58,15 @@ import { signOut } from "@/lib/api"
  * than a custom set: a monitor for "system", a sun and a moon for the overrides.
  */
 const THEMES = [
-  { value: "system", label: "System theme", Icon: MonitorIcon },
-  { value: "light", label: "Light mode", Icon: SunIcon },
-  { value: "dark", label: "Dark mode", Icon: MoonIcon },
+  { value: "system", short: "System", Icon: MonitorIcon },
+  { value: "light", short: "Light", Icon: SunIcon },
+  { value: "dark", short: "Dark", Icon: MoonIcon },
 ] as const
+const THEME_ITEMS = THEMES.map(({ value, short, Icon }) => ({
+  value,
+  label: short,
+  icon: <Icon className="size-4" />,
+}))
 
 /**
  * The signed-in user, at the foot of the sidebar.
@@ -90,20 +104,58 @@ export function NavUser({
    */
   onOpenSettings?: () => void
 }) {
-  const { isMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   const dispatch = useDispatch()
   const navigate = useNavigate()
   const { data: me } = useMe()
   const { theme, setTheme } = useTheme()
+  const currentTheme = THEMES.find(({ value }) => value === theme) ?? THEMES[0]
+  const themeMenu = (
+    <ToolbarRadioMenu
+      value={currentTheme.value}
+      options={THEME_ITEMS}
+      onChange={(next) => setTheme(next)}
+      icon={<currentTheme.Icon className="size-3.5" />}
+      triggerClassName="ms-auto"
+    />
+  )
   const [alerts, setAlerts] = useState(() => alertsEnabled())
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const roleLabel =
+    me?.roleLabel?.trim() ||
+    (me?.role ? me.role.charAt(0).toUpperCase() + me.role.slice(1) : null)
+  const roleBadge = roleLabel ? (
+    <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px] leading-4">
+      {roleLabel}
+    </Badge>
+  ) : null
   const alertsAvailable = alertsSupported()
   const canViewKeys = hasPermission(me?.permissions ?? [], "keys.view")
+
+  const handleAlertsChange = async (next: boolean) => {
+    const result = await setAlertsEnabled(next)
+    // A stored "on" with no permission is a setting that silently does
+    // nothing, so the switch follows the browser's answer, not the click.
+    setAlerts(result === "granted")
+    if (next && result === "denied") {
+      toast.error("Your browser blocked notifications. Allow them in site settings.")
+    }
+  }
+
+  const closeMobile = () => {
+    setMobileOpen(false)
+    setOpenMobile(false)
+  }
 
   if (loading) {
     return (
       <SidebarMenu>
         <SidebarMenuItem>
-          <div className="flex items-center gap-2 rounded-md p-2" aria-busy="true" aria-label="Loading account">
+          <div
+            className="flex items-center gap-2 rounded-xl border border-border bg-card p-2 shadow-xs"
+            aria-busy="true"
+            aria-label="Loading account"
+          >
             <Skeleton className="size-8 shrink-0 rounded-full" />
             <div className="grid flex-1 gap-1.5">
               <Skeleton className="h-3 w-24 rounded-sm" />
@@ -115,13 +167,146 @@ export function NavUser({
     )
   }
 
+  if (isMobile) {
+    return (
+      <SidebarMenu>
+        <SidebarMenuItem>
+          <Drawer open={mobileOpen} onOpenChange={setMobileOpen} showSwipeHandle>
+            <DrawerTrigger
+              render={
+                <SidebarMenuButton
+                  size="lg"
+                  className="h-auto rounded-xl border border-border bg-card shadow-xs aria-expanded:bg-muted"
+                />
+              }
+            >
+              <UserAvatar
+                name={user.name}
+                email={user.email}
+                src={user.avatar || undefined}
+              />
+              <div className="grid flex-1 text-start text-sm leading-tight">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-medium">{user.name}</span>
+                  {roleBadge}
+                </span>
+                <span className="truncate text-xs text-foreground/70">
+                  {user.email}
+                </span>
+              </div>
+              <EllipsisVerticalIcon className="ms-auto size-4" />
+            </DrawerTrigger>
+            <DrawerContent>
+              <DrawerHeader className="pb-1">
+                <DrawerTitle>Account</DrawerTitle>
+              </DrawerHeader>
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6">
+                <div className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-2.5 shadow-xs">
+                  <UserAvatar
+                    name={user.name}
+                    email={user.email}
+                    src={user.avatar || undefined}
+                  />
+                  <div className="grid min-w-0 flex-1 text-start text-sm leading-tight">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium">{user.name}</span>
+                      {roleBadge}
+                    </span>
+                    <span className="truncate text-xs text-muted-foreground">
+                      {user.email}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid auto-cols-fr grid-flow-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeMobile()
+                      navigate("/account")
+                    }}
+                    className="flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-xl border border-border/60 bg-muted p-2 text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-accent"
+                  >
+                    <CircleUserRoundIcon className="size-5" />
+                    Account
+                  </button>
+                  {canViewKeys && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeMobile()
+                        navigate("/settings/keys")
+                      }}
+                      className="flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-xl border border-border/60 bg-muted p-2 text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-accent"
+                    >
+                      <KeyIcon className="size-5" />
+                      API Keys
+                    </button>
+                  )}
+                  {onOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeMobile()
+                        onOpenSettings()
+                      }}
+                      className="flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-xl border border-border/60 bg-muted p-2 text-xs font-medium transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-accent"
+                    >
+                      <Settings2Icon className="size-5" />
+                      Settings
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-3 divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-muted">
+                  <div className="flex min-h-11 items-center gap-2 px-3 py-1.5 text-xs">
+                    <SunMoonIcon className="size-4 shrink-0" />
+                    <span>Theme</span>
+                    {themeMenu}
+                  </div>
+                  {alertsAvailable ? (
+                    <div className="flex min-h-11 items-center gap-2 px-3 py-1.5 text-xs">
+                      <BellRingIcon className="size-4 shrink-0" />
+                      <span>Browser Alerts</span>
+                      <Switch
+                        className="ms-auto"
+                        checked={alerts}
+                        onCheckedChange={handleAlertsChange}
+                        aria-label="Browser alerts"
+                      />
+                    </div>
+                  ) : null}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeMobile()
+                    void signOut()
+                  }}
+                  className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-700/60 bg-red-600 px-3 text-sm font-medium text-white shadow-sm transition-colors outline-none hover:bg-red-700 focus-visible:ring-2 focus-visible:ring-red-500/50 active:bg-red-800"
+                >
+                  <LogOutIcon className="size-4" />
+                  Log out
+                </button>
+              </div>
+            </DrawerContent>
+          </Drawer>
+        </SidebarMenuItem>
+      </SidebarMenu>
+    )
+  }
+
   return (
     <SidebarMenu>
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <SidebarMenuButton size="lg" className="aria-expanded:bg-muted" />
+              <SidebarMenuButton
+                size="lg"
+                className="h-auto rounded-xl border border-border bg-card shadow-xs aria-expanded:bg-muted"
+              />
             }
           >
             <UserAvatar
@@ -130,7 +315,10 @@ export function NavUser({
               src={user.avatar || undefined}
             />
             <div className="grid flex-1 text-start text-sm leading-tight">
-              <span className="truncate font-medium">{user.name}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate font-medium">{user.name}</span>
+                {roleBadge}
+              </span>
               <span className="truncate text-xs text-foreground/70">
                 {user.email}
               </span>
@@ -145,14 +333,17 @@ export function NavUser({
           >
             <DropdownMenuGroup>
               <DropdownMenuLabel className="p-0 font-normal">
-                <div className="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-2 py-2 text-start text-sm shadow-xs">
                   <UserAvatar
                     name={user.name}
                     email={user.email}
                     src={user.avatar || undefined}
                   />
                   <div className="grid flex-1 text-start text-sm leading-tight">
-                    <span className="truncate font-medium">{user.name}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium">{user.name}</span>
+                      {roleBadge}
+                    </span>
                     <span className="truncate text-xs text-muted-foreground">
                       {user.email}
                     </span>
@@ -173,16 +364,10 @@ export function NavUser({
                 </DropdownMenuItem>
               )}
               {/*
-                A ROW, not three menu items: a menu item closes the menu, and choosing a
-                theme is the one setting you want to try twice.
-
-                Its box is `DropdownMenuItem`'s own (`gap-1.5 rounded-md px-1.5 py-1
-                text-sm`, icons at `size-4`), because a row that does not share the
-                menu's metrics reads as something pasted in: the previous version was
-                `text-xs` with `px-1 py-1.5`, so its label sat 1px off every other row
-                and 2px smaller. The segmented control takes the right end with
-                `ms-auto`, and only the buttons inside it are interactive - the row
-                itself is not a target, which is why it has no hover state.
+                A row, not three menu items: choosing a theme is the one setting
+                worth trying twice. Its box is `DropdownMenuItem`'s own, and the
+                selector reuses the same toolbar dropdown button and radio menu
+                as the Requests date picker, with an icon per choice.
               */}
               <div className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm">
                 {/* No colour class: the other rows' icons inherit the item's
@@ -194,17 +379,17 @@ export function NavUser({
                   aria-label="Theme"
                   className="ms-auto flex items-center gap-0.5 rounded-md bg-muted p-0.5"
                 >
-                  {THEMES.map(({ value, label, Icon }) => (
+                  {THEMES.map(({ value, short, Icon }) => (
                     <button
                       key={value}
                       type="button"
                       onClick={() => setTheme(value)}
-                      aria-label={label}
-                      aria-pressed={theme === value}
-                      title={label}
+                      aria-label={`${short} theme`}
+                      aria-pressed={currentTheme.value === value}
+                      title={`${short} theme`}
                       className={cn(
                         "flex size-6 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
-                        theme === value && "bg-background text-foreground shadow-sm",
+                        currentTheme.value === value && "bg-background text-foreground shadow-sm",
                       )}
                     >
                       <Icon className="size-3.5" />
@@ -225,15 +410,7 @@ export function NavUser({
                   <Switch
                     className="ms-auto"
                     checked={alerts}
-                    onCheckedChange={async (next) => {
-                      const result = await setAlertsEnabled(next)
-                      // A stored "on" with no permission is a setting that silently does
-                      // nothing, so the switch follows the browser's answer, not the click.
-                      setAlerts(result === "granted")
-                      if (next && result === "denied") {
-                        toast.error("Your browser blocked notifications. Allow them in site settings.")
-                      }
-                    }}
+                    onCheckedChange={handleAlertsChange}
                     aria-label="Browser alerts"
                   />
                 </div>

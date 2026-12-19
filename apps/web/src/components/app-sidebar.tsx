@@ -33,6 +33,7 @@ import {
   ZapIcon,
   BlocksIcon,
   GaugeIcon,
+  TimerIcon,
   BoxesIcon,
   UsersIcon,
   BellIcon,
@@ -87,18 +88,6 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
           permission: "usage.view",
         },
         {
-          title: "Requests",
-          url: "/requests",
-          icon: <ListChecksIcon />,
-          permission: "usage.view",
-        },
-        {
-          title: "Errors",
-          url: "/errors",
-          icon: <CircleAlertIcon />,
-          permission: "usage.view",
-        },
-        {
           title: "Providers",
           url: "/providers",
           icon: <ServerIcon />,
@@ -141,6 +130,34 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
       ],
     },
     {
+      label: "Analysis",
+      items: [
+        {
+          title: "Requests",
+          url: "/requests",
+          icon: <ListChecksIcon />,
+          permission: "usage.view",
+        },
+        {
+          title: "Errors",
+          url: "/errors",
+          icon: <CircleAlertIcon />,
+          permission: "usage.view",
+        },
+        {
+          title: "Speed Test",
+          url: "/speed-test",
+          icon: <TimerIcon />,
+        },
+        {
+          title: "Audit",
+          url: "/audit",
+          icon: <ScrollTextIcon />,
+          permission: "settings.manage",
+        },
+      ],
+    },
+    {
       label: "Admin",
       items: [
         {
@@ -153,12 +170,6 @@ const data: { navGroups: { label: string; items: NavMainItem[] }[]; navSecondary
           title: "Webhooks",
           url: "/webhooks",
           icon: <BellIcon />,
-          permission: "settings.manage",
-        },
-        {
-          title: "Audit log",
-          url: "/audit",
-          icon: <ScrollTextIcon />,
           permission: "settings.manage",
         },
         {
@@ -219,9 +230,9 @@ export function AppSidebar({
   const { isMobile, setOpenMobile } = useSidebar()
   const [searchOpen, setSearchOpen] = React.useState(false)
   const user = {
-    name: me?.name ?? "Waypoint User",
-    email: me?.email ?? "user@example.com",
-    avatar: "",
+    name: me?.name || me?.username || "Waypoint User",
+    email: me?.username ? `@${me.username}` : me?.email ?? "user@example.com",
+    avatar: me?.avatar ?? "",
   }
 
   // Entries gated on a permission are simply not rendered, so the nav matches

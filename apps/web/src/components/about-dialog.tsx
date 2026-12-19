@@ -14,10 +14,18 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { commitUrlFor, formatBuildDate, markSize, MODEL_GROUPS } from "@/lib/about"
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
+import {
+  commitUrlFor,
+  formatBuildDate,
+  githubAvatarFor,
+  githubProfileFor,
+  markSize,
+  MODEL_GROUPS,
+} from "@/lib/about"
 import { cn } from "@/lib/utils"
 import { DeepSeek, LobeHub, Meta, XiaomiMiMo, Zhipu, type IconType } from "@lobehub/icons"
-import { ArrowUpRightIcon, MailIcon, SparklesIcon } from "lucide-react"
+import { ArrowUpRightIcon, SparklesIcon } from "lucide-react"
 
 /**
  * Icons are looked up by the id they are exported under in `@lobehub/icons`
@@ -167,11 +175,11 @@ function ContactCard({
   label: string
   value: string
 }) {
-  const external = !href.startsWith("mailto:")
   return (
     <a
       href={href}
-      {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
+      target="_blank"
+      rel="noreferrer"
       className="group flex min-w-0 items-center gap-3 rounded-xl bg-background/40 px-3 py-2 ring-1 ring-foreground/10 ring-inset transition-colors hover:bg-foreground/5"
     >
       <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-foreground/5 text-foreground/80 ring-1 ring-foreground/10">
@@ -183,6 +191,38 @@ function ContactCard({
       </span>
       <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
     </a>
+  )
+}
+
+/** Clicking the email inside the maintainer card copies it without leaving the dialog. */
+function CopyEmailButton({ email }: { email: string }) {
+  const [copied, setCopied] = React.useState(false)
+  const copy = (event: React.MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    void navigator.clipboard.writeText(email).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    })
+  }
+  return (
+    <HoverCard>
+      <HoverCardTrigger
+        render={
+          <button
+            type="button"
+            onClick={copy}
+            aria-label={`Copy email ${email}`}
+            className="min-w-0 truncate rounded px-1 py-0.5 text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+          />
+        }
+      >
+        {copied ? "Copied" : email}
+      </HoverCardTrigger>
+      <HoverCardContent side="top" className="w-auto px-2 py-1 text-xs">
+        {copied ? "Copied" : "Click to copy email"}
+      </HoverCardContent>
+    </HoverCard>
   )
 }
 
@@ -211,6 +251,8 @@ export function AboutDialog({
   const author = about.author
   const builtLabel = formatBuildDate(about.generatedAt)
   const commitUrl = commitUrlFor(about.repository, about.sha)
+  const profileUrl = githubProfileFor(about.repository)
+  const avatarUrl = githubAvatarFor(about.repository)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -228,7 +270,7 @@ export function AboutDialog({
             the INNER column rather than the viewport: a ring is drawn outside
             the border box, so a card sitting flush against a padded-but-clipped
             viewport loses its ring on that edge and reads as cut off. */}
-        <ScrollArea className="min-h-0">
+        <ScrollArea className="min-h-0 pr-3">
           <div className="flex flex-col gap-6 px-1 pb-1">
             <div className="rounded-xl bg-card p-3 ring-1 ring-foreground/10 ring-inset">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -267,12 +309,30 @@ export function AboutDialog({
                   value={about.repository.replace(/^https?:\/\/(www\.)?/, "")}
                 />
                 {author ? (
-                  <ContactCard
-                    href={`mailto:${author.email}`}
-                    icon={<MailIcon className="size-4" />}
-                    label="Maintainer"
-                    value={author.email ? `${author.name} (${author.email})` : author.name}
-                  />
+                  <a
+                    href={profileUrl ?? about.repository}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="group flex min-w-0 items-center gap-3 rounded-xl bg-background/40 px-3 py-2 ring-1 ring-foreground/10 ring-inset transition-colors hover:bg-foreground/5"
+                  >
+                    <span className="size-8 shrink-0 overflow-hidden rounded-lg bg-foreground/5 ring-1 ring-foreground/10">
+                      {avatarUrl ? (
+                        <img src={avatarUrl} alt="" className="size-8 object-cover" />
+                      ) : (
+                        <GithubMark className="size-4 m-2" />
+                      )}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="text-[11px] tracking-wide text-muted-foreground uppercase">
+                        Maintainer
+                      </span>
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="truncate text-xs font-medium">{author.name}</span>
+                        {author.email ? <CopyEmailButton email={author.email} /> : null}
+                      </span>
+                    </span>
+                    <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                  </a>
                 ) : null}
               </div>
             </div>

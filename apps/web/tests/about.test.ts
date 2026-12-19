@@ -5,6 +5,8 @@ import { join } from "node:path";
 import {
   commitUrlFor,
   formatBuildDate,
+  githubAvatarFor,
+  githubProfileFor,
   markSize,
   MARK_SIZES,
   MODEL_GROUPS,
@@ -153,6 +155,32 @@ describe("formatBuildDate", () => {
   test("an unparseable timestamp renders as a dash", () => {
     expect(formatBuildDate("")).toBe("-");
     expect(formatBuildDate("not a date")).toBe("-");
+  });
+});
+
+describe("githubProfileFor / githubAvatarFor", () => {
+  test("derives the maintainer profile and avatar from the repository", () => {
+    expect(githubProfileFor("https://github.com/meltartica/waypoint")).toBe(
+      "https://github.com/meltartica",
+    );
+    expect(githubAvatarFor("https://github.com/meltartica/waypoint")).toBe(
+      "https://github.com/meltartica.png?size=64",
+    );
+    expect(githubProfileFor("https://example.com/repo")).toBeNull();
+    expect(githubAvatarFor("git@github.com:meltartica/waypoint.git")).toBeNull();
+  });
+
+  test("maintainer card links to GitHub with avatar and copies email in place", () => {
+    expect(componentSource).toContain("href={profileUrl ?? about.repository}");
+    expect(componentSource).toContain("<img src={avatarUrl}");
+    expect(componentSource).toContain("function CopyEmailButton");
+    expect(componentSource).toContain("navigator.clipboard.writeText(email)");
+    expect(componentSource).toContain("event.preventDefault()");
+    expect(componentSource).toContain('<ScrollArea className="min-h-0 pr-3">');
+    expect(componentSource).not.toContain("mailto:");
+    expect(componentSource).toContain("<HoverCard");
+    expect(componentSource).toContain("Click to copy email");
+    expect(componentSource).not.toContain("title={`Copy ${email}`}");
   });
 });
 

@@ -88,6 +88,21 @@ export function formatBuildDate(iso: string, locale?: string): string {
 }
 
 /**
+ * The GitHub profile behind a repository URL, or null for a non-GitHub remote.
+ * The About card links the maintainer there and uses the same account's avatar.
+ */
+export function githubProfileFor(repository: string): string | null {
+  const match = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)/i.exec(repository.trim())
+  return match ? `https://github.com/${match[1]}` : null
+}
+
+/** GitHub's account avatar image URL for the repository owner. */
+export function githubAvatarFor(repository: string, size = 64): string | null {
+  const profile = githubProfileFor(repository)
+  return profile ? `${profile}.png?size=${size}` : null
+}
+
+/**
  * The commit link. `unknown` is what the build writes when it had no git
  * metadata at all, so the link falls back to the repository root rather than
  * pointing at a commit that does not exist.
