@@ -282,14 +282,15 @@ export default defineConfig({
     sourcemap: false,
     minify: "esbuild",
     target: "esnext",
-    // Two documents, two bundles: the console (`index.html`) and chat
-    // (`chat.html`). This is what makes the split real - with a single input the
-    // build would emit one entry and one shared vendor chunk, and both "pages"
-    // would load the same code.
+    // Three documents, three bundles: the console (`index.html`), chat
+    // (`chat.html`), and the standalone status page (`status.html`). This is what
+    // makes the split real - with a single input the build would emit one entry
+    // and the pages would load the same code.
     rollupOptions: {
       input: {
         index: path.resolve(webRoot, "index.html"),
         chat: path.resolve(webRoot, "chat.html"),
+        status: path.resolve(webRoot, "status.html"),
       },
       output: {
         manualChunks: {

@@ -502,9 +502,9 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  # ── The two page containers ─────────────────────────────────────────
+  # ── The three page containers ───────────────────────────────────────
   #
-  # Console and chat are TWO CONTAINERS from ONE image, and two ORIGINS.
+  # Console, chat and status are THREE CONTAINERS from ONE image, and separate ORIGINS.
   #
   # The image is identical (same built dist, so the hashed /assets keep the same
   # names and either container can serve them); the difference is which nginx
@@ -514,6 +514,9 @@ services:
   #                           /v1beta, /mcp and /cap proxy it needs.
   #   chat      chat.conf     :3100. The chat document and the same proxies,
   #                           under its OWN origin.
+  #   status    status.conf   :3200. The standalone status document at `/`,
+  #                           with its own `/api` proxy. No dependency on console
+  #                           or chat, so it stays up when either is down.
   #
   # Why two origins instead of one: an origin owns its localStorage, so the
   # console's access token is unreadable from any script running in the chat
@@ -585,6 +588,30 @@ services:
     # so the probe cannot pass without the document being on disk.
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/chat"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  status:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: waypoint-web
+    command: ["nginx", "-c", "/etc/nginx/waypoint/status.conf", "-g", "daemon off;"]
+    ports:
+      - "3200:443"
+      - "3200:443/udp"
+    tmpfs:
+      - /run/waypoint-tls:rw,nosuid,nodev,noexec,size=1048576,mode=0700
+    environment:
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://localhost:3000}
+      CHAT_ORIGIN: ${CHAT_ORIGIN:-https://localhost:3100}
+    # Serves status.html at `/` (status.conf), so the probe cannot pass without
+    # the standalone status document being on disk.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
       interval: 15s
       timeout: 5s
       retries: 5

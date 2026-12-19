@@ -17,10 +17,11 @@
  */
 import { Hono } from "hono";
 import { prisma } from "../services/prisma.js";
+import { recentOutcomeStatus } from "../services/status-monitor.js";
 import pkg from "../../package.json";
 
 /** How often a health sample is written, however often the page is opened. */
-const HEALTH_SAMPLE_INTERVAL_MS = Number(process.env.HEALTH_SAMPLE_INTERVAL_MS ?? 300_000);
+const HEALTH_SAMPLE_INTERVAL_MS = Number(process.env.HEALTH_SAMPLE_INTERVAL_MS ?? 60_000);
 
 /** The dashboard's uptime history window, and therefore the retention limit. */
 const HEALTH_HISTORY_DAYS = 90;
@@ -39,6 +40,17 @@ const HEALTH_HISTORY_DAYS = 90;
  */
 const WEB_ORIGIN = process.env.WEB_ORIGIN ?? "http://console:80";
 const CHAT_WEB_ORIGIN = process.env.CHAT_WEB_ORIGIN ?? "http://chat:80";
+
+/**
+ * The gateway's own inference surface, on the API's internal listener.
+ *
+ * The probe goes straight to the API container rather than through nginx, so it
+ * checks the `/v1/models` handler and its JSON without depending on the console
+ * container or the public edge. `PORT` is the API's configured listener port.
+ */
+const INFERENCE_ORIGIN = (
+  process.env.INFERENCE_ORIGIN ?? `http://127.0.0.1:${Number(process.env.PORT) || 3002}`
+).replace(/\/+$/, "");
 
 /**
  * The two page documents, each with its own origin and a marker only it carries.
@@ -95,6 +107,27 @@ async function pingDatabase(): Promise<string> {
 }
 
 /**
+ * Probe the OpenAI-compatible `/v1/models` listing on the API itself.
+ *
+ * A 200 with the expected `list` envelope means the inference surface is
+ * answering; a non-200 or the wrong body is `down`, and a refused connection is
+ * `unknown` for the same reason a page probe is when nginx cannot be reached.
+ */
+async function probeInference(): Promise<string> {
+  try {
+    const res = await fetch(`${INFERENCE_ORIGIN}/v1/models`, {
+      signal: AbortSignal.timeout(4000),
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) return "down";
+    const body = (await res.json()) as { object?: unknown; data?: unknown };
+    return body?.object === "list" && Array.isArray(body.data) ? "ok" : "down";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
  * Write a sample when one is due, and report the pages.
  *
  * The throttle is what turns "one row every 15 seconds because a container asked"
@@ -107,17 +140,35 @@ async function pingDatabase(): Promise<string> {
  * Returns `writeFailed` so the caller can report the database honestly: a failed
  * INSERT means the database is not accepting writes, whatever the ping said.
  */
-async function sample(db: string, cutoff: Date): Promise<{ pages: PageStatus; writeFailed: boolean }> {
+async function sample(
+  db: string,
+  cutoff: Date,
+): Promise<{ pages: PageStatus; inference: string; outcome: string; writeFailed: boolean }> {
   try {
     const last = await prisma.healthCheck.findFirst({
       orderBy: { createdAt: "desc" },
-      select: { createdAt: true, consoleStatus: true, chatStatus: true },
+      select: {
+        createdAt: true,
+        consoleStatus: true,
+        chatStatus: true,
+        inferenceStatus: true,
+        outcomeStatus: true,
+      },
     });
     const due = !last || Date.now() - last.createdAt.getTime() >= HEALTH_SAMPLE_INTERVAL_MS;
     if (!due && last) {
-      return { pages: { console: last.consoleStatus, chat: last.chatStatus }, writeFailed: false };
+      return {
+        pages: { console: last.consoleStatus, chat: last.chatStatus },
+        inference: last.inferenceStatus,
+        outcome: last.outcomeStatus,
+        writeFailed: false,
+      };
     }
-    const probed = await Promise.all(PAGES.map((p) => probePage(p.origin, p.path, p.marker)));
+    const [probed, inference, outcome] = await Promise.all([
+      Promise.all(PAGES.map((p) => probePage(p.origin, p.path, p.marker))),
+      probeInference(),
+      recentOutcomeStatus(),
+    ]);
     const pages: PageStatus = { console: probed[0], chat: probed[1] };
     await prisma.healthCheck.create({
       data: {
@@ -125,12 +176,24 @@ async function sample(db: string, cutoff: Date): Promise<{ pages: PageStatus; wr
         dbStatus: db,
         consoleStatus: pages.console,
         chatStatus: pages.chat,
+        inferenceStatus: inference,
+        outcomeStatus: outcome,
       },
     });
     await prisma.healthCheck.deleteMany({ where: { createdAt: { lt: cutoff } } });
-    return { pages, writeFailed: false };
+    return { pages, inference, outcome, writeFailed: false };
   } catch {
-    return { pages: UNKNOWN_PAGES, writeFailed: true };
+    return { pages: UNKNOWN_PAGES, inference: "unknown", outcome: "unknown", writeFailed: true };
+  }
+}
+
+/** One-minute background sample; also keeps the page route populated between visits. */
+export async function sampleHealthNow(): Promise<void> {
+  try {
+    const db = await pingDatabase();
+    await sample(db, new Date(Date.now() - HEALTH_HISTORY_DAYS * 86400000));
+  } catch {
+    // The next tick retries; /health reports a down database from the ping itself.
   }
 }
 
@@ -161,6 +224,8 @@ async function readHistory(cutoff: Date) {
     db_status: string;
     console_status: string;
     chat_status: string;
+    inference_status: string;
+    outcome_status: string;
   };
   try {
     const daily = await prisma.$queryRaw<Row[]>`
@@ -168,7 +233,9 @@ async function readHistory(cutoff: Date) {
              (array_agg(api_status     ORDER BY created_at DESC))[1] AS api_status,
              (array_agg(db_status      ORDER BY created_at DESC))[1] AS db_status,
              (array_agg(console_status ORDER BY created_at DESC))[1] AS console_status,
-             (array_agg(chat_status    ORDER BY created_at DESC))[1] AS chat_status
+             (array_agg(chat_status    ORDER BY created_at DESC))[1] AS chat_status,
+             (array_agg(inference_status ORDER BY created_at DESC))[1] AS inference_status,
+             (array_agg(outcome_status ORDER BY created_at DESC))[1] AS outcome_status
       FROM health_checks
       WHERE created_at >= ${cutoff}
       GROUP BY 1
@@ -178,14 +245,18 @@ async function readHistory(cutoff: Date) {
     const database = new Map<string, string>();
     const console_ = new Map<string, string>();
     const chat = new Map<string, string>();
+    const inference = new Map<string, string>();
+    const requests = new Map<string, string>();
     for (const row of daily) {
       const key = dayKey(new Date(row.day));
       api.set(key, row.api_status);
       database.set(key, row.db_status);
       console_.set(key, row.console_status);
       chat.set(key, row.chat_status);
+      inference.set(key, row.inference_status);
+      requests.set(key, row.outcome_status);
     }
-    return { api, database, console: console_, chat };
+    return { api, database, console: console_, chat, inference, requests };
   } catch {
     return null;
   }
@@ -204,7 +275,7 @@ export function healthRoutes(startedAt: number) {
   router.get("/health", async (c) => {
     const db = await pingDatabase();
     const cutoff = new Date(Date.now() - HEALTH_HISTORY_DAYS * 86400000);
-    const { pages, writeFailed } = await sample(db, cutoff);
+    const { pages, inference, outcome, writeFailed } = await sample(db, cutoff);
     const history = await readHistory(cutoff);
     const days = windowDays();
     const pick = (m: Map<string, string>) => days.map((d) => m.get(d) ?? "unknown");
@@ -218,6 +289,7 @@ export function healthRoutes(startedAt: number) {
       timestamp: new Date().toISOString(),
       services: {
         api: { status: "ok", history: pick(history?.api ?? empty) },
+        inference: { status: inference, history: pick(history?.inference ?? empty) },
         database: { status: dbStatus, history: pick(history?.database ?? empty) },
         /*
          * The two page documents. Listed separately from `api` on purpose: they are
@@ -226,6 +298,7 @@ export function healthRoutes(startedAt: number) {
          */
         console: { status: pages.console, history: pick(history?.console ?? empty) },
         chat: { status: pages.chat, history: pick(history?.chat ?? empty) },
+        requests: { status: outcome, history: pick(history?.requests ?? empty) },
       },
     });
   });

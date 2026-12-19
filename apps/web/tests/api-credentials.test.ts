@@ -20,7 +20,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /** Endpoints served WITHOUT authentication, so a bare fetch is legitimate for them. */
-const PUBLIC_API_PATHS = new Set(["/api/health", "/api/healthz"]);
+const PUBLIC_API_PATHS = new Set(["/api/health", "/api/healthz", "/api/data"]);
 
 function sourceFiles(dir: string, found: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

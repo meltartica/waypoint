@@ -8,6 +8,7 @@ const ConsoleLayout = lazy(() => import("./components/console-layout"));
 const Login = lazy(() => import("./pages/Login"));
 const Setup = lazy(() => import("./pages/Setup"));
 const Health = lazy(() => import("./pages/Health"));
+const Data = lazy(() => import("./pages/Data"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Requests = lazy(() => import("./pages/Requests"));
 const Errors = lazy(() => import("./pages/Errors"));
@@ -18,6 +19,7 @@ const GatewayKeys = lazy(() => import("./pages/GatewayKeys"));
 const Mcp = lazy(() => import("./pages/Mcp"));
 const Quota = lazy(() => import("./pages/Quota"));
 const Models = lazy(() => import("./pages/Models"));
+const SpeedTest = lazy(() => import("./pages/SpeedTest"));
 const Users = lazy(() => import("./pages/Users"));
 const Webhooks = lazy(() => import("./pages/Webhooks"));
 const Audit = lazy(() => import("./pages/Audit"));
@@ -36,7 +38,7 @@ const page = (element: React.ReactNode) => (
  * composer were downloaded by everyone who opened an admin form, and vice versa.
  * Chat is its own page now (`chat.html` -> `chat-app.tsx`), on its own ORIGIN
  * (:3100), and this file is everything the console serves, plus the public
- * screens that live on the root document (`/login`, `/setup`, `/health`).
+ * screens that live on the root document (`/login`, `/setup`, `/status`).
  *
  * The console owns the ROOT of its origin now: `/` is the dashboard, `/providers` is
  * the providers page. The `/console` prefix is gone, because there is no second shell
@@ -51,6 +53,7 @@ const consoleRoutes = (
     <Route path="providers/:providerName" element={page(<ProviderDetail />)} />
     <Route path="mcp" element={page(<Mcp />)} />
     <Route path="quota" element={page(<Quota />)} />
+    <Route path="speed-test" element={page(<SpeedTest />)} />
     {/* The full request log: the dashboard's section is a summary of this page. */}
     <Route path="requests" element={page(<Requests />)} />
     <Route path="errors" element={page(<Errors />)} />
@@ -139,7 +142,10 @@ export default function ConsoleApp() {
     <Routes>
       <Route path="/login" element={page(<Login />)} />
       <Route path="/setup" element={page(<Setup />)} />
-      <Route path="/health" element={page(<Health />)} />
+      <Route path="/status" element={page(<Health />)} />
+      <Route path="/data" element={page(<Data />)} />
+      {/* Old bookmarks; the public status page has its own standalone document too. */}
+      <Route path="/health" element={<Navigate to="/status" replace />} />
 
       {/*
         The console is the root of this origin. `RequireAuth` wraps the layout, so a

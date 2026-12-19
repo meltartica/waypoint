@@ -25,6 +25,13 @@ import { startTaskScheduler, stopTaskScheduler } from "./task-scheduler.js";
 import { startSessionSweep } from "./sessions.js";
 import { startCredentialSweep } from "./webhooks.js";
 import { startOidcSweep } from "./oidc-sweep.js";
+import { sampleHealthNow } from "../routes/health.js";
+
+function startHealthMonitor(): void {
+  const interval = Number(process.env.HEALTH_MONITOR_INTERVAL_MS ?? 60_000);
+  void sampleHealthNow();
+  setInterval(() => void sampleHealthNow(), interval).unref();
+}
 
 /**
  * Start every once-only loop. Call at most once per process, after the instance
@@ -49,6 +56,9 @@ export function startBackgroundWork(): void {
   startSessionSweep();
   startCredentialSweep();
   startOidcSweep();
+
+  // Status monitoring: once a minute, even when nobody has /health open.
+  startHealthMonitor();
 }
 
 /**

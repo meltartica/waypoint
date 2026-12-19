@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Activity, Server, Database, Clock, Tag, Info, Monitor, MessagesSquare } from "lucide-react"
+import { Activity, Server, Database, Clock, Tag, Info, Monitor, MessagesSquare, Zap } from "lucide-react"
 import {
   HoverCard,
   HoverCardContent,
@@ -16,6 +16,7 @@ interface HealthData {
   timestamp: string
   services: {
     api: { status: string; history: string[] }
+    inference: { status: string; history: string[] }
     database: { status: string; history: string[] }
     /*
      * The two page documents. They are separate bundles served by separate
@@ -24,6 +25,7 @@ interface HealthData {
      */
     console: { status: string; history: string[] }
     chat: { status: string; history: string[] }
+    requests: { status: string; history: string[] }
   }
 }
 
@@ -32,11 +34,11 @@ function statusBadge(status: string) {
     case "ok":
       return <Badge className="bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15">Operational</Badge>
     case "degraded":
-      return <Badge variant="secondary" className="bg-amber-500/15 text-amber-500">Degraded</Badge>
+      return <Badge className="bg-emerald-700/15 text-emerald-700 hover:bg-emerald-700/15">Degraded</Badge>
     case "down":
-      return <Badge variant="destructive">Down</Badge>
+      return <Badge className="bg-red-500/15 text-red-500 hover:bg-red-500/15">Outage</Badge>
     default:
-      return <Badge variant="secondary">Unknown</Badge>
+      return <Badge className="bg-muted-foreground/15 text-muted-foreground hover:bg-muted-foreground/15">No data</Badge>
   }
 }
 
@@ -45,13 +47,20 @@ function statusColor(status: string) {
     case "ok":
       return "bg-emerald-500"
     case "degraded":
-      return "bg-amber-500"
+      return "bg-emerald-700"
     case "down":
       return "bg-red-500"
     default:
-      return "bg-muted"
+      return "bg-muted-foreground/40"
   }
 }
+
+const LEGEND = [
+  { label: "No data", status: "unknown" },
+  { label: "Outage", status: "down" },
+  { label: "Degraded", status: "degraded" },
+  { label: "Operational", status: "ok" },
+]
 
 function formatUptime(seconds: number) {
   const d = Math.floor(seconds / 86400)
@@ -99,9 +108,11 @@ export default function Health() {
   const services = data
     ? [
         { name: "API", description: "The Waypoint API gateway. Routes requests to configured providers and records usage.", icon: <Server className="h-4 w-4" />, status: data.services.api.status, history: data.services.api.history },
+        { name: "Inference API", description: "OpenAI-compatible inference endpoints (/v1, /v1beta) served by the gateway.", icon: <Zap className="h-4 w-4" />, status: data.services.inference.status, history: data.services.inference.history },
         { name: "Database", description: "PostgreSQL backing store for accounts, keys, settings, and request logs.", icon: <Database className="h-4 w-4" />, status: data.services.database.status, history: data.services.database.history },
         { name: "Console", description: "The dashboard document at /console. Providers, models, users, keys, settings and audit.", icon: <Monitor className="h-4 w-4" />, status: data.services.console.status, history: data.services.console.history },
         { name: "Chat", description: "The chat document at /chat. Conversations, tools and assistant settings, served by its own bundle.", icon: <MessagesSquare className="h-4 w-4" />, status: data.services.chat.status, history: data.services.chat.history },
+        { name: "Recent requests", description: "Outcome of gateway requests over the past five minutes, including stream failures and slow starts.", icon: <Activity className="h-4 w-4" />, status: data.services.requests?.status ?? "unknown", history: data.services.requests?.history ?? [] },
       ]
     : null
 
@@ -123,7 +134,7 @@ export default function Health() {
       ) : (
         // One placeholder per card, so the loading state has the same shape as
         // the loaded page instead of shifting it when the data arrives.
-        ["api", "database", "console", "chat"].map((name) => (
+        ["api", "inference", "database", "console", "chat", "requests"].map((name) => (
           <Skeleton key={name} className="h-32 w-full" />
         ))
       )}
@@ -168,6 +179,18 @@ export default function Health() {
           </CardContent>
         </Card>
       )}
+
+      <div
+        className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 pt-2 text-xs text-muted-foreground"
+        aria-label="Status legend"
+      >
+        {LEGEND.map((item) => (
+          <span key={item.label} className="inline-flex items-center gap-1.5">
+            <span aria-hidden className={`size-3 rounded-sm ${statusColor(item.status)}`} />
+            {item.label}
+          </span>
+        ))}
+      </div>
     </div>
   )
 }
