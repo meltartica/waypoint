@@ -8,6 +8,8 @@ datasource db {
 
 model User {
   id           String   @id @default(cuid())
+  username     String?  @unique
+  avatar       String?
   name         String?
   email        String   @unique
   passwordHash String   @map("password_hash")
@@ -610,6 +612,18 @@ model Request {
   /// so this is the real caller, not the proxy). Raw, not truncated.
   clientIp         String? @map("client_ip")
 
+  // ─── Request metadata ─────────────────────────────────────────────
+  //
+  // Sanitized per-request headers and a coarse client location for new rows.
+  // All nullable: older rows have nothing, and background jobs have no HTTP
+  // request to describe.
+  /// Sanitized incoming HTTP headers. Secret headers are stored as `[redacted]`.
+  requestHeaders  Json?   @map("request_headers")
+  /// Sanitized HTTP response headers captured after the handler returned.
+  responseHeaders Json?   @map("response_headers")
+  /// Coarse location from edge headers, e.g. "City, Region, Country".
+  clientLocation  String? @map("client_location")
+
   // ─── Streaming attribution ────────────────────────────────────────
   //
   // `ttftMs == null` used to be the ONLY streaming signal, and it cannot tell
@@ -814,6 +828,11 @@ model HealthCheck {
   /// reported as an outage.
   consoleStatus String   @default("unknown") @map("console_status")
   chatStatus    String   @default("unknown") @map("chat_status")
+  /// The gateway's OpenAI-compatible inference surface (`/v1/models`), probed
+  /// when a sample is due. Existing rows default to `unknown` (no data).
+  inferenceStatus String @default("unknown") @map("inference_status")
+  /// Request outcomes from the last five minutes, sampled once a minute.
+  outcomeStatus String @default("unknown") @map("outcome_status")
   createdAt     DateTime @default(now()) @map("created_at")
 
   @@index([createdAt])

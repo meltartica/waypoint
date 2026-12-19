@@ -31,6 +31,7 @@ import { logger } from "@waypoint/utils";
 import { prisma } from "./prisma.js";
 import { computeCost, priceFor } from "./pricing.js";
 import { notify } from "./webhooks.js";
+import { persistedRequestMetadata, type HeaderMap } from "../middleware/request-metadata.js";
 
 export interface RequestLogEntry {
   userId: string;
@@ -52,19 +53,18 @@ export interface RequestLogEntry {
   upstreamAttempts?: number | null;
   quarantinedSkips?: number | null;
   /*
-   * Attribution. These four columns existed and nothing ever wrote them, so the
-   * request log could not answer "which key made this call" even though
-   * `requireCaller` resolves the key on every protocol surface, and the request
-   * drawer listed them as "not recorded".
-   *
-   * Null is meaningful for the first two: a dashboard JWT has no gateway key
-   * behind it. `clientIp`/`userAgent` are null when the caller sent no headers
-   * and reached the API without a proxy to supply an address.
+   * Attribution: the key, client address and captured HTTP metadata. Null is
+   * meaningful for the key ones: a dashboard JWT has no gateway key behind it,
+   * and background calls have no HTTP request to describe.
    */
   gatewayKeyId?: string | null;
   gatewayKeyPrefix?: string | null;
   clientIp?: string | null;
   userAgent?: string | null;
+  /** Sanitized request/response headers and coarse client location (optional). */
+  requestHeaders?: HeaderMap | null;
+  responseHeaders?: HeaderMap | Promise<HeaderMap> | null;
+  clientLocation?: string | null;
 }
 
 /** How many jobs may be waiting. Past this, logging is dropped, not queued. */
@@ -140,6 +140,14 @@ export function touchAccountUse(accountId: string | null | undefined): void {
  */
 export function logRequest(entry: RequestLogEntry): void {
   enqueue(async () => {
+    // Buffered routes log while the handler is still running, so wait for the
+    // middleware to read `c.res.headers` before inserting the row.
+    const metadata = await persistedRequestMetadata(
+      entry.requestHeaders,
+      entry.responseHeaders,
+      entry.clientLocation,
+    );
+
     if (entry.status && entry.status !== "success") {
       /*
        * Alert here rather than in each route's failure path: this function is the
@@ -195,6 +203,7 @@ export function logRequest(entry: RequestLogEntry): void {
           gatewayKeyPrefix: entry.gatewayKeyPrefix ?? null,
           clientIp: entry.clientIp ?? null,
           userAgent: entry.userAgent?.slice(0, 500) ?? null,
+          ...metadata,
         },
         select: { id: true },
       });
@@ -239,6 +248,7 @@ export function logRequest(entry: RequestLogEntry): void {
         gatewayKeyPrefix: entry.gatewayKeyPrefix ?? null,
         clientIp: entry.clientIp ?? null,
         userAgent: entry.userAgent?.slice(0, 500) ?? null,
+        ...metadata,
       },
       select: { id: true },
     });

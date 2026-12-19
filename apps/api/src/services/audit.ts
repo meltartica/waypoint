@@ -28,23 +28,10 @@
 import type { Context } from "hono";
 import { prisma } from "./prisma.js";
 import { settingMs, settingNumber } from "./instance-settings.js";
+import { describeCoarseMutation, type AuditTargetType } from "./audit-description.js";
 import { logger } from "@waypoint/utils";
 
-export type AuditTargetType =
-  | "role"
-  | "user"
-  | "gateway_key"
-  | "account"
-  | "routing"
-  | "budget"
-  | "provider_config"
-  | "webhook"
-  | "mcp"
-  | "request"
-  /** A tenant, and the assignments that move a user or an account between pools (T3-4b). */
-  | "tenant"
-  /** An instance setting or the reset of one (see instance-settings.ts). */
-  | "settings";
+export type { AuditTargetType } from "./audit-description.js";
 
 export interface AuditEntry {
   actorId?: string | null;
@@ -308,29 +295,10 @@ function isAuditablePath(path: string): boolean {
   if (path.startsWith("/api/chat") || path.startsWith("/api/generate")) return false;
   if (path.startsWith("/mcp/")) return false;
   if (path.startsWith("/auth") || path === "/chat/incognito" || path === "/export") return false;
+  // A connection test's upload body is discarded; it changes no configuration.
+  if (path.startsWith("/speedtest")) return false;
   return true;
 }
-
-/** The target type implied by the path, for the coarse fallback entry. */
-export function targetTypeForPath(path: string): AuditTargetType {
-  if (path.startsWith("/users/roles")) return "role";
-  if (path.startsWith("/users")) return "user";
-  if (path.includes("gateway-keys")) return "gateway_key";
-  if (path.startsWith("/accounts")) return "account";
-  if (path.startsWith("/system/routing")) return "routing";
-  if (path.includes("budget")) return "budget";
-  if (path.includes("/config")) return "provider_config";
-  if (path.startsWith("/webhooks")) return "webhook";
-  if (path.startsWith("/mcp")) return "mcp";
-  return "request";
-}
-
-const METHOD_ACTION: Record<string, string> = {
-  POST: "create",
-  PUT: "update",
-  PATCH: "update",
-  DELETE: "delete",
-};
 
 /**
  * Guarantee that a mutating request is recorded.
@@ -362,14 +330,14 @@ export function auditMutations() {
       }
     }
 
-    const action = METHOD_ACTION[method] ?? method.toLowerCase();
+    const described = describeCoarseMutation(method, c.req.path);
     recordAudit({
       actorId: actor.userId,
       actorEmail,
-      targetType: targetTypeForPath(c.req.path),
-      targetId: null,
-      targetLabel: `${method} ${c.req.path}`,
-      action,
+      targetType: described.targetType,
+      targetId: described.targetId,
+      targetLabel: described.targetLabel,
+      action: described.action,
       changes: null,
       via: actor.keyPrefix ? `key ${actor.keyPrefix}` : "dashboard",
       clientIp: actor.clientIp,

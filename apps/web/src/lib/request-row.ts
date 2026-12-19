@@ -28,6 +28,9 @@ export interface RequestRow {
   /** Which gateway key made the call. Null for a dashboard JWT. */
   gatewayKeyPrefix?: string | null
   clientIp?: string | null
+  clientLocation?: string | null
   userAgent?: string | null
+  requestHeaders?: Record<string, string> | null
+  responseHeaders?: Record<string, string> | null
   timestamp: string
 }

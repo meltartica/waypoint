@@ -6,7 +6,8 @@ import {
   abortError,
 } from "@waypoint/adapters";
 import type { RouteObserver } from "@waypoint/adapters";
-import type { ChatRequest, ChatResponse, StreamEvent, ToolCall, ToolDefinition, TokenUsage, FallbackChain } from "@waypoint/types";
+import type { TokenUsage, ChatRequest, ChatResponse, StreamEvent, ToolCall, ToolDefinition, FallbackChain } from "@waypoint/types";
+import type { RequestMetadata } from "../middleware/request-metadata.js";
 import { prisma } from "./prisma.js";
 import { routableAccounts, routingObserver, type RoutingStats } from "./routing-pool.js";
 import { GatewayPolicyError, isGatewayPolicyError } from "./policy-error.js";
@@ -56,6 +57,8 @@ export interface Caller {
   gatewayKeyPrefix?: string | null;
   clientIp?: string | null;
   userAgent?: string | null;
+  /** Captured headers/location for an HTTP request; background callers omit it. */
+  requestMetadata?: RequestMetadata | null;
   /**
    * Providers this key may route to. Null (the stored `"all"`) means every
    * connection. Enforced by `applyRoutingPolicy`.
@@ -108,6 +111,7 @@ function attribution(caller: Caller) {
     gatewayKeyPrefix: caller.gatewayKeyPrefix ?? null,
     clientIp: caller.clientIp ?? null,
     userAgent: caller.userAgent ?? null,
+    ...caller.requestMetadata,
   };
 }
 
@@ -123,7 +127,7 @@ function recordRequest(caller: Caller, entry: RequestLogEntry): void {
     touchAccountUse(entry.accountId);
     return;
   }
-  logRequest(entry);
+  logRequest({ ...attribution(caller), ...entry });
 }
 
 /**
@@ -362,7 +366,6 @@ export class ProviderService {
         // Stored so this call can be replayed later (T3-1). Built from `scoped` - the
         // request as the adapter saw it - so a replay is the same question with a
         // possibly different target, not a reconstruction of the wire body.
-        ...attribution(caller),
       });
 
       /*
@@ -408,7 +411,6 @@ export class ProviderService {
           outcome: "client_abort",
           upstreamAttempts: stats.attempts,
           quarantinedSkips: stats.quarantinedSkips,
-          ...attribution(caller),
         });
         throw abortError(request.signal);
       }
@@ -444,7 +446,6 @@ export class ProviderService {
          * point of a retry. Recording the body only on success left exactly the rows
          * someone wants to re-run as the ones with nothing stored.
          */
-        ...attribution(caller),
       });
       throw err;
     }
@@ -852,7 +853,6 @@ export class ProviderService {
       outcome,
       upstreamAttempts: stats.attempts,
       quarantinedSkips: stats.quarantinedSkips,
-      ...attribution(caller),
     });
   }
 
