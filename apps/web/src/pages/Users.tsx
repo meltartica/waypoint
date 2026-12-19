@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import {
   useAssignRole,
   useCreateRole,
@@ -13,9 +13,11 @@ import {
   type UserRow,
 } from "@/hooks/useApi"
 import { hasPermission, WILDCARD } from "@waypoint/types"
-import { TenantsSection } from "@/components/tenants-card"
-import { Section, SectionHeader, SectionNote } from "@/components/section"
+import { WorkspacesSection } from "@/components/workspaces-card"
+import { Section, SectionHeader } from "@/components/section"
+import { PageHeaderActions } from "@/components/page-header-actions"
 import { CreateUserDialog } from "@/components/create-user-dialog"
+import { EditUserDialog } from "@/components/edit-user-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -40,9 +42,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
-import { Skeleton } from "@/components/ui/skeleton"
+import { MemberRowsSkeleton, RoleRowsSkeleton } from "@/components/page-skeletons"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Toggle } from "@/components/ui/toggle"
-import { AlertTriangle, Check, Gauge, Lock, Plus, Shield, Trash2, Users as UsersIcon } from "lucide-react"
+import { AlertTriangle, Check, Gauge, Lock, Plus, Shield, Trash2, Users as UsersIcon, Wallet } from "lucide-react"
 import { toast } from "@/lib/notify"
 
 interface Permission {
@@ -150,12 +153,6 @@ function PermissionBadges({
           </div>
         )
       })}
-      {wildcard && (
-        <p className="text-xs text-muted-foreground">
-          This role holds the wildcard permission, so it passes every check, including permissions
-          added in future versions. Every badge is active and cannot be toggled individually.
-        </p>
-      )}
     </div>
   )
 }
@@ -415,6 +412,7 @@ function QuotaDialog({ user, disabled }: { user: UserRow; disabled: boolean }) {
           <Button
             variant="ghost"
             size="icon-sm"
+            title={`Edit limits for ${user.email}`}
             aria-label={`Edit limits for ${user.email}`}
             disabled={disabled}
           />
@@ -430,8 +428,18 @@ function QuotaDialog({ user, disabled }: { user: UserRow; disabled: boolean }) {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
-          <div className="grid gap-3 @md/section:grid-cols-3">
+        <Tabs defaultValue="spend" className="gap-4">
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="spend">
+              <Wallet />
+              Spend
+            </TabsTrigger>
+            <TabsTrigger value="requests">
+              <Gauge />
+              Requests
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="spend" className="space-y-3">
             <div className="space-y-2">
               <Label htmlFor="user-quota-limit">Spend (USD)</Label>
               <Input
@@ -442,8 +450,9 @@ function QuotaDialog({ user, disabled }: { user: UserRow; disabled: boolean }) {
                 onChange={(e) => setLimit(e.target.value)}
               />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="user-quota-period">Period</Label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="user-quota-period">Period</Label>
               <Select
                 id="user-quota-period"
                 items={[
@@ -484,11 +493,13 @@ function QuotaDialog({ user, disabled }: { user: UserRow; disabled: boolean }) {
                 </SelectContent>
               </Select>
             </div>
-          </div>
+            </div>
+          </TabsContent>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="user-quota-requests">Requests</Label>
+          <TabsContent value="requests" className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="user-quota-requests">Requests</Label>
               <Input
                 id="user-quota-requests"
                 type="number"
@@ -522,8 +533,9 @@ function QuotaDialog({ user, disabled }: { user: UserRow; disabled: boolean }) {
                 </SelectContent>
               </Select>
             </div>
-          </div>
-        </div>
+            </div>
+          </TabsContent>
+        </Tabs>
 
         <DialogFooter>
           <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
@@ -566,17 +578,27 @@ function MemberRow({
   deleteUser: ReturnType<typeof useDeleteUser>
 }) {
   const isMe = user.id === me?.id
-  const { budget, rateLimits } = user.quota
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
-      <div className="min-w-0 flex-1 basis-48">
-        <p className="flex items-center gap-2 text-sm font-medium">
-          <span className="truncate">{user.name || user.email}</span>
-          {isMe ? <Badge variant="secondary" className="text-[10px] font-normal">You</Badge> : null}
+    <div className="flex items-center gap-2 px-3 py-1.5 sm:gap-3">
+      <img
+        src={user.avatar}
+        alt=""
+        className="size-8 shrink-0 rounded-full object-cover"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5 text-sm font-medium leading-tight">
+          <span className="truncate">{user.name || user.username || user.email}</span>
+          {isMe ? (
+            <Badge variant="secondary" className="shrink-0 text-[10px] font-normal">
+              You
+            </Badge>
+          ) : null}
         </p>
-        {user.name ? (
-          <p className="truncate text-[11px] text-muted-foreground">{user.email}</p>
+        {user.name || user.username ? (
+          <p className="truncate text-[11px] leading-tight text-muted-foreground">
+            {user.username ? `@${user.username} · ${user.email}` : user.email}
+          </p>
         ) : null}
       </div>
 
@@ -596,7 +618,7 @@ function MemberRow({
         }}
         disabled={!canManageUsers || assignRole.isPending}
       >
-        <SelectTrigger className="w-32 shrink-0" size="sm">
+        <SelectTrigger className="w-24 shrink-0 sm:w-32" size="sm">
           <SelectValue placeholder="No role" />
         </SelectTrigger>
         <SelectContent>
@@ -608,30 +630,13 @@ function MemberRow({
         </SelectContent>
       </Select>
 
-      {/*
-        This month's usage beside the limit: a limit with no figure next to it does not say
-        whether it is doing anything, and "no limit" (the dash) must stay distinguishable
-        from a limit of zero (which the API refuses to store at all).
-      */}
-      <div className="w-28 shrink-0 text-end text-[11px] tabular-nums">
-        {budget ? (
-          <p>
-            ${user.monthUsage.spentUsd.toFixed(2)} / ${budget.limitUsd.toFixed(2)}
-            {budget.action === "warn" ? <span className="text-muted-foreground"> (warn)</span> : null}
-          </p>
-        ) : (
-          <p className="text-muted-foreground">no spend limit</p>
-        )}
-        <p className="text-muted-foreground">
-          {rateLimits ? `${rateLimits.requests} req / ${rateLimits.window}` : "no request limit"}
-        </p>
-      </div>
-
       <div className="flex shrink-0 items-center gap-0.5">
+        <EditUserDialog user={user} disabled={!canManageUsers} />
         <QuotaDialog user={user} disabled={!canManageUsers} />
         <Button
           variant="ghost"
           size="icon-sm"
+          title={`Delete ${user.email}`}
           aria-label={`Delete ${user.email}`}
           disabled={!canManageUsers || isMe}
           onClick={() => {
@@ -650,6 +655,8 @@ function MemberRow({
 }
 
 
+const TAB_VALUES = ["members", "roles", "workspaces"] as const
+
 export default function Users() {
   const { data: me } = useMe()
   const { data: users, isLoading: usersLoading, isError: usersError } = useUsers()
@@ -661,6 +668,15 @@ export default function Users() {
   const [editingRole, setEditingRole] = useState<RoleRow | null>(null)
   const [creating, setCreating] = useState(false)
   const [creatingUser, setCreatingUser] = useState(false)
+  const [editingWorkspace, setEditingWorkspace] = useState(false)
+  const [activeTab, setActiveTab] = useState("members")
+  const dragRef = useRef<{ pointerId: number; startX: number; moved: boolean } | null>(null)
+  const suppressClickRef = useRef(false)
+
+  const selectTab = (value: string) => {
+    setActiveTab(value)
+    if (value !== "workspaces") setEditingWorkspace(false)
+  }
 
   const catalog = roleData?.catalog.permissions ?? []
   const templates = roleData?.catalog.templates ?? []
@@ -682,11 +698,11 @@ export default function Users() {
   const myPermissions = me?.permissions ?? []
   const canManageUsers = hasPermission(myPermissions, "users.manage")
   const canManageRoles = hasPermission(myPermissions, "roles.manage")
+  const canManageWorkspaces = hasPermission(myPermissions, "settings.manage")
 
   /*
    * A person can be created here now: `POST /auth/register` is first-run only, so before
-   * this the operator had no way to add a second account at all. Both actions sit in the
-   * Members/Roles section headers they belong to rather than in the app header.
+   * this the operator had no way to add a second account at all.
    */
   const newUserButton = canManageUsers ? (
     <Button size="sm" onClick={() => setCreatingUser(true)}>
@@ -702,197 +718,273 @@ export default function Users() {
     </Button>
   ) : null
 
+  const newWorkspaceButton = canManageWorkspaces ? (
+    <Button size="sm" onClick={() => setEditingWorkspace(true)}>
+      <Plus className="size-3.5" />
+      New workspace
+    </Button>
+  ) : null
+
+  const headerAction =
+    activeTab === "members" ? newUserButton : activeTab === "roles" ? newRoleButton : newWorkspaceButton
+
+  const tabAtX = (list: HTMLElement, x: number): string | null => {
+    const tabs = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'))
+    let value: string | null = null
+    let best = Infinity
+    tabs.forEach((tab, index) => {
+      const rect = tab.getBoundingClientRect()
+      const distance = Math.abs(x - (rect.left + rect.right) / 2)
+      if (distance < best) {
+        best = distance
+        value = TAB_VALUES[index] ?? null
+      }
+    })
+    return value
+  }
+
+  const onTabsPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return
+    dragRef.current = { pointerId: e.pointerId, startX: e.clientX, moved: false }
+    suppressClickRef.current = false
+  }
+
+  const onTabsPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    if (!drag.moved) {
+      if (Math.abs(e.clientX - drag.startX) < 6) return
+      drag.moved = true
+      suppressClickRef.current = true
+      e.currentTarget.setPointerCapture(e.pointerId)
+    }
+    const value = tabAtX(e.currentTarget, e.clientX)
+    if (value && value !== activeTab) selectTab(value)
+  }
+
+  const endTabsDrag = (e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    dragRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    if (drag.moved) {
+      if (!cancelled) {
+        const value = tabAtX(e.currentTarget, e.clientX)
+        if (value) selectTab(value)
+      }
+      setTimeout(() => {
+        suppressClickRef.current = false
+      }, 0)
+    } else {
+      suppressClickRef.current = false
+    }
+  }
+
+  const tabContent =
+    "space-y-4 animate-in fade-in-0 slide-in-from-bottom-1 duration-200 motion-reduce:animate-none"
+
   return (
-    <div className="w-full space-y-8">
-      <Section>
-        <SectionHeader
-          title="Members"
-          meta={memberCount > 0 ? `${memberCount} ${memberCount === 1 ? "member" : "members"}` : undefined}
-          actions={newUserButton}
-        />
-        {usersError ? (
-          <Empty className="w-full border py-12">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <AlertTriangle />
-              </EmptyMedia>
-              <EmptyTitle>Could not load members</EmptyTitle>
-              <EmptyDescription>This page needs permission to manage users.</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : usersLoading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-11 w-full" />
-            ))}
-          </div>
-        ) : memberCount === 0 ? (
-          <Empty className="w-full border py-12">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <UsersIcon />
-              </EmptyMedia>
-              <EmptyTitle>No members yet</EmptyTitle>
-              <EmptyDescription>
-                The first account to register is connected to the Admin role. Everyone else appears
-                here after they sign in.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
-            {(users ?? []).map((u) => (
-              <MemberRow
-                key={u.id}
-                user={u}
-                me={me}
-                roleItems={roleItems}
-                canManageUsers={canManageUsers}
-                assignRole={assignRole}
-                deleteUser={deleteUser}
-              />
-            ))}
-          </div>
-        )}
-      </Section>
+    <div className="w-full">
+      <PageHeaderActions>{headerAction}</PageHeaderActions>
+      <Tabs value={activeTab} onValueChange={selectTab} className="gap-5">
+        <TabsList
+          className="h-auto w-full touch-pan-y select-none flex-wrap justify-start gap-1 p-1 group-data-horizontal/tabs:h-auto sm:w-fit"
+          onPointerDown={onTabsPointerDown}
+          onPointerMove={onTabsPointerMove}
+          onPointerUp={(e) => endTabsDrag(e, false)}
+          onPointerCancel={(e) => endTabsDrag(e, true)}
+          onClickCapture={(e) => {
+            if (!suppressClickRef.current) return
+            suppressClickRef.current = false
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+        >
+          <TabsTrigger value="members" className="h-7 flex-1 px-3 sm:flex-none">
+            Members
+          </TabsTrigger>
+          <TabsTrigger value="roles" className="h-7 flex-1 px-3 sm:flex-none">
+            Roles
+          </TabsTrigger>
+          <TabsTrigger value="workspaces" className="h-7 flex-1 px-3 sm:flex-none">
+            Workspaces
+          </TabsTrigger>
+        </TabsList>
 
-      <Section>
-        <SectionHeader
-          title="Roles"
-          description="A role is a named bundle of permissions. Edit one and everyone holding it changes."
-          meta={roles.length > 0 ? `${roles.length} ${roles.length === 1 ? "role" : "roles"}` : undefined}
-          actions={newRoleButton}
-        />
-        <SectionNote>
-          Built-in roles can be edited but not deleted, and a role still held by someone has to be
-          emptied before it can be deleted.
-        </SectionNote>
-        {rolesError ? (
-          <Empty className="w-full border py-12">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <AlertTriangle />
-              </EmptyMedia>
-              <EmptyTitle>Could not load roles</EmptyTitle>
-              <EmptyDescription>This page needs permission to manage users.</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : rolesLoading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className="h-16 w-full" />
-            ))}
-          </div>
-        ) : roles.length === 0 ? (
-          <Empty className="w-full border py-12">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Shield />
-              </EmptyMedia>
-              <EmptyTitle>No roles yet</EmptyTitle>
-              <EmptyDescription>
-                Create a role to bundle permissions and assign it to members.
-              </EmptyDescription>
-            </EmptyHeader>
-            {newRoleButton ? <EmptyContent>{newRoleButton}</EmptyContent> : null}
-          </Empty>
-        ) : (
-          /*
-           * One container, one row per role. The permission set is NOT rendered here:
-           * seventeen badges per role made every role look identical and pushed the
-           * thing that distinguishes them (what they reach, and how many people hold
-           * them) off the screen. The set is one click away in the dialog, clustered
-           * by group, and the row carries the count as its summary.
-           */
-          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-            {roles.map((role) => (
-              <div
-                key={role.id}
-                className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{role.label}</span>
-                    {role.system && (
-                      <Badge variant="outline" className="text-[0.65rem]">
-                        built-in
-                      </Badge>
-                    )}
-                  </div>
-                  <p className="text-xs tabular-nums text-muted-foreground">
-                    {role.userCount} {role.userCount === 1 ? "member" : "members"} ·{" "}
-                    {permissionSummary(role, catalog.length)}
-                  </p>
-                  {role.description && (
-                    <p className="text-sm/relaxed text-muted-foreground text-pretty">
-                      {role.description}
-                    </p>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => setEditingRole(role)}>
-                    {canManageRoles ? "Edit" : "View"}
-                  </Button>
-                  {canManageRoles && !role.system && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Delete ${role.label}`}
-                      disabled={role.userCount > 0}
-                      title={
-                        role.userCount > 0
-                          ? "Reassign the members holding this role first"
-                          : "Delete this role"
-                      }
-                      onClick={() => {
-                        if (!confirm(`Delete the role "${role.label}"?`)) return
-                        deleteRole.mutate(role.id, {
-                          onSuccess: () => toast.success("Role deleted"),
-                          onError: (err: any) =>
-                            toast.error(err.response?.data?.error?.message ?? err.message),
-                        })
-                      }}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  )}
-                </div>
+        <TabsContent value="members" className={tabContent}>
+          <Section>
+            <SectionHeader title="Members" />
+            {usersError ? (
+              <Empty className="w-full border py-12">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <AlertTriangle />
+                  </EmptyMedia>
+                  <EmptyTitle>Could not load members</EmptyTitle>
+                  <EmptyDescription>This page needs permission to manage users.</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : usersLoading ? (
+              <MemberRowsSkeleton />
+            ) : memberCount === 0 ? (
+              <Empty className="w-full border py-12">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <UsersIcon />
+                  </EmptyMedia>
+                  <EmptyTitle>No members yet</EmptyTitle>
+                  <EmptyDescription>
+                    The first account to register is connected to the Admin role. Everyone else appears
+                    here after they sign in.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
+                {(users ?? []).map((u) => (
+                  <MemberRow
+                    key={u.id}
+                    user={u}
+                    me={me}
+                    roleItems={roleItems}
+                    canManageUsers={canManageUsers}
+                    assignRole={assignRole}
+                    deleteUser={deleteUser}
+                  />
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-      </Section>
+            )}
+          </Section>
 
-      {(creating || editingRole) && (
-        <RoleDialog
-          key={editingRole?.id ?? "new"}
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              setCreating(false)
-              setEditingRole(null)
-            }
-          }}
-          catalog={catalog}
-          templates={templates}
-          role={editingRole ?? undefined}
-          canManage={canManageRoles}
-        />
-      )}
+          {/* Mounted only while open, so the drawer's state starts clean on every visit. */}
+          {creatingUser ? (
+            <CreateUserDialog
+              open
+              onOpenChange={(next) => {
+                if (!next) setCreatingUser(false)
+              }}
+              roles={roles}
+            />
+          ) : null}
+        </TabsContent>
 
-      {/* Tenants sit below the people they group: a pool is meaningless without members */}
-      <TenantsSection className="mt-8" />
+        <TabsContent value="roles" className={tabContent}>
+          <Section>
+            <SectionHeader title="Roles" />
+            {rolesError ? (
+              <Empty className="w-full border py-12">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <AlertTriangle />
+                  </EmptyMedia>
+                  <EmptyTitle>Could not load roles</EmptyTitle>
+                  <EmptyDescription>This page needs permission to manage users.</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : rolesLoading ? (
+              <RoleRowsSkeleton />
+            ) : roles.length === 0 ? (
+              <Empty className="w-full border py-12">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Shield />
+                  </EmptyMedia>
+                  <EmptyTitle>No roles yet</EmptyTitle>
+                  <EmptyDescription>
+                    Create a role to bundle permissions and assign it to members.
+                  </EmptyDescription>
+                </EmptyHeader>
+                {newRoleButton ? <EmptyContent>{newRoleButton}</EmptyContent> : null}
+              </Empty>
+            ) : (
+              /*
+               * One container, one row per role. The permission set is NOT rendered here:
+               * seventeen badges per role made every role look identical and pushed the
+               * thing that distinguishes them (what they reach, and how many people hold
+               * them) off the screen. The set is one click away in the dialog, clustered
+               * by group, and the row carries the count as its summary.
+               */
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                {roles.map((role) => (
+                  <div
+                    key={role.id}
+                    className="flex items-start gap-3 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">{role.label}</span>
+                        {role.system && (
+                          <Badge variant="outline" className="text-[0.65rem]">
+                            built-in
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs tabular-nums text-muted-foreground">
+                        {role.userCount} {role.userCount === 1 ? "member" : "members"} ·{" "}
+                        {permissionSummary(role, catalog.length)}
+                      </p>
+                      {role.description && (
+                        <p className="text-xs text-muted-foreground">{role.description}</p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button variant="outline" size="sm" onClick={() => setEditingRole(role)}>
+                        {canManageRoles ? "Edit" : "View"}
+                      </Button>
+                      {canManageRoles && !role.system && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Delete ${role.label}`}
+                          disabled={role.userCount > 0}
+                          title={
+                            role.userCount > 0
+                              ? "Reassign the members holding this role first"
+                              : "Delete this role"
+                          }
+                          onClick={() => {
+                            if (!confirm(`Delete the role "${role.label}"?`)) return
+                            deleteRole.mutate(role.id, {
+                              onSuccess: () => toast.success("Role deleted"),
+                              onError: (err: any) =>
+                                toast.error(err.response?.data?.error?.message ?? err.message),
+                            })
+                          }}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
 
-      {/* Mounted only while open, so the drawer's state starts clean on every visit. */}
-      {creatingUser ? (
-        <CreateUserDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setCreatingUser(false)
-          }}
-          roles={roles}
-        />
-      ) : null}
+          {(creating || editingRole) && (
+            <RoleDialog
+              key={editingRole?.id ?? "new"}
+              open
+              onOpenChange={(open) => {
+                if (!open) {
+                  setCreating(false)
+                  setEditingRole(null)
+                }
+              }}
+              catalog={catalog}
+              templates={templates}
+              role={editingRole ?? undefined}
+              canManage={canManageRoles}
+            />
+          )}
+        </TabsContent>
+
+        <TabsContent value="workspaces" className={tabContent}>
+          <WorkspacesSection creating={editingWorkspace} onCreatingChange={setEditingWorkspace} />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

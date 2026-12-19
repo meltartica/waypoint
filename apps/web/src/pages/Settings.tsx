@@ -1,23 +1,25 @@
-import { useMemo, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSearchParams } from "react-router-dom"
 import { hasPermission } from "@waypoint/types"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Badge } from "@/components/ui/badge"
-import { Skeleton } from "@/components/ui/skeleton"
+import { SettingsSkeleton } from "@/components/page-skeletons"
+import { Section, SectionHeader } from "@/components/section"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { BudgetsSection } from "@/components/budgets-section"
 import { LegalSection } from "@/components/legal-section"
 import { RoutingCard } from "@/components/routing-card"
-import { RotateCcw } from "lucide-react"
+import { ChevronDown, ChevronUp, RotateCcw } from "lucide-react"
 import { toast } from "@/lib/notify"
+import { cn } from "@/lib/utils"
 import { useMe } from "@/hooks/useApi"
 import api from "@/lib/api"
 
 /* The one tab that does not come from the settings registry; see the `tabs` memo. */
+const ALL_TAB = "All"
 const BUDGETS_TAB = "Budgets"
 
 /*
@@ -90,6 +92,10 @@ export default function Settings() {
   const [params, setParams] = useSearchParams()
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [tabsCollapsed, setTabsCollapsed] = useState(false)
+  const [tabRowOf, setTabRowOf] = useState<Record<string, number>>({})
+  const [tabRowCount, setTabRowCount] = useState(1)
+  const tabListRef = useRef<HTMLDivElement>(null)
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["instance-settings"],
@@ -129,6 +135,7 @@ export default function Settings() {
      * is for what the gateway did, not for what it is allowed to do.
      */
     return [
+      ALL_TAB,
       ...(names.includes("Routing") ? ["Routing", ...rest] : rest),
       ...(canManage ? [LEGAL_TAB] : []),
       BUDGETS_TAB,
@@ -147,6 +154,41 @@ export default function Settings() {
     next.set("tab", value)
     setParams(next, { replace: true })
   }
+
+  const measureTabRows = () => {
+    const list = tabListRef.current
+    if (!list) return
+    const elements = Array.from(list.querySelectorAll<HTMLElement>("[data-setting-tab]"))
+    const next: Record<string, number> = {}
+    let lastTop = Number.NaN
+    let row = -1
+    for (const el of elements) {
+      const name = el.dataset.settingTab
+      if (!name) continue
+      const top = Math.round(el.getBoundingClientRect().top)
+      if (Number.isNaN(lastTop) || Math.abs(top - lastTop) > 2) {
+        row += 1
+        lastTop = top
+      }
+      next[name] = row
+    }
+    if (row >= 0) {
+      setTabRowOf(next)
+      setTabRowCount(row + 1)
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!tabsCollapsed) measureTabRows()
+  }, [tabs, tabsCollapsed, rows.length])
+
+  useEffect(() => {
+    const list = tabListRef.current
+    if (!list || tabsCollapsed) return
+    const observer = new ResizeObserver(() => measureTabRows())
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [tabs, tabsCollapsed])
 
   const save = useMutation({
     mutationFn: (patch: Record<string, string>) => api.patch("/settings/instance", patch).then((r) => r.data),
@@ -222,181 +264,205 @@ export default function Settings() {
     return `at most ${show(row.max!)}`
   }
 
+  const renderSettingsCard = (items: SettingRow[]) => (
+    <Card className="py-0">
+      <CardContent className="divide-y p-0">
+        {items.map((row) => {
+          const value = draft[row.key] ?? storedText(row)
+          const error = errors[row.key]
+          const bounds = boundText(row)
+          const inputId = `setting-${row.key}`
+          return (
+            <div
+              key={row.key}
+              className="grid gap-2 p-3 sm:grid-cols-[minmax(0,1fr)_16rem] sm:items-center sm:gap-4 sm:p-4"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <label htmlFor={inputId} className="text-sm font-medium" title={row.description}>
+                    {row.label}
+                  </label>
+                  {row.source === "default" ? (
+                    <span className="text-[11px] text-muted-foreground">default</span>
+                  ) : null}
+                </div>
+                {bounds ? <p className="text-[11px] text-muted-foreground">{bounds}</p> : null}
+                {error ? <p className="text-xs text-destructive">{error}</p> : null}
+              </div>
+              <div className="flex w-full items-center gap-1.5">
+                {row.type === "choice" && row.options ? (
+                  <Select
+                    items={row.options}
+                    value={value}
+                    disabled={!canManage}
+                    onValueChange={(next) => {
+                      if (!next) return
+                      setDraft((current) => {
+                        const copy = { ...current }
+                        if (next === storedText(row)) delete copy[row.key]
+                        else copy[row.key] = next
+                        return copy
+                      })
+                    }}
+                  >
+                    <SelectTrigger
+                      id={inputId}
+                      aria-label={row.label}
+                      className="h-9 min-w-0 flex-1 text-sm sm:h-8"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {row.options.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id={inputId}
+                    value={value}
+                    aria-label={row.label}
+                    aria-invalid={error ? true : undefined}
+                    disabled={!canManage}
+                    onChange={(e) =>
+                      setDraft((current) => {
+                        const next = { ...current }
+                        if (e.target.value === storedText(row)) delete next[row.key]
+                        else next[row.key] = e.target.value
+                        return next
+                      })
+                    }
+                    className="h-9 min-w-0 flex-1 text-sm sm:h-8"
+                  />
+                )}
+                {row.source === "database" ? (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-9 shrink-0 sm:size-8"
+                    title="Return to the default"
+                    aria-label={`Return ${row.label} to the default`}
+                    onClick={() => reset.mutate(row.key)}
+                    disabled={!canManage || reset.isPending}
+                  >
+                    <RotateCcw size={14} />
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          )
+        })}
+      </CardContent>
+    </Card>
+  )
+
+  const renderTabSection = (name: string) => {
+    const items = groups.find(([group]) => group === name)?.[1] ?? []
+    return (
+      <Section key={name} className="space-y-4">
+        <SectionHeader title={name} />
+        {name === "Routing" ? <RoutingCard /> : null}
+        {name === LEGAL_TAB ? <LegalSection canManage={canManage} /> : null}
+        {name === BUDGETS_TAB ? <BudgetsSection /> : null}
+        {items.length > 0 ? renderSettingsCard(items) : null}
+      </Section>
+    )
+  }
+
   return (
     <div className="space-y-6">
       {isLoading ? (
-        <div className="space-y-3">
-          <Skeleton className="h-9 w-80" />
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-28 w-full" />
-          ))}
-        </div>
+        <SettingsSkeleton />
       ) : isError ? (
         <p className="text-sm text-destructive">Could not load settings.</p>
       ) : (
         <>
           <Tabs value={activeTab} onValueChange={selectTab} className="gap-4">
-            <TabsList className="h-auto flex-wrap justify-start gap-1 p-1 group-data-horizontal/tabs:h-auto">
-              {tabs.map((name) => (
-                <TabsTrigger key={name} value={name} className="h-7 flex-none px-3">
-                  {name}
-                  {dirtyGroups.includes(name) ? (
-                    <span
-                      aria-hidden
-                      className="size-1.5 shrink-0 rounded-full bg-primary"
-                    />
-                  ) : null}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-
-            {tabs.map((name) => {
-              const items = groups.find(([group]) => group === name)?.[1] ?? []
-              return (
-                <TabsContent key={name} value={name} className="space-y-4">
-                  {name === "Routing" ? (
-                    <RoutingCard />
-                  ) : null}
-
-                  {name === LEGAL_TAB ? <LegalSection canManage={canManage} /> : null}
-
-                  {name === BUDGETS_TAB ? (
-                    <BudgetsSection />
-                  ) : null}
-
-                  {items.map((row) => {
-                    const value = draft[row.key] ?? storedText(row)
-                    const error = errors[row.key]
+            <div className="flex items-start gap-2">
+              <div ref={tabListRef} className="min-w-0 flex-1">
+                <TabsList className="group-data-horizontal/tabs:h-auto grid h-auto w-full grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-1 p-1">
+                  {tabs.map((name) => {
+                    const activeRow = tabRowOf[activeTab]
+                    const hide =
+                      tabsCollapsed && activeRow !== undefined && tabRowOf[name] !== activeRow
                     return (
-                      <Card key={row.key}>
-                        <CardHeader className="pb-3">
-                          <CardTitle
-                            className="flex flex-wrap items-center gap-2 text-sm font-medium"
-                            /* The registry's description, on hover instead of as a paragraph
-                               under every label: it explains the setting rather than stating
-                               a value, and twenty of them turned the page into prose. */
-                            title={row.description}
-                          >
-                            {row.label}
-                            {row.source === "default" ? (
-                              <Badge variant="secondary" className="text-[10px] font-normal">
-                                default
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="text-[10px] font-normal">
-                                stored
-                              </Badge>
-                            )}
-                          </CardTitle>
-                        </CardHeader>
-                        <CardContent className="space-y-2">
-                          <div className="flex items-center gap-2">
-                            {row.type === "choice" && row.options ? (
-                              /*
-                               * A list rather than a text box, because the server accepts only the
-                               * declared values: a typo in a free-text field is rejected on save
-                               * with "Expected one of ...", which is a worse way to learn the
-                               * options than being shown them.
-                               *
-                               * `items` has to be passed to the root or the closed trigger prints
-                               * the raw stored value (`cap-remote` instead of "Cap, another
-                               * origin").
-                               */
-                              <Select
-                                items={row.options}
-                                value={value}
-                                disabled={!canManage}
-                                onValueChange={(next) => {
-                                  if (!next) return
-                                  setDraft((current) => {
-                                    const copy = { ...current }
-                                    if (next === storedText(row)) delete copy[row.key]
-                                    else copy[row.key] = next
-                                    return copy
-                                  })
-                                }}
-                              >
-                                <SelectTrigger aria-label={row.label} className="h-8 max-w-64 text-sm">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {row.options.map((option) => (
-                                    <SelectItem key={option.value} value={option.value}>
-                                      {option.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            ) : (
-                              <Input
-                                value={value}
-                                aria-label={row.label}
-                                aria-invalid={error ? true : undefined}
-                                disabled={!canManage}
-                                onChange={(e) =>
-                                  setDraft((current) => {
-                                    const next = { ...current }
-                                    if (e.target.value === storedText(row)) delete next[row.key]
-                                    else next[row.key] = e.target.value
-                                    return next
-                                  })
-                                }
-                                className="h-8 max-w-64 text-sm"
-                              />
-                            )}                            {row.source === "database" ? (
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 shrink-0"
-                                title="Return to the default"
-                                onClick={() => reset.mutate(row.key)}
-                                disabled={!canManage || reset.isPending}
-                              >
-                                <RotateCcw size={14} />
-                              </Button>
-                            ) : null}
-                          </div>
-                          {error ? <p className="text-xs text-destructive">{error}</p> : null}
-                          <p className="text-[11px] text-muted-foreground">
-                            {boundText(row) ? `${boundText(row)} · ` : ""}
-                            {row.type === "duration" ? "accepts 30s, 15m, 24h, 7d · " : ""}
-                            <span className="font-mono">{row.key}</span>
-                          </p>
-                        </CardContent>
-                      </Card>
+                      <TabsTrigger
+                        key={name}
+                        value={name}
+                        data-setting-tab={name}
+                        className={cn(
+                          "h-8 min-w-0 justify-center px-2 text-xs sm:px-3 sm:text-sm",
+                          hide && "hidden",
+                        )}
+                      >
+                        <span className="truncate">{name}</span>
+                        {dirtyGroups.includes(name) ||
+                        (name === ALL_TAB && dirtyKeys.length > 0) ? (
+                          <span
+                            aria-hidden
+                            className="size-1.5 shrink-0 rounded-full bg-primary"
+                          />
+                        ) : null}
+                      </TabsTrigger>
                     )
                   })}
-                </TabsContent>
-              )
-            })}
+                </TabsList>
+              </div>
+              {tabRowCount > 1 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-10 shrink-0"
+                  aria-label={tabsCollapsed ? "Expand setting tabs" : "Collapse setting tabs"}
+                  title={tabsCollapsed ? "Show all tabs" : "Collapse tabs"}
+                  onClick={() => setTabsCollapsed((value) => !value)}
+                >
+                  {tabsCollapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+                </Button>
+              ) : null}
+            </div>
+
+            {tabs.map((name) => (
+              <TabsContent key={name} value={name} className="space-y-6">
+                {name === ALL_TAB
+                  ? tabs.filter((tab) => tab !== ALL_TAB).map((tab) => renderTabSection(tab))
+                  : renderTabSection(name)}
+              </TabsContent>
+            ))}
           </Tabs>
 
           {dirtyKeys.length > 0 ? (
-            <div className="pointer-events-none sticky bottom-2 z-10 flex justify-center">
-              <div className="pointer-events-auto flex items-center gap-2 rounded-full border bg-card/95 py-1.5 ps-4 pe-1.5 shadow-lg backdrop-blur">
-                <span className="text-xs text-muted-foreground">
+            <div className="pointer-events-none sticky bottom-2 z-10 flex justify-center px-1">
+              <div className="pointer-events-auto flex w-full max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card/95 px-3 py-2 shadow-lg backdrop-blur sm:w-auto sm:flex-nowrap sm:rounded-full sm:py-1.5 sm:ps-4 sm:pe-1.5">
+                <span className="min-w-0 text-xs text-muted-foreground">
                   {dirtyKeys.length} unsaved change{dirtyKeys.length === 1 ? "" : "s"} in{" "}
                   {dirtyGroups.join(", ")}
                 </span>
-                <Button
-                  size="sm"
-                  className="rounded-full"
-                  onClick={() => save.mutate(draft)}
-                  disabled={save.isPending}
-                >
-                  Save
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="rounded-full"
-                  onClick={() => {
-                    setDraft({})
-                    setErrors({})
-                  }}
-                >
-                  Discard
-                </Button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    size="sm"
+                    className="h-9 rounded-full px-3 sm:h-7"
+                    onClick={() => save.mutate(draft)}
+                    disabled={save.isPending}
+                  >
+                    Save
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-9 rounded-full px-3 sm:h-7"
+                    onClick={() => {
+                      setDraft({})
+                      setErrors({})
+                    }}
+                  >
+                    Discard
+                  </Button>
+                </div>
               </div>
             </div>
           ) : null}

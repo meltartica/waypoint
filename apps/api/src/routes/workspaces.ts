@@ -1,28 +1,30 @@
+/**
+ * Workspaces (T3-4b): named account pools.
+ *
+ * A workspace is a way to say "this team's requests go through these providers". The default
+ * is the absence of one, which is why this surface is additive: an install with no workspaces
+ * behaves exactly as it did before, and an account with no workspace belongs to everyone.
+ *
+ * The database table and columns stay `Tenant` / `tenantId`: they are the persisted names.
+ *
+ * ## What a workspace is NOT
+ *
+ * It is not a security boundary on its own. Two workspaces share the `requests` table, the
+ * audit log and the instance-wide settings, and a user's permissions come from their role.
+ * A workspace scopes which PROVIDER ACCOUNTS a caller may route through - the thing that
+ * makes "our team's quota" expressible - and calling it more than that would be a promise
+ * this code does not keep.
+ */
+
 import { Hono } from "hono";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
 import { prisma } from "../services/prisma.js";
 import { auditFrom, diff } from "../services/audit.js";
+export const workspaceRoutes = new Hono();
 
-/**
- * Tenants (T3-4b): named account pools.
- *
- * A tenant is a way to say "this team's requests go through these providers". The default
- * is the absence of one, which is why this surface is additive: an install with no tenants
- * behaves exactly as it did before, and an account with no tenant belongs to everyone.
- *
- * ## What a tenant is NOT
- *
- * It is not a security boundary on its own. Two tenants share the `requests` table, the
- * audit log and the instance-wide settings, and a user's permissions come from their role.
- * A tenant scopes which PROVIDER ACCOUNTS a caller may route through - the thing that
- * makes "our team's quota" expressible - and calling it more than that would be a promise
- * this code does not keep.
- */
-export const tenantRoutes = new Hono();
-
-tenantRoutes.use("*", authMiddleware);
+workspaceRoutes.use("*", authMiddleware);
 
 const slugify = (value: string) =>
   value
@@ -32,15 +34,15 @@ const slugify = (value: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
 
-const tenantSchema = z.object({
+const workspaceSchema = z.object({
   name: z.string().min(1).max(80),
   slug: z.string().min(1).max(48).optional(),
   active: z.boolean().optional(),
 });
 
-/** The tenants, with the counts that make them meaningful. */
-tenantRoutes.get("/", requirePermission("usage.view"), async (c) => {
-  const tenants = await prisma.tenant.findMany({
+/** The workspaces, with the counts that make them meaningful. */
+workspaceRoutes.get("/", requirePermission("usage.view"), async (c) => {
+  const workspaces = await prisma.tenant.findMany({
     orderBy: { name: "asc" },
     include: { _count: { select: { users: true, accounts: true } } },
   });
@@ -49,19 +51,19 @@ tenantRoutes.get("/", requirePermission("usage.view"), async (c) => {
   return c.json({
     success: true,
     data: {
-      tenants: tenants.map((t) => ({
-        id: t.id,
-        name: t.name,
-        slug: t.slug,
-        active: t.active,
-        users: t._count.users,
-        accounts: t._count.accounts,
-        createdAt: t.createdAt,
+      workspaces: workspaces.map((w) => ({
+        id: w.id,
+        name: w.name,
+        slug: w.slug,
+        active: w.active,
+        users: w._count.users,
+        accounts: w._count.accounts,
+        createdAt: w.createdAt,
       })),
       /*
        * Reported so the page can explain the two defaults rather than leaving them
-       * implicit: an account with no tenant is reachable by everyone, and a user with no
-       * tenant is an instance-level operator who may reach every account.
+       * implicit: an account with no workspace is reachable by everyone, and a user with no
+       * workspace is an instance-level operator who may reach every account.
        */
       sharedAccounts: shared,
       instanceLevelUsers: unassigned,
@@ -69,42 +71,42 @@ tenantRoutes.get("/", requirePermission("usage.view"), async (c) => {
   });
 });
 
-tenantRoutes.post("/", requirePermission("settings.manage"), async (c) => {
-  const parsed = tenantSchema.safeParse(await c.req.json().catch(() => null));
+workspaceRoutes.post("/", requirePermission("settings.manage"), async (c) => {
+  const parsed = workspaceSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
-    return c.json({ success: false, error: { code: "INVALID_TENANT", message: parsed.error.issues[0]?.message ?? "Invalid tenant" } }, 400);
+    return c.json({ success: false, error: { code: "INVALID_WORKSPACE", message: parsed.error.issues[0]?.message ?? "Invalid workspace" } }, 400);
   }
   const name = parsed.data.name.trim();
   const slug = parsed.data.slug?.trim() || slugify(name);
   if (!slug) {
-    return c.json({ success: false, error: { code: "INVALID_TENANT", message: "A tenant needs a name that yields a URL-safe slug." } }, 400);
+    return c.json({ success: false, error: { code: "INVALID_WORKSPACE", message: "A workspace needs a name that yields a URL-safe slug." } }, 400);
   }
   const clash = await prisma.tenant.findUnique({ where: { slug }, select: { id: true } });
   if (clash) {
-    // 409 with a plain message rather than a silent suffix: two tenants named "engineering"
+    // 409 with a plain message rather than a silent suffix: two workspaces named "engineering"
     // are indistinguishable when assigning an account to one of them.
-    return c.json({ success: false, error: { code: "SLUG_TAKEN", message: `A tenant with the slug "${slug}" already exists.` } }, 409);
+    return c.json({ success: false, error: { code: "SLUG_TAKEN", message: `A workspace with the slug "${slug}" already exists.` } }, 409);
   }
 
-  const tenant = await prisma.tenant.create({ data: { name, slug } });
+  const workspace = await prisma.tenant.create({ data: { name, slug } });
   await auditFrom(c, {
     targetType: "tenant",
-    targetId: tenant.id,
-    targetLabel: tenant.name,
+    targetId: workspace.id,
+    targetLabel: workspace.name,
     action: "create",
-    changes: diff(null, { name: tenant.name, slug: tenant.slug }),
+    changes: diff(null, { name: workspace.name, slug: workspace.slug }),
   });
-  return c.json({ success: true, data: tenant });
+  return c.json({ success: true, data: workspace });
 });
 
-tenantRoutes.patch("/:id", requirePermission("settings.manage"), async (c) => {
+workspaceRoutes.patch("/:id", requirePermission("settings.manage"), async (c) => {
   const id = c.req.param("id") ?? "";
-  const parsed = tenantSchema.partial().safeParse(await c.req.json().catch(() => null));
+  const parsed = workspaceSchema.partial().safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
-    return c.json({ success: false, error: { code: "INVALID_TENANT", message: parsed.error.issues[0]?.message ?? "Invalid tenant" } }, 400);
+    return c.json({ success: false, error: { code: "INVALID_WORKSPACE", message: parsed.error.issues[0]?.message ?? "Invalid workspace" } }, 400);
   }
   const before = await prisma.tenant.findUnique({ where: { id } });
-  if (!before) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Tenant not found" } }, 404);
+  if (!before) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Workspace not found" } }, 404);
 
   const updated = await prisma.tenant.update({
     where: { id },
@@ -124,17 +126,17 @@ tenantRoutes.patch("/:id", requirePermission("settings.manage"), async (c) => {
 });
 
 /**
- * Delete a tenant.
+ * Delete a workspace.
  *
  * Its users and accounts are NOT deleted: the FKs are `SetNull`, so they fall back to the
- * shared pool. Stated in the response, because "delete the tenant" could reasonably be
+ * shared pool. Stated in the response, because "delete the workspace" could reasonably be
  * read as "delete everything in it", and doing that to a team's accounts from a settings
  * page would be a catastrophic misreading.
  */
-tenantRoutes.delete("/:id", requirePermission("settings.manage"), async (c) => {
+workspaceRoutes.delete("/:id", requirePermission("settings.manage"), async (c) => {
   const id = c.req.param("id") ?? "";
   const existing = await prisma.tenant.findUnique({ where: { id }, include: { _count: { select: { users: true, accounts: true } } } });
-  if (!existing) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Tenant not found" } }, 404);
+  if (!existing) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Workspace not found" } }, 404);
 
   await prisma.tenant.delete({ where: { id } });
   await auditFrom(c, {
@@ -154,16 +156,17 @@ tenantRoutes.delete("/:id", requirePermission("settings.manage"), async (c) => {
   });
 });
 
-/** Assign a user to a tenant, or clear it. */
-tenantRoutes.put("/:id/users/:userId", requirePermission("users.manage"), async (c) => {
-  const tenantId = c.req.param("id") ?? "";
+/** Assign a user to a workspace, or clear it. */
+workspaceRoutes.put("/:id/users/:userId", requirePermission("users.manage"), async (c) => {
+  const workspaceId = c.req.param("id") ?? "";
   const userId = c.req.param("userId") ?? "";
-  const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
-  const target = body.tenantId === null || body.tenantId === "" ? null : typeof body.tenantId === "string" ? body.tenantId : tenantId;
+  const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: unknown; tenantId?: unknown };
+  const requested = body.workspaceId !== undefined ? body.workspaceId : body.tenantId;
+  const target = requested === null || requested === "" ? null : typeof requested === "string" ? requested : workspaceId;
 
   if (target) {
-    const tenant = await prisma.tenant.findUnique({ where: { id: target }, select: { id: true, name: true } });
-    if (!tenant) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Tenant not found" } }, 404);
+    const workspace = await prisma.tenant.findUnique({ where: { id: target }, select: { id: true, name: true } });
+    if (!workspace) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Workspace not found" } }, 404);
   }
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true, tenantId: true } });
   if (!user) return c.json({ success: false, error: { code: "NOT_FOUND", message: "User not found" } }, 404);
@@ -179,15 +182,15 @@ tenantRoutes.put("/:id/users/:userId", requirePermission("users.manage"), async 
   return c.json({ success: true, data: updated });
 });
 
-/** Assign an account to a tenant, or return it to the shared pool. */
-tenantRoutes.put("/:id/accounts/:accountId", requirePermission("accounts.manage"), async (c) => {
+/** Assign an account to a workspace, or return it to the shared pool. */
+workspaceRoutes.put("/:id/accounts/:accountId", requirePermission("accounts.manage"), async (c) => {
   const accountId = c.req.param("accountId") ?? "";
   const body = (await c.req.json().catch(() => ({}))) as { clear?: unknown };
   const target = body.clear === true ? null : (c.req.param("id") ?? "");
 
   if (target) {
-    const tenant = await prisma.tenant.findUnique({ where: { id: target }, select: { id: true } });
-    if (!tenant) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Tenant not found" } }, 404);
+    const workspace = await prisma.tenant.findUnique({ where: { id: target }, select: { id: true } });
+    if (!workspace) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Workspace not found" } }, 404);
   }
   const account = await prisma.account.findUnique({ where: { id: accountId }, select: { id: true, nickname: true, provider: true, tenantId: true } });
   if (!account) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Account not found" } }, 404);

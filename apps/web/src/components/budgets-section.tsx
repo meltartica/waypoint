@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Skeleton } from "@/components/ui/skeleton"
+import { StackedCardsSkeleton } from "@/components/loading-skeletons"
 import {
   useBudgets,
   useMe,
@@ -94,7 +94,7 @@ export function BudgetsSection() {
           {isError ? (
             <p className="text-sm text-destructive">Could not load budgets.</p>
           ) : isLoading ? (
-            <Skeleton className="h-16 w-full" />
+            <StackedCardsSkeleton rows={2} />
           ) : rows.length === 0 ? (
             <p className="text-sm text-muted-foreground">No caps set.</p>
           ) : (

@@ -14,7 +14,6 @@ import {
 } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { useMe } from "@/hooks/useApi"
 import { cn } from "@/lib/utils"
 import api from "@/lib/api"
@@ -30,7 +29,6 @@ interface RoutingPayload {
   strategy: string
   maxRetries: number
   strategies: StrategyInfo[]
-  accounts: { id: string; provider: string; nickname: string | null; priority: number }[]
 }
 
 /**
@@ -42,11 +40,9 @@ interface RoutingPayload {
  * selector whose effect is invisible is the same class of problem as a switch with
  * no reader.
  *
- * Three panels rather than one block, because they answer different questions: the
- * decision (which order), the tolerance (how patient one account is), and the
- * consequence (what the numbers on the accounts currently do). Stacked in a single
- * column they read as one long form field, and the account list is the long one, so
- * the retry control ended up below the fold.
+ * Two panels: the decision (which order) and the tolerance (how patient one
+ * account is). Per-account priority still works in the background; its list is
+ * not shown here.
  *
  * Every strategy keeps its description visible rather than only the selected one,
  * because reading what an option does must not require committing to it first.
@@ -93,38 +89,41 @@ export function RoutingCard() {
   if (isLoading || !data) {
     return (
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <Skeleton className="h-96 w-full" />
+        <div className="space-y-3 rounded-xl border bg-card p-4">
+          <Skeleton className="h-4 w-32" />
+          {Array.from({ length: 4 }).map((_, index) => (
+            <div key={index} className="flex items-center gap-3 border-t pt-3">
+              <Skeleton className="size-8 shrink-0 rounded-full" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <Skeleton className="h-3.5 w-1/3 max-w-40" />
+                <Skeleton className="h-2.5 w-1/2 max-w-56" />
+              </div>
+              <Skeleton className="h-5 w-14 shrink-0 rounded-full" />
+            </div>
+          ))}
+        </div>
         <div className="space-y-4">
-          <Skeleton className="h-36 w-full" />
-          <Skeleton className="h-56 w-full" />
+          {[0, 1].map((index) => (
+            <div key={index} className="space-y-3 rounded-xl border bg-card p-4">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-2.5 w-2/3" />
+              <Skeleton className="h-8 w-28" />
+            </div>
+          ))}
         </div>
       </div>
     )
   }
 
-  const usesPriority = data.strategy === "priority"
   const busy = saving || !canManage
-
-  // Grouped by level, because equal numbers sharing a turn is the behaviour a flat
-  // list of rows cannot show: two rows with the same number look like a mistake.
-  const levels = (() => {
-    const map = new Map<number, RoutingPayload["accounts"]>()
-    for (const a of data.accounts) {
-      const list = map.get(a.priority)
-      if (list) list.push(a)
-      else map.set(a.priority, [a])
-    }
-    return [...map.entries()].sort((x, y) => x[0] - y[0])
-  })()
 
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
       <Card>
         <CardHeader className="pb-4">
           <CardTitle className="text-base">Strategy</CardTitle>
-          <CardDescription>
-            The order the capable accounts are tried in. A change applies to the next request.
-          </CardDescription>
+          <CardDescription>Order capable accounts are tried in.</CardDescription>
           {saving ? (
             <CardAction>
               <Spinner className="size-4 text-muted-foreground" />
@@ -192,10 +191,7 @@ export function RoutingCard() {
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Retries per account</CardTitle>
-            <CardDescription>
-              How many times one account is retried after a transient error before the next one is
-              tried. It does not limit how many accounts are tried: that is the whole capable pool.
-            </CardDescription>
+            <CardDescription>Retries per account before trying the next one.</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex items-center gap-3">
@@ -226,72 +222,6 @@ export function RoutingCard() {
               </div>
               <span className="text-xs text-muted-foreground">0 to 5</span>
             </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center justify-between gap-3 text-base">
-              <span className="whitespace-nowrap">Account priority</span>
-              <Badge variant={usesPriority ? "default" : "secondary"} className="font-normal">
-                {usesPriority ? "in use" : "not in use"}
-              </Badge>
-            </CardTitle>
-            <CardDescription>
-              {usesPriority
-                ? "Lower numbers are tried first."
-                : "The selected strategy decides the order, so these numbers are ignored."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {data.accounts.length === 0 ? (
-              <Empty className="w-full border p-4">
-                <EmptyHeader>
-                  <EmptyTitle>No active accounts</EmptyTitle>
-                  <EmptyDescription>
-                    Accounts appear here once a provider is connected.
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div
-                className={cn(
-                  "space-y-3 pe-1",
-                  data.accounts.length > 5 && "max-h-64 overflow-y-auto",
-                  !usesPriority && "opacity-60",
-                )}
-              >
-                {levels.map(([priority, accounts]) => (
-                  <div key={priority} className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
-                        Priority {priority}
-                      </span>
-                      {accounts.length > 1 ? (
-                        <span className="text-[11px] text-muted-foreground">tried in turn</span>
-                      ) : null}
-                    </div>
-                    {accounts.map((a) => (
-                      <div
-                        key={a.id}
-                        className="flex items-center justify-between gap-3 rounded-md border px-2.5 py-1.5 text-sm"
-                      >
-                        <span className="truncate">{a.nickname ?? a.provider}</span>
-                        {a.nickname ? (
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {a.provider}
-                          </span>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              A number is set on the account itself. An account that was never given one counts as
-              0, and accounts sharing a number are used in turn.
-            </p>
           </CardContent>
         </Card>
       </div>

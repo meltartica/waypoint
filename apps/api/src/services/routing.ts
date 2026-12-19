@@ -46,26 +46,22 @@ export const ROUTING_STRATEGIES: { value: RoutingStrategy; label: string; descri
   {
     value: "round_robin",
     label: "Round robin (default)",
-    description:
-      "Spread requests across every capable account in turn, ignoring priority. This is what the gateway has always done, so it is the default: turning on a different strategy should be a decision, not something that happens on upgrade.",
+    description: "Rotate across every capable account, ignoring priority.",
   },
   {
     value: "priority",
     label: "Account priority",
-    description:
-      "Try the lowest priority number first, then the next. Accounts that share a number are used in turn, and an account that was never given one counts as 0. Note that accounts edited through the dialog may carry a 1 from its default field value.",
+    description: "Try lowest priority number first; equal priorities rotate.",
   },
   {
     value: "cost_optimized",
     label: "Cheapest first",
-    description:
-      "Order by the model's list price for each provider, cheapest first. Prices come from the synced models.dev catalog, so a provider with no price for the model sorts last.",
+    description: "Order by the model's list price, cheapest first.",
   },
   {
     value: "latency_optimized",
     label: "Fastest first",
-    description:
-      "Order by the average successful latency each provider has actually shown over the last 24 hours. Providers with no recent measurements sort last.",
+    description: "Order by average successful latency over the last 24 hours.",
   },
 ];
 
