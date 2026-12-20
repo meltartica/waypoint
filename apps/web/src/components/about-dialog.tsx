@@ -266,12 +266,11 @@ export function AboutDialog({
         </DialogHeader>
 
         {/* The viewport, not the dialog, carries the scroll: the grid row is the
-            only thing with a definite height here. The horizontal padding is on
-            the INNER column rather than the viewport: a ring is drawn outside
-            the border box, so a card sitting flush against a padded-but-clipped
-            viewport loses its ring on that edge and reads as cut off. */}
-        <ScrollArea className="min-h-0 pr-3">
-          <div className="flex flex-col gap-6 px-1 pb-1">
+            only thing with a definite height here. Asymmetric root margins plus
+            `ps-1 pe-2.5` reserve the scrollbar width outside the card, so the
+            card keeps symmetric spacing and the scrollbar's left edge meets it. */}
+        <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">
+          <div className="flex flex-col gap-6 pb-1">
             <div className="rounded-xl bg-card p-3 ring-1 ring-foreground/10 ring-inset">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <Fact label="Version" value={about.version} />

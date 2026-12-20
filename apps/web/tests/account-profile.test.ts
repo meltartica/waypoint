@@ -19,17 +19,24 @@ describe("account page and username", () => {
     expect(account).not.toContain("Color scheme");
     expect(account).not.toContain("ToolbarRadioMenu");
     expect(account).toContain("<AccountPasswordDialog");
+    expect(account).toContain('title="Security"');
+    expect(account).not.toContain('title="Password"');
+    expect(account).not.toContain('title="Two-factor authentication"');
     expect(account).not.toContain("account-current-password");
     expect(account).toContain("profile.role.charAt(0).toUpperCase() + profile.role.slice(1)");
     const passwordDialog = readFileSync("apps/web/src/components/account-password-dialog.tsx", "utf8");
     expect(passwordDialog).toContain("ResponsiveDialog");
+    expect(create).toContain("overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0");
+    expect(readFileSync("apps/web/src/components/edit-user-dialog.tsx", "utf8")).toContain(
+      "overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0",
+    );
     expect(passwordDialog).toContain("account-current-password");
     expect(passwordDialog).toContain("account-new-password");
     expect(passwordDialog).toContain("account-confirm-password");
   });
 
   test("account has reference-style sections, top-5 sessions and no old retention note", () => {
-    for (const heading of ['title="General"', 'title="Password"', 'title="Sessions"', 'title="Gateway"']) {
+    for (const heading of ['title="General"', 'title="Security"', 'title="Sessions"', 'title="Gateway"']) {
       expect(account).toContain(heading);
     }
     expect(account).toContain("const [visibleSessionCount, setVisibleSessionCount] = useState(5)");
@@ -65,6 +72,10 @@ describe("account page and username", () => {
     expect(edit).toContain("edit-user-username");
     expect(edit).toContain("body.username = trimmedUsername");
     expect(edit).not.toContain("passwordHash");
+    expect(edit).not.toContain("Existing passwords are never shown");
+    expect(edit).toContain("useAssignRole");
+    expect(edit).toContain("<Label>Role</Label>");
+    expect(create).not.toContain("A Chat role signs in to chat and never sees the dashboard.");
   });
 
   test("technical text uses the same Inter family as the gateway", () => {

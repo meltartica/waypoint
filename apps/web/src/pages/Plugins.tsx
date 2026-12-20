@@ -314,7 +314,7 @@ export default function Plugins() {
           <ResponsiveDialogHeader>
             <ResponsiveDialogTitle>{editingId ? "Edit plugin" : "New plugin"}</ResponsiveDialogTitle>
           </ResponsiveDialogHeader>
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3 sm:px-0 sm:py-0">
+          <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-3 sm:-mx-2 sm:px-2 sm:py-0">
             <Textarea
               value={manifestText}
               rows={16}

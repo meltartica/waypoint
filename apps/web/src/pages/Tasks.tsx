@@ -11,7 +11,6 @@ import {
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { DialogFooter } from "@/components/ui/dialog"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -21,6 +20,7 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
@@ -258,15 +258,8 @@ export function TaskForm({
 }) {
   const [form, setForm] = useState({ ...initial, schedule: initial.schedule || defaultSchedule })
 
-  /*
-   * `items` is what lets the closed trigger show a LABEL instead of the raw
-   * value: base-ui resolves the current value against the items it was given,
-   * and the items inside `SelectContent` are not mounted until the popup opens.
-   * Without it the control renders the sentinel string, which is how `__any`
-   * ended up visible where "Pick a model" belonged.
-   */
   const modelItems = [
-    { value: ANY_PROVIDER, label: "Pick a model" },
+    { value: ANY_PROVIDER, label: "Any model" },
     ...models.map((model) => ({
       value: model.id,
       label: model.name ? `${model.name} (${model.id})` : model.id,
@@ -287,99 +280,101 @@ export function TaskForm({
 
   return (
     <>
-      <div className="space-y-3">
-        <Input
-          value={form.name}
-          aria-label="Name"
-          placeholder="Morning briefing"
-          className="h-8 text-sm"
-          onChange={(e) => setForm({ ...form, name: e.target.value })}
-        />
-        <Textarea
-          value={form.prompt}
-          rows={6}
-          aria-label="Prompt"
-          placeholder="Summarise anything in my inbox about the release and flag anything that needs a reply today."
-          className="text-sm"
-          onChange={(e) => setForm({ ...form, prompt: e.target.value })}
-        />
-        <div className="space-y-2">
-          <Input
-            value={form.schedule}
-            aria-label="Schedule"
-            placeholder="0 9 * * *"
-            className="h-8 font-mono text-xs"
-            onChange={(e) => setForm({ ...form, schedule: e.target.value })}
-          />
-          <div className="flex flex-wrap gap-1">
-            {SCHEDULE_PRESETS.map((preset) => (
-              <Button
-                key={preset.cron}
-                size="xs"
-                variant={form.schedule === preset.cron ? "secondary" : "outline"}
-                onClick={() => setForm({ ...form, schedule: preset.cron })}
-              >
-                {preset.label}
-              </Button>
-            ))}
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            Five fields: minute, hour, day of month, month, day of week. The gateway's time zone
-            applies.
-          </p>
-        </div>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">Model</label>
-            <Select
-              items={modelItems}
-              value={form.model || ANY_PROVIDER}
-              onValueChange={(value) =>
-                setForm({ ...form, model: value === ANY_PROVIDER || value === null ? "" : value })
-              }
-            >
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue placeholder="Pick a model" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ANY_PROVIDER}>Pick a model</SelectItem>
-                {models.map((model) => (
-                  <SelectItem key={model.id} value={model.id}>
-                    {model.name ? `${model.name} (${model.id})` : model.id}
-                  </SelectItem>
+      <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+        <ScrollArea className="-ms-1 -me-2.5 min-h-0 min-w-0" viewportClassName="ps-1 pe-2.5">
+          <div className="space-y-4 pb-1">
+            <div className="grid gap-1.5">
+              <Label htmlFor="task-name">Name</Label>
+              <Input
+                id="task-name"
+                value={form.name}
+                placeholder="Morning briefing"
+                className="h-8 text-sm"
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="task-prompt">Prompt</Label>
+              <Textarea
+                id="task-prompt"
+                value={form.prompt}
+                rows={5}
+                placeholder="Summarise anything in my inbox about the release and flag anything that needs a reply today."
+                className="text-sm"
+                onChange={(e) => setForm({ ...form, prompt: e.target.value })}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="task-schedule">Schedule</Label>
+              <Input
+                id="task-schedule"
+                value={form.schedule}
+                placeholder="0 9 * * *"
+                className="h-8 font-mono text-xs"
+                onChange={(e) => setForm({ ...form, schedule: e.target.value })}
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {SCHEDULE_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.cron}
+                    type="button"
+                    size="xs"
+                    variant={form.schedule === preset.cron ? "secondary" : "outline"}
+                    onClick={() => setForm({ ...form, schedule: preset.cron })}
+                  >
+                    {preset.label}
+                  </Button>
                 ))}
-              </SelectContent>
-            </Select>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="task-model">Model</Label>
+                <Select
+                  items={modelItems}
+                  value={form.model || ANY_PROVIDER}
+                  onValueChange={(value) =>
+                    setForm({ ...form, model: value === ANY_PROVIDER || value === null ? "" : value })
+                  }
+                >
+                  <SelectTrigger id="task-model" className="h-8 w-full text-sm">
+                    <SelectValue placeholder="Any model" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ANY_PROVIDER}>Any model</SelectItem>
+                    {models.map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        {model.name ? `${model.name} (${model.id})` : model.id}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="task-provider">Provider</Label>
+                <Select
+                  items={providerItems}
+                  value={form.provider}
+                  onValueChange={(value) => setForm({ ...form, provider: value ?? ANY_PROVIDER })}
+                >
+                  <SelectTrigger id="task-provider" className="h-8 w-full text-sm">
+                    <SelectValue placeholder="Any provider" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ANY_PROVIDER}>Any provider</SelectItem>
+                    {providers.map((provider) => (
+                      <SelectItem key={provider} value={provider}>
+                        {provider}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
           </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">
-              Provider (optional)
-            </label>
-            <Select
-              items={providerItems}
-              value={form.provider}
-              onValueChange={(value) => setForm({ ...form, provider: value ?? ANY_PROVIDER })}
-            >
-              <SelectTrigger className="h-8 w-full text-xs">
-                <SelectValue placeholder="Any provider" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ANY_PROVIDER}>Any provider</SelectItem>
-                {providers.map((provider) => (
-                  <SelectItem key={provider} value={provider}>
-                    {provider}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <p className="text-[11px] text-muted-foreground">
-          Naming a provider restricts the run to it, so a model that only exists elsewhere fails
-          loudly instead of quietly running somewhere you did not choose.
-        </p>
+        </ScrollArea>
       </div>
-      <DialogFooter>
+      <ResponsiveDialogFooter>
         <Button variant="outline" onClick={onCancel}>
           Cancel
         </Button>
@@ -397,11 +392,10 @@ export function TaskForm({
         >
           {editing ? "Save" : "Create"}
         </Button>
-      </DialogFooter>
+      </ResponsiveDialogFooter>
     </>
   )
 }
-
 
 export default function Tasks() {
   const { data, isLoading } = useTasks()
@@ -513,14 +507,10 @@ export default function Tasks() {
         ))}
       </div>
 
-      <ResponsiveDialog open={open} onOpenChange={setOpen}>
-        <ResponsiveDialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+      <ResponsiveDialog open={open} onOpenChange={setOpen} snapPoints={[0.92]}>
+        <ResponsiveDialogContent className="sm:max-w-xl">
           <ResponsiveDialogHeader>
             <ResponsiveDialogTitle>{editing ? "Edit task" : "New task"}</ResponsiveDialogTitle>
-            <ResponsiveDialogDescription>
-              The prompt is sent on its own, with no conversation around it, so it has to stand
-              alone.
-            </ResponsiveDialogDescription>
           </ResponsiveDialogHeader>
           <TaskForm
             initial={initial}
@@ -536,8 +526,12 @@ export default function Tasks() {
         </ResponsiveDialogContent>
       </ResponsiveDialog>
 
-      <ResponsiveDialog open={!!inspecting} onOpenChange={(next) => !next && setInspecting(null)}>
-        <ResponsiveDialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+      <ResponsiveDialog
+        open={!!inspecting}
+        onOpenChange={(next) => !next && setInspecting(null)}
+        snapPoints={[0.92]}
+      >
+        <ResponsiveDialogContent className="sm:max-w-xl">
           <ResponsiveDialogHeader>
             <ResponsiveDialogTitle>{inspecting?.name}</ResponsiveDialogTitle>
             <ResponsiveDialogDescription>
@@ -548,28 +542,33 @@ export default function Tasks() {
                 : ""}
             </ResponsiveDialogDescription>
           </ResponsiveDialogHeader>
-          {inspecting?.lastError ? (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3">
-              <p className="flex items-center gap-1.5 text-xs font-medium text-destructive">
-                <AlertTriangleIcon size={13} aria-hidden /> The last run failed
-              </p>
-              <p className="mt-1 text-xs/relaxed text-destructive">{inspecting.lastError}</p>
-            </div>
-          ) : null}
-          {inspecting?.lastOutput ? (
-            <ScrollArea className="max-h-72 rounded-lg border border-border bg-muted/30 p-3">
-              <pre className="text-xs/relaxed whitespace-pre-wrap">{inspecting.lastOutput}</pre>
+          <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+            <ScrollArea className="-ms-1 -me-2.5 min-h-0 min-w-0" viewportClassName="ps-1 pe-2.5">
+              <div className="space-y-3 pb-1">
+                {inspecting?.lastError ? (
+                  <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3">
+                    <p className="flex items-center gap-1.5 text-xs font-medium text-destructive">
+                      <AlertTriangleIcon size={13} aria-hidden /> The last run failed
+                    </p>
+                    <p className="mt-1 text-xs/relaxed text-destructive">{inspecting.lastError}</p>
+                  </div>
+                ) : null}
+                {inspecting?.lastOutput ? (
+                  <div className="rounded-lg border border-border bg-muted/30 p-3">
+                    <pre className="text-xs/relaxed whitespace-pre-wrap">
+                      {inspecting.lastOutput}
+                    </pre>
+                  </div>
+                ) : !inspecting?.lastError ? (
+                  <Empty className="w-full border p-4">
+                    <EmptyHeader>
+                      <EmptyTitle>Nothing written back yet</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
+                ) : null}
+              </div>
             </ScrollArea>
-          ) : !inspecting?.lastError ? (
-            <Empty className="w-full border p-4">
-              <EmptyHeader>
-                <EmptyTitle>Nothing has been written back yet</EmptyTitle>
-                <EmptyDescription>
-                  A run records its output here, and the newest one replaces the last.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : null}
+          </div>
           <ResponsiveDialogFooter>
             <Button variant="outline" onClick={() => setInspecting(null)}>
               Close

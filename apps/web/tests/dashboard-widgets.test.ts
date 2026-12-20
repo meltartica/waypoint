@@ -94,6 +94,26 @@ describe("dashboard widget layout", () => {
     expect(refresh).toContain("void refetchOutcomes()");
     const graph = readFileSync("apps/web/src/components/outcome-graph.tsx", "utf8");
     expect(graph).toContain('to="/errors"');
+    expect(graph).toContain("Show more");
+    expect(graph).not.toContain("View errors");
+    expect(graph).not.toContain("Total outcomes");
+    expect(graph).toContain("statuses.map((status) =>");
+    expect(graph).toContain("status.code");
+    expect(graph).toContain("status.category");
+    expect(graph).toContain("status.label");
+    expect(graph).toContain("status.count.toLocaleString()");
+    expect(graph).toContain("shareLabel(status.share)");
+    expect(graph).not.toContain("recharts");
+    expect(graph).not.toContain("ChartContainer");
+    expect(graph).not.toContain("totalsOf");
+    expect(graph).not.toContain("mt-3 flex flex-wrap gap-x-4");
+    const rail = readFileSync("apps/web/src/components/outcome-rail.tsx", "utf8");
+    expect(rail).toContain('className="flex h-20 items-stretch gap-[3px]"');
+    expect(rail).toContain("bottom-[calc(100%+8px)]");
+    expect(rail).not.toContain("recharts");
+    expect(rail).not.toContain("ChartContainer");
+    expect(rail).not.toContain("mt-3 flex flex-wrap gap-x-4");
+    expect(page).toContain("statuses={outcomes?.statuses ?? []}");
   });
 
   test("dashboard gates edit controls behind edit mode and supports hiding widgets", () => {
@@ -106,7 +126,10 @@ describe("dashboard widget layout", () => {
     expect(page).toContain("Reset dashboard layout");
     expect(page).toContain("Customize dashboard");
     expect(page).toContain("Done editing dashboard");
-    expect(page).toContain("Editing layout.");
+    expect(page).not.toContain("Editing layout.");
+    expect(page).not.toContain("Drag to reorder");
+    expect(page).toContain('className={editing ? "inline" : "hidden sm:inline"}');
+    expect(page).toContain("sm:border sm:border-border sm:bg-background");
     expect(page).toContain("layout.hidden.includes(id)");
     expect(page).toContain('title="Usage over time"');
     expect(page).toContain('title="Request log"');
@@ -131,6 +154,6 @@ describe("dashboard widget layout", () => {
     expect(page).toContain("{ dashboardLayout: normalized }");
     expect(page).toContain("document.visibilityState !== \"visible\"");
     expect(page).toContain("60_000");
-    expect(page).toContain("size-8 shrink-0 px-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-2.5");
+    expect(page).toContain("border-0 px-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:border");
   });
 });

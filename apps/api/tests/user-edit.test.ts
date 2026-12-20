@@ -24,7 +24,7 @@ describe("edit user", () => {
     expect(dialog).toContain("New password");
     expect(dialog).toContain('autoComplete="new-password"');
     expect(dialog).toContain("Leave blank to keep the current one");
-    expect(dialog).toContain("Existing passwords are never shown");
+    expect(dialog).not.toContain("Existing passwords are never shown");
     expect(dialog).not.toContain("passwordHash");
     expect(dialog).not.toContain("currentPassword");
     expect(dialog).not.toContain("type=\"text\"");

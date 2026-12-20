@@ -28,4 +28,11 @@ describe("interactive html", () => {
     expect(chat).toContain('document.format === "html"');
     expect(chat).toContain('downloadName={`${document.title}.html`}');
   });
+
+  test("expanded preview is a bounded modal, not a full-screen takeover", () => {
+    expect(view).toContain('className="h-[85dvh] max-h-[85dvh] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-5xl"');
+    expect(view).not.toContain("inset-0 top-0 start-0 h-dvh w-full max-w-none");
+    expect(view).not.toContain("h-dvh w-full max-w-none");
+    expect(view).toContain("absolute top-3 end-3 z-10");
+  });
 });

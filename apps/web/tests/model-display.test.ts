@@ -43,6 +43,22 @@ describe("display regressions", () => {
     expect(source).not.toContain('return "free"');
   });
 
+  test("Models list scrolls through the shadcn ScrollArea", () => {
+    const source = readFileSync("apps/web/src/components/model-list.tsx", "utf8");
+    expect(source).toContain('from "@/components/ui/scroll-area"');
+    expect(source).toContain('<ScrollArea className="min-h-0 flex-1" viewportClassName="pe-2.5">');
+    expect(source).not.toContain('<div className="min-h-0 flex-1 overflow-y-auto">');
+  });
+
+  test("request detail header cards are bounded inside a ScrollArea", () => {
+    const panel = readFileSync("apps/web/src/components/request-detail-panel.tsx", "utf8");
+    expect(panel).toContain('from "@/components/ui/scroll-area"');
+    expect(panel).toContain('viewportStyle={{ maxHeight: "15rem" }}');
+    expect(panel).toContain('<HeaderBlock title="Request headers"');
+    expect(panel).toContain('<HeaderBlock title="Response headers"');
+    expect(panel).not.toContain("overflow-y-auto");
+  });
+
   test("bulk add dialog drops helper copy and pins submit in footer", () => {
     const source = readFileSync("apps/web/src/components/bulk-add-accounts-dialog.tsx", "utf8");
     expect(source).not.toContain(
@@ -50,7 +66,7 @@ describe("display regressions", () => {
     );
     expect(source).not.toContain("One account per line.");
     expect(source).toContain(
-      "px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0",
+      "overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0",
     );
     expect(source).toContain("ResponsiveDialogFooter");
     expect(source).toContain('form="bulk-add-accounts-form"');

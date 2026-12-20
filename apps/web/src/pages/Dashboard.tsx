@@ -216,16 +216,22 @@ export default function Dashboard() {
           </Button>
         ) : null}
         <Button
-          variant={editing ? "default" : "outline"}
+          variant="ghost"
           size="sm"
-          className="size-8 shrink-0 px-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-2.5"
+          className={
+            editing
+              ? "h-8 shrink-0 gap-1.5 border border-border bg-background px-2.5 dark:bg-input/30"
+              : "size-8 shrink-0 border-0 px-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:border sm:border-border sm:bg-background sm:px-2.5 dark:sm:bg-input/30"
+          }
           aria-label={editing ? "Done editing dashboard" : "Customize dashboard"}
           aria-pressed={editing}
           title={editing ? "Done editing" : "Customize layout"}
           onClick={editing ? stopEditing : () => setEditing(true)}
         >
           {editing ? <Check className="size-4" /> : <Pencil className="size-4" />}
-          <span className="hidden sm:inline">{editing ? "Done" : "Customize"}</span>
+          <span className={editing ? "inline" : "hidden sm:inline"}>
+            {editing ? "Done" : "Customize"}
+          </span>
         </Button>
         <Button
           variant="ghost"
@@ -309,18 +315,6 @@ export default function Dashboard() {
 
       </Section>
 
-      {editing ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-primary/30 bg-muted/30 px-3 py-2">
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Pencil className="size-3.5 shrink-0" />
-            Editing layout. Drag to reorder, use the arrows to resize, or use the eye to hide a widget.
-          </p>
-          <Button variant="outline" size="sm" className="h-7" onClick={stopEditing}>
-            Done
-          </Button>
-        </div>
-      ) : null}
-
       {visibleWidgets.length === 0 ? (
         <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           All widgets are hidden. Choose Customize to show them again.
@@ -379,8 +373,8 @@ export default function Dashboard() {
               <DashboardWidget key={id} {...widgetCommon(id)} title="Errors">
                 <OutcomeGraph
                   series={outcomes?.series ?? []}
+                  statuses={outcomes?.statuses ?? []}
                   unit={outcomes?.unit ?? seriesUnit}
-                  total={outcomes?.total ?? 0}
                   loading={outcomesLoading}
                   error={outcomesError}
                 />

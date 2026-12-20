@@ -1,32 +1,70 @@
 /**
- * Public data aggregation helpers: location grouping and weekly retention cohorts.
+ * Public data grouping metadata: company authors, slug identities and
+ * cross-provider aggregation keys used by the /data pages and API.
  */
 import { describe, expect, test } from "bun:test";
-import { buildWeeklyRetention, parseLocation } from "../src/routes/public-data.js";
+import {
+  cleanModelName,
+  companyForModel,
+  modelIdentity,
+  modelKey,
+  slugifyData,
+} from "../src/services/model-authors.js";
+import { buildGraph } from "../src/services/public-data-models.js";
 
-describe("public data helpers", () => {
-  test("normalizes location into a country/region label", () => {
-    expect(parseLocation("Testville, CA, US")).toBe("US");
-    expect(parseLocation("Singapore")).toBe("Singapore");
-    expect(parseLocation("")).toBe("Unknown");
-    expect(parseLocation(null)).toBe("Unknown");
+describe("model author metadata", () => {
+  test("maps model families to companies behind the model", () => {
+    expect(companyForModel("deepseek-v4.1-flash")).toBe("DeepSeek");
+    expect(companyForModel("glm-5.3")).toBe("GLM");
+    expect(companyForModel("mimo-v2.6-flash")).toBe("Xiaomi");
+    expect(companyForModel("subq-savant-1.4")).toBe("Subquadratic");
+    expect(companyForModel("muse-ember-1.1")).toBe("Meta");
+    expect(companyForModel("some-new-model")).toBe("Other");
   });
 
-  test("computes week-over-week active user retention over eight weeks", () => {
-    const now = Date.UTC(2026, 11, 20, 12);
-    const rows = [
-      { user_id: "a", week: new Date("2026-12-07T00:00:00Z") },
-      { user_id: "b", week: new Date("2026-12-07T00:00:00Z") },
-      { user_id: "a", week: new Date("2026-12-14T00:00:00Z") },
-      { user_id: "c", week: new Date("2026-12-14T00:00:00Z") },
-    ];
-    const result = buildWeeklyRetention(rows, 8, now);
-    expect(result.cohorts).toHaveLength(8);
-    const last = result.cohorts[result.cohorts.length - 1];
-    expect(last.activeUsers).toBe(2);
-    expect(last.retainedUsers).toBe(1);
-    expect(last.retentionRate).toBe(0.5);
-    const prev = result.cohorts[result.cohorts.length - 2];
-    expect(prev.activeUsers).toBe(2);
+  test("builds clean display names and stable company/model keys", () => {
+    expect(cleanModelName("DeepSeek V4.1 Flash 1214 Free")).toBe("DeepSeek V4.1 Flash 1214");
+    expect(slugifyData("DeepSeek V4.1 Flash 1214")).toBe("deepseek-v4-1-flash-1214");
+    const identity = modelIdentity("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash 1214 Free");
+    expect(identity).toMatchObject({
+      name: "DeepSeek V4.1 Flash 1214",
+      company: "DeepSeek",
+      companySlug: "deepseek",
+    });
+    expect(modelKey("deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash 1214 Free")).toBe(
+      modelKey("deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214"),
+    );
+  });
+
+  test("keeps every company's daily tokens so market share sums to 100%", () => {
+    const names = new Map([
+      ["deepseek-v4.1-flash", "DeepSeek V4.1 Flash"],
+      ["muse-ember-1.1", "Muse Ember"],
+      ["glm-5.3", "GLM 5.3"],
+    ]);
+    const identity = (id: string) => modelIdentity(id, names.get(id));
+    const keys = ["deepseek-v4.1-flash", "muse-ember-1.1", "glm-5.3"].map((id) =>
+      modelKey(id, names.get(id)),
+    );
+    const identities = new Map(keys.map((key, index) => [key, identity(["deepseek-v4.1-flash", "muse-ember-1.1", "glm-5.3"][index])]));
+    const totals = new Map([
+      [keys[0], 500],
+      [keys[1], 300],
+      [keys[2], 200],
+    ]);
+    const graph = buildGraph(
+      [
+        { day: new Date("2026-12-19T00:00:00.000Z"), model: "deepseek-v4.1-flash", tokens: 500 },
+        { day: new Date("2026-12-19T00:00:00.000Z"), model: "muse-ember-1.1", tokens: 300 },
+        { day: new Date("2026-12-19T00:00:00.000Z"), model: "glm-5.3", tokens: 200 },
+      ],
+      identities,
+      names,
+      totals,
+    );
+    const day = graph.days[0];
+    expect(day.totalTokens).toBe(1000);
+    expect(day.companies).toEqual({ deepseek: 500, meta: 300, glm: 200 });
+    expect(day.otherCompanies).toBe(0);
   });
 });

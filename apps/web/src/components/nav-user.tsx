@@ -201,7 +201,7 @@ export function NavUser({
                 <DrawerTitle>Account</DrawerTitle>
               </DrawerHeader>
               <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6">
-                <div className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-2.5 shadow-xs">
+                <div className="flex items-center gap-2.5 p-2.5">
                   <UserAvatar
                     name={user.name}
                     email={user.email}
@@ -333,7 +333,7 @@ export function NavUser({
           >
             <DropdownMenuGroup>
               <DropdownMenuLabel className="p-0 font-normal">
-                <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-2 py-2 text-start text-sm shadow-xs">
+                <div className="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
                   <UserAvatar
                     name={user.name}
                     email={user.email}

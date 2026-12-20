@@ -32,12 +32,15 @@ import { BulkAddAccountsDialog } from "@/components/bulk-add-accounts-dialog"
 import api from "@/lib/api"
 import { splitFreeName } from "@/lib/model-display"
 import { SurfaceMenu } from "@/components/surface-menu"
+import { UsageTrendCard } from "@/components/usage-trend-card"
 import { toast } from "@/lib/notify"
 
 export default function ProviderDetail() {
   const { providerName } = useParams<{ providerName: string }>()
   const apiName = toApiName(providerName ?? "")
   const { data: accounts, isLoading } = useAccounts()
+  const { data: me } = useMe()
+  const canSeeUsage = hasPermission(me?.permissions ?? [], "usage.view")
   // A direct load of this URL has no catalogue in memory yet, so the page asks
   // for it itself rather than relying on the user having visited the list first.
   useProviders()
@@ -90,6 +93,14 @@ export default function ProviderDetail() {
           <AccountDialog provider={apiName} />
         </div>
       </div>
+
+      {canSeeUsage ? (
+        <UsageTrendCard
+          provider={apiName}
+          className="mb-6"
+          description={`Daily tokens routed through ${label} over the last 14 days.`}
+        />
+      ) : null}
 
       <div className={`grid gap-6 ${twoCols ? "grid-cols-2" : "grid-cols-1"}`}>
         {/* Accounts List */}

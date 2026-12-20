@@ -14,11 +14,17 @@ describe("gateway key dialog source", () => {
   test("uses the compact responsive dialog with one scrollable body and fixed footer", () => {
     const page = source();
     expect(page).toContain('import { ScrollArea } from "@/components/ui/scroll-area"');
-    expect(page).toContain('className="max-h-[85dvh] gap-0 p-0 sm:max-w-lg"');
+    expect(page).toContain('className="sm:max-w-lg"');
+    expect(page).toContain("<ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen} snapPoints={[0.92]}>");
     expect(page).toContain('className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]');
-    expect(page).toContain('<ScrollArea className="min-h-0 min-w-0 pr-3">');
-    expect(page).toContain("ResponsiveDialogFooter");
+    expect(page).toContain('className="min-h-0 min-w-0 flex-1"');
+    expect(page).toContain('viewportStyle={{ overflowX: "hidden" }}');
+    expect(page).toContain("<ResponsiveDialogFooter>");
     expect(page).toContain('form="gateway-key-form"');
+    expect(page).not.toContain("showCloseButton={false}");
+    expect(page).not.toContain("max-h-[85dvh] gap-0 p-0");
+    expect(page).not.toContain("min-h-0 min-w-0 pr-3");
+    expect(page).not.toContain("bg-muted/30 px-3 py-2.5");
     expect(page).not.toContain("FieldSeparator");
     expect(page).not.toContain("w-[calc(100%-2rem)]");
   });

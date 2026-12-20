@@ -35,7 +35,7 @@ describe("console page headers and descriptions", () => {
 
   test("meaningful section titles stay", () => {
     expect(page("Account")).toContain('title="General"')
-    expect(page("Account")).toContain('title="Password"')
+    expect(page("Account")).toContain('title="Security"')
     expect(page("Users")).toContain('title="Members"')
     expect(page("Users")).toContain('title="Roles"')
     expect(page("Personalization")).toContain('title="Style and tone"')

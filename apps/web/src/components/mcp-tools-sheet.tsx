@@ -117,9 +117,9 @@ export function McpToolsSheet({
         </ResponsiveDialogHeader>
 
         {/* A `1fr` grid track gives the ScrollArea's viewport a definite height; padding
-            on the frame stays put while the list scrolls, and `pr-3` is the scrollbar gutter. */}
-        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-6 sm:px-0 sm:pt-0 sm:pb-0">
-          <ScrollArea className="min-h-0 pr-3">
+            on the frame stays put while the list scrolls, and the symmetric `-mx-1`/`px-1` gutter keeps both sides equal. */}
+        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">
             {isLoading ? (
               <StackedCardsSkeleton rows={4} />
             ) : message ? (

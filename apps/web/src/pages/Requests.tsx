@@ -200,7 +200,7 @@ export default function Requests() {
               </Button>
             </ResponsiveDialogHeader>
             <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-4 sm:px-4 sm:py-5">
-              <ScrollArea className="min-h-0 pr-3" data-slot="request-detail">
+              <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5" data-slot="request-detail">
                 <RequestDetailPanel req={selected as never} />
               </ScrollArea>
             </div>

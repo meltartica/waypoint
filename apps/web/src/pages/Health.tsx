@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Activity, Server, Database, Clock, Tag, Info, Monitor, MessagesSquare, Zap } from "lucide-react"
@@ -112,7 +113,6 @@ export default function Health() {
         { name: "Database", description: "PostgreSQL backing store for accounts, keys, settings, and request logs.", icon: <Database className="h-4 w-4" />, status: data.services.database.status, history: data.services.database.history },
         { name: "Console", description: "The dashboard document at /console. Providers, models, users, keys, settings and audit.", icon: <Monitor className="h-4 w-4" />, status: data.services.console.status, history: data.services.console.history },
         { name: "Chat", description: "The chat document at /chat. Conversations, tools and assistant settings, served by its own bundle.", icon: <MessagesSquare className="h-4 w-4" />, status: data.services.chat.status, history: data.services.chat.history },
-        { name: "Recent requests", description: "Outcome of gateway requests over the past five minutes, including stream failures and slow starts.", icon: <Activity className="h-4 w-4" />, status: data.services.requests?.status ?? "unknown", history: data.services.requests?.history ?? [] },
       ]
     : null
 
@@ -208,6 +208,8 @@ function ServiceGraph({
   status: string
   history: string[]
 }) {
+  const isMobile = useIsMobile()
+  const visibleHistory = isMobile ? history.slice(-30) : history
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between space-y-0">
@@ -227,15 +229,15 @@ function ServiceGraph({
           </HoverCard>
         </div>
         <div className="flex items-center gap-3">
-          <span className="text-xs text-muted-foreground">{uptimePercent(history)}% uptime</span>
+          <span className="text-xs text-muted-foreground">{uptimePercent(visibleHistory)}% uptime</span>
           {statusBadge(status)}
         </div>
       </CardHeader>
       <CardContent>
         <div className="space-y-2">
-          {/* 90-day uptime bar */}
+          {/* 90 days on desktop, 30 days on mobile */}
           <div className="flex gap-[3px]">
-            {history.map((s, i) => (
+            {visibleHistory.map((s, i) => (
               <div
                 key={i}
                 title={`${s}`}
@@ -244,7 +246,7 @@ function ServiceGraph({
             ))}
           </div>
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>90 days ago</span>
+            <span>{isMobile ? "30 days ago" : "90 days ago"}</span>
             <span>Today</span>
           </div>
         </div>

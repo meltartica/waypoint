@@ -559,33 +559,37 @@ export default function GatewayKeys() {
       </div>
 
       {/* Create/Edit Dialog */}
-      <ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <ResponsiveDialogContent showCloseButton={false} className="max-h-[85dvh] gap-0 p-0 sm:max-w-lg">
-          <ResponsiveDialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 space-y-0 border-b px-3 py-3 text-start sm:px-4">
-            <ResponsiveDialogTitle className="truncate text-sm font-medium">
+      <ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen} snapPoints={[0.92]}>
+        <ResponsiveDialogContent className="sm:max-w-lg">
+          <ResponsiveDialogHeader>
+            <ResponsiveDialogTitle>
               {editingKey ? "Edit API Key" : "Create API Key"}
             </ResponsiveDialogTitle>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={() => setDialogOpen(false)}>
-              <X className="size-4" />
-            </Button>
           </ResponsiveDialogHeader>
 
-          <form id="gateway-key-form" onSubmit={handleSubmit} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <form
+            id="gateway-key-form"
+            onSubmit={handleSubmit}
+            className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0"
+          >
             <Tabs
               value={activeTab}
               onValueChange={(v) => setActiveTab(v as TabValue)}
-              className="flex min-h-0 min-w-0 flex-1 flex-col gap-0"
+              className="flex min-h-0 min-w-0 flex-col gap-2"
             >
-              <TabsList className="mx-3 mt-3 grid w-auto shrink-0 grid-cols-4 sm:mx-4">
+              <TabsList className="grid w-full shrink-0 grid-cols-4">
                 <TabsTrigger value="basics" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Basics</TabsTrigger>
                 <TabsTrigger value="access" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Access</TabsTrigger>
                 <TabsTrigger value="limits" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Limits</TabsTrigger>
                 <TabsTrigger value="advanced" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Advanced</TabsTrigger>
               </TabsList>
 
-              <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-3 sm:px-4">
-                <ScrollArea className="min-h-0 min-w-0 pr-3">
-                  <TabsContent value="basics" className="min-w-0">
+              <ScrollArea
+                className="min-h-0 min-w-0 flex-1"
+                viewportClassName="pe-2.5"
+                viewportStyle={{ overflowX: "hidden" }}
+              >
+                <TabsContent value="basics" className="min-w-0 w-full">
                     <FieldGroup className="gap-3">
                       <Field>
                         <FieldLabel>Key Name</FieldLabel>
@@ -643,7 +647,7 @@ export default function GatewayKeys() {
                     </FieldGroup>
                   </TabsContent>
 
-                  <TabsContent value="access" className="min-w-0">
+                  <TabsContent value="access" className="min-w-0 w-full">
                     <FieldGroup className="gap-3">
                       <Field>
                         <FieldLabel>Model Access</FieldLabel>
@@ -823,7 +827,7 @@ export default function GatewayKeys() {
                     </FieldGroup>
                   </TabsContent>
 
-                  <TabsContent value="limits" className="min-w-0">
+                  <TabsContent value="limits" className="min-w-0 w-full">
                     <FieldGroup className="gap-3">
                       <Field>
                         <FieldLabel>Max Concurrent Requests</FieldLabel>
@@ -973,7 +977,7 @@ export default function GatewayKeys() {
                     </FieldGroup>
                   </TabsContent>
 
-                  <TabsContent value="advanced" className="min-w-0">
+                  <TabsContent value="advanced" className="min-w-0 w-full">
                     <FieldGroup className="gap-3">
                       <div data-slot="field" className="flex items-start justify-between gap-4">
                         <div className="flex min-w-0 flex-col gap-1">
@@ -1009,12 +1013,11 @@ export default function GatewayKeys() {
                       </div>
                     </FieldGroup>
                   </TabsContent>
-                </ScrollArea>
-              </div>
+              </ScrollArea>
             </Tabs>
           </form>
 
-          <ResponsiveDialogFooter className="m-0 flex shrink-0 flex-row justify-end gap-2 border-t bg-muted/30 px-3 py-2.5 sm:px-4">
+          <ResponsiveDialogFooter>
             <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
             <Button type="submit" form="gateway-key-form" disabled={createKey.isPending || updateKey.isPending}>
               {editingKey ? "Save Changes" : "Create Key"}

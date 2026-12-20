@@ -146,10 +146,10 @@ export function InteractiveHtml({ html, downloadName }: { html: string; download
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           showCloseButton={false}
-          className="inset-0 top-0 start-0 h-dvh w-full max-w-none translate-x-0 translate-y-0 rounded-none p-0 sm:max-w-none rtl:translate-x-0"
+          className="h-[85dvh] max-h-[85dvh] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-5xl"
         >
           <DialogTitle className="sr-only">Interactive preview</DialogTitle>
-          <div className="absolute inset-0">
+          <div className="relative h-full min-h-0">
             <ScrollArea className="h-full pr-2.5" viewportClassName="rounded-none">
               <iframe
                 ref={expandedFrame}
@@ -161,19 +161,19 @@ export function InteractiveHtml({ html, downloadName }: { html: string; download
                 className="block w-full border-0 bg-background"
               />
             </ScrollArea>
+            <DialogClose
+              render={
+                <Button
+                  variant="secondary"
+                  size="icon-sm"
+                  className="absolute top-3 end-3 z-10 rounded-full shadow-sm"
+                />
+              }
+            >
+              <X className="size-4" />
+              <span className="sr-only">Close</span>
+            </DialogClose>
           </div>
-          <DialogClose
-            render={
-              <Button
-                variant="secondary"
-                size="icon-sm"
-                className="absolute top-3 end-3 z-10 rounded-full shadow-sm"
-              />
-            }
-          >
-            <X className="size-4" />
-            <span className="sr-only">Close</span>
-          </DialogClose>
         </DialogContent>
       </Dialog>
     </>

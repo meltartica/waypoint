@@ -95,7 +95,7 @@ export function CreateUserDialog({
         </ResponsiveDialogHeader>
 
         {/* The body pads for the drawer and not for the dialog, which already does. */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0">
           <div className="grid gap-3">
             <div className="grid gap-1.5">
               <Label htmlFor="new-user-username">Username</Label>
@@ -159,15 +159,6 @@ export function CreateUserDialog({
                   ))}
                 </SelectContent>
               </Select>
-              {/*
-                The role decides what the account can reach, and the two extremes are worth
-                naming: "Chat" has no console permission, so this person lands in the
-                chat shell and nothing else.
-              */}
-              <p className="text-xs text-muted-foreground">
-                {roles.find((r) => r.id === roleId)?.description ??
-                  "A Chat role signs in to chat and never sees the dashboard."}
-              </p>
             </div>
           </div>
         </div>

@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { providerLabels, providerLogos, toUrlName } from "@/pages/Providers";
 import { remoteLogo } from "@/lib/logos";
@@ -320,7 +321,7 @@ export function ModelList({
 
   return (
     <div className="@container/list flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="pe-2.5">
         {visible.map((row) => (
           <ModelRow
             key={`${row.provider}:${row.id}`}
@@ -330,7 +331,7 @@ export function ModelList({
             onOpen={() => onOpen(row)}
           />
         ))}
-      </div>
+      </ScrollArea>
 
       <div className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2">
         <span className="text-xs text-muted-foreground tabular-nums">

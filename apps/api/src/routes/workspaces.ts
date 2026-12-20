@@ -17,6 +17,7 @@
  */
 
 import { Hono } from "hono";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { authMiddleware } from "../middleware/auth.js";
 import { requirePermission } from "../middleware/roles.js";
@@ -204,4 +205,50 @@ workspaceRoutes.put("/:id/accounts/:accountId", requirePermission("accounts.mana
     changes: diff({ tenantId: account.tenantId }, { tenantId: updated.tenantId }),
   });
   return c.json({ success: true, data: updated });
+});
+
+/** Copy one account's credentials into a workspace, leaving the source row in place. */
+workspaceRoutes.post("/:id/accounts/:accountId/copy", requirePermission("accounts.manage"), async (c) => {
+  const workspaceId = c.req.param("id") ?? "";
+  const accountId = c.req.param("accountId") ?? "";
+  const workspace = await prisma.tenant.findUnique({ where: { id: workspaceId }, select: { id: true } });
+  if (!workspace) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Workspace not found" } }, 404);
+  const source = await prisma.account.findUnique({ where: { id: accountId } });
+  if (!source) return c.json({ success: false, error: { code: "NOT_FOUND", message: "Account not found" } }, 404);
+
+  const created = await prisma.account.create({
+    data: {
+      tenantId: workspaceId,
+      createdByUserId: c.get("userId") as string,
+      provider: source.provider,
+      apiKey: source.apiKey,
+      apiKeyHash: source.apiKeyHash,
+      oauthCode: source.oauthCode,
+      accessToken: source.accessToken,
+      refreshToken: source.refreshToken,
+      tokenExpiresAt: source.tokenExpiresAt,
+      email: source.email,
+      passwordEncrypted: source.passwordEncrypted,
+      sessionCookie: source.sessionCookie,
+      sessionToken: source.sessionToken,
+      sessionExpiresAt: source.sessionExpiresAt,
+      orgId: source.orgId,
+      clientProfile: source.clientProfile,
+      nickname: source.nickname ? `${source.nickname} (copy)` : `${source.provider} (copy)`,
+      priority: source.priority,
+      endpoint: source.endpoint,
+      models: source.models === null ? undefined : (source.models as Prisma.InputJsonValue),
+      modelChecks: source.modelChecks === null ? undefined : (source.modelChecks as Prisma.InputJsonValue),
+      active: source.active,
+    },
+    select: { id: true, nickname: true, provider: true, tenantId: true },
+  });
+  await auditFrom(c, {
+    targetType: "account",
+    targetId: created.id,
+    targetLabel: created.nickname ?? created.provider,
+    action: "create",
+    changes: diff(null, { provider: created.provider, tenantId: created.tenantId, copiedFrom: source.id }),
+  });
+  return c.json({ success: true, data: created });
 });

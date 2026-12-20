@@ -166,6 +166,7 @@ export interface UserQuota {
 
 export interface UserRow {
   id: string;
+  tenantId: string | null;
   username: string | null;
   avatar: string;
   name: string | null;
@@ -446,6 +447,39 @@ export function useAnalytics(range: UsageRange, includeUsers: boolean) {
       api
         .get(`/tokens/analytics?range=${range}${includeUsers ? "&include=users" : ""}`)
         .then((r) => r.data.data),
+  });
+}
+
+export interface UsageTrendPoint {
+  date: string;
+  requests: number;
+  tokens: number;
+  cost: number;
+}
+
+export interface UsageTrendPayload {
+  windowDays: number;
+  provider: string | null;
+  model: string | null;
+  series: UsageTrendPoint[];
+}
+
+/** Daily gateway usage over time, optionally narrowed to one provider or model. */
+export function useUsageTrend(opts: {
+  provider?: string;
+  model?: string;
+  enabled?: boolean;
+} = {}) {
+  const params = new URLSearchParams();
+  if (opts.provider) params.set("provider", opts.provider);
+  if (opts.model) params.set("model", opts.model);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return useQuery({
+    queryKey: ["usage-trend", opts.provider ?? "", opts.model ?? ""],
+    enabled: opts.enabled ?? true,
+    staleTime: 10_000,
+    queryFn: () =>
+      api.get(`/tokens/trend${suffix}`).then((r) => r.data.data as UsageTrendPayload),
   });
 }
 

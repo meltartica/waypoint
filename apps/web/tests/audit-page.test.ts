@@ -101,7 +101,7 @@ describe("audit page", () => {
     expect(page).toContain(
       'className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-4 sm:px-4 sm:py-5"',
     )
-    expect(page).toContain('<ScrollArea className="min-h-0 pr-3" data-slot="audit-detail">')
+    expect(page).toContain('<ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5" data-slot="audit-detail">')
     expect(page).toContain("<AuditDetail row={selected} />")
     expect(page).not.toContain("overflow-y-auto px-4")
     expect(page).not.toContain("sm:max-w-lg")
@@ -111,7 +111,7 @@ describe("audit page", () => {
 
   test("preserves audit detail fields in the restyled panels", () => {
     expect(page).toContain("Event time")
-    expect(page).toContain("Target")
+    expect(page).not.toContain(">Target</p>");
     expect(page).toContain("Source")
     expect(page).toContain("Resource type")
     expect(page).toContain("Changed by")
@@ -127,6 +127,8 @@ describe("audit page", () => {
     expect(page).toContain("actorAvatar: string | null")
     expect(page).toContain('row.actorName ?? "Unknown user"')
     expect(page).toContain("src={row.actorAvatar}")
+    expect(page).toContain("{row.actorEmail}")
+    expect(page).toContain("<span className=\"block break-all text-xs font-medium text-foreground\">{actor}</span>")
     expect(page).not.toContain("{row.actorEmail && row.actorId ? (")
     expect(page).not.toContain("row.actorEmail ?? row.actorId")
     expect(page).toContain('row.targetId ? <CopyValue label="Resource ID" value={row.targetId} /> : "-"')

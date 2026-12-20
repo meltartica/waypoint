@@ -8,6 +8,7 @@ export async function listUsers(c: Context) {
   const users = await prisma.user.findMany({
     select: {
       id: true,
+      tenantId: true,
       username: true,
       avatar: true,
       name: true,
@@ -42,6 +43,7 @@ export async function listUsers(c: Context) {
       const usage = spend.get(u.id);
       return {
         id: u.id,
+        tenantId: u.tenantId,
         username: u.username,
         avatar: userAvatar(u),
         name: u.name,

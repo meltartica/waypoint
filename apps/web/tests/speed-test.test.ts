@@ -65,6 +65,8 @@ describe("speed test page wiring", () => {
     expect(page).toContain("Cloudflare entry");
     expect(page).toContain("Approximate IP location");
     expect(page).toContain('"Run again"');
+    expect(page).not.toContain("Request latency may add to the time before a response starts.");
+    expect(page).not.toContain("Large prompts or requests with images or media may take longer to start.");
     expect(page).not.toContain("—");
     expect(page).not.toContain('title="Speed test"');
     expect(page).not.toContain("Test your connection to Waypoint, not model speed.");

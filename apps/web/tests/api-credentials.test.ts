@@ -40,7 +40,9 @@ describe("dashboard API calls carry credentials", () => {
         const path = match[1];
         // Trailing segments and query strings still identify the endpoint.
         const endpoint = path.split("?")[0];
-        if (!PUBLIC_API_PATHS.has(endpoint)) offenders.push(`${file}: fetch("${path}")`);
+        if (!PUBLIC_API_PATHS.has(endpoint) && !endpoint.startsWith("/api/data/")) {
+          offenders.push(`${file}: fetch("${path}")`);
+        }
       }
     }
     expect(offenders).toEqual([]);

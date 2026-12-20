@@ -720,7 +720,14 @@ export default function Account() {
 
 
       <Section>
-        <SectionHeader title="Password" />
+        <SectionHeader
+          title="Security"
+          meta={
+            profile.twoFactorEnabled
+              ? plural(profile.twoFactorBackupCodesLeft, "backup code")
+              : undefined
+          }
+        />
         <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
           <div className={ACCOUNT_ROW}>
             <div className="min-w-0 space-y-1">
@@ -739,17 +746,7 @@ export default function Account() {
           </div>
         </div>
         <AccountPasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} />
-      </Section>
 
-      <Section>
-        <SectionHeader
-          title="Two-factor authentication"
-          meta={
-            profile.twoFactorEnabled
-              ? plural(profile.twoFactorBackupCodesLeft, "backup code")
-              : undefined
-          }
-        />
         {backupCodes ? (
           <div className="space-y-4 rounded-xl border border-border bg-card p-4">
             <div className="space-y-1">

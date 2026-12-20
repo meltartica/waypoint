@@ -15,14 +15,20 @@ describe("UI polish batch", () => {
     expect(provider).toContain('viewportClassName="max-h-[min(40rem,65dvh)]"');
     expect(bulk).not.toContain("Leave empty to create accounts without keys");
     expect(bulk).not.toContain("One account per line.");
-    expect(bulk).toContain("min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0");
+    expect(bulk).toContain(
+      "min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0",
+    );
   });
 
-  test("MCP surfaces use shadcn ScrollArea with a gutter and dynamic Type column", () => {
+  test("MCP surfaces use shadcn ScrollArea with blurred ring-safe padding and dynamic Type column", () => {
     const sheet = read("apps/web/src/components/mcp-tools-sheet.tsx");
     const dialog = read("apps/web/src/components/mcp-server-dialog.tsx");
+    expect(sheet).toContain('<ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">');
+    expect(dialog).toContain('<ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">');
+    expect(sheet).not.toContain('ScrollArea className="min-h-0 pr-3"');
+    expect(dialog).not.toContain('ScrollArea className="min-h-0 pr-3"');
+    expect(dialog).not.toContain("snapPoints={[0.92]}");
     for (const source of [sheet, dialog]) {
-      expect(source).toContain('ScrollArea className="min-h-0 pr-3"');
       expect(source).toContain('grid-rows-[minmax(0,1fr)]');
       expect(source).not.toContain("overflow-y-auto px-4 pt-3");
     }
@@ -57,7 +63,25 @@ describe("UI polish batch", () => {
     expect(sidebar).not.toContain('title: "Audit log"');
     expect(layout).toContain('"/audit": "Audit"');
     expect(layout).not.toContain('"/audit": "Audit log"');
-    expect(nav).toContain('rounded-xl border border-border bg-card');
+    expect(nav).toContain('className="h-auto rounded-xl border border-border bg-card shadow-xs aria-expanded:bg-muted"');
+    expect(nav).not.toContain('className="h-auto aria-expanded:bg-muted"');
+    expect(nav).toContain('className="flex items-center gap-2 px-1 py-1.5 text-start text-sm"');
+    expect(nav).toContain("me?.roleLabel");
+    expect(nav).toContain("{roleBadge}");
+    expect(nav).toContain('min-w-0 items-center gap-1.5');
+    const chatShell = read("apps/web/src/components/chat-sidebar.tsx");
+    for (const [source, label] of [[sidebar, "Console"], [chatShell, "Chat"]] as const) {
+      const mobileClass = source.indexOf('className="text-[10px] font-normal md:hidden"');
+      expect(mobileClass).toBeGreaterThan(source.indexOf(">Waypoint</span>"));
+      expect(source.slice(mobileClass, mobileClass + 160)).toContain(label);
+      expect(mobileClass).toBeLessThan(source.indexOf("<SearchIcon"));
+      const desktopClass = source.indexOf(
+        'className="hidden shrink-0 text-[10px] font-normal md:inline-flex"',
+      );
+      expect(source.slice(desktopClass, desktopClass + 180)).toContain(label);
+      expect(desktopClass).toBeGreaterThan(source.indexOf("<SearchIcon"));
+      expect(desktopClass).toBeLessThan(source.indexOf("<PanelLeftCloseIcon"));
+    }
     expect(nav).toContain("me?.roleLabel");
     expect(nav).toContain("{roleBadge}");
     expect(nav).toContain('min-w-0 items-center gap-1.5');

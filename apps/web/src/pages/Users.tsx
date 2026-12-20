@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import {
-  useAssignRole,
   useCreateRole,
   useDeleteRole,
   useDeleteUser,
@@ -41,7 +40,15 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Separator } from "@/components/ui/separator"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  ResponsiveDialog,
+  ResponsiveDialogContent,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
 import { MemberRowsSkeleton, RoleRowsSkeleton } from "@/components/page-skeletons"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Toggle } from "@/components/ui/toggle"
@@ -188,6 +195,7 @@ function RoleDialog({
   const [description, setDescription] = useState(role?.description ?? "")
   const [permissions, setPermissions] = useState<string[]>(role?.permissions ?? [])
   const [templateId, setTemplateId] = useState<string>("")
+  const [tab, setTab] = useState<"general" | "permissions">("general")
 
   const createRole = useCreateRole()
   const updateRole = useUpdateRole()
@@ -233,120 +241,127 @@ function RoleDialog({
   const isWildcard = permissions.includes(WILDCARD)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{editing ? `${readOnly ? "View" : "Edit"} ${role?.label}` : "New role"}</DialogTitle>
-          <DialogDescription>
-            {editing
-              ? readOnly
-                ? "This role can be inspected but not changed with your permissions."
-                : "Changes apply immediately to everyone holding this role."
-              : "Start from a template, then adjust the permissions you need."}
-          </DialogDescription>
-        </DialogHeader>
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} snapPoints={[0.92]}>
+      <ResponsiveDialogContent className="sm:max-w-xl">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>
+            {editing ? `${readOnly ? "View" : "Edit"} ${role?.label}` : "New role"}
+          </ResponsiveDialogTitle>
+        </ResponsiveDialogHeader>
 
-        <div className="space-y-4">
-          {!editing && !readOnly && (
-            <div className="space-y-2">
-              <Label>Template</Label>
-              <div className="flex flex-wrap gap-2">
-                {templates.map((t) => (
-                  <Button
-                    key={t.id}
-                    type="button"
-                    size="sm"
-                    variant={templateId === t.id ? "secondary" : "outline"}
-                    onClick={() => applyTemplate(t.id)}
-                    title={t.description}
-                  >
-                    <Shield className="size-3.5" />
-                    {t.label}
-                  </Button>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {templates.find((t) => t.id === templateId)?.description ??
-                  "Templates are only a starting point. Every permission below stays editable."}
-              </p>
-            </div>
-          )}
+        <div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-2 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <Tabs
+            value={tab}
+            onValueChange={(value) => setTab(value as "general" | "permissions")}
+            className="flex min-h-0 min-w-0 flex-col gap-3"
+          >
+            <TabsList className="grid w-full shrink-0 grid-cols-2">
+              <TabsTrigger value="general">General</TabsTrigger>
+              <TabsTrigger value="permissions" className="gap-1.5">
+                Permissions
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  {wildcardOrCount(permissions, catalog.length)}
+                </span>
+              </TabsTrigger>
+            </TabsList>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            {!editing && (
-              <div className="space-y-2">
-                <Label htmlFor="role-name">Identifier</Label>
-                <Input
-                  id="role-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="ml-engineer"
+            <ScrollArea className="-ms-1 -me-2.5 min-h-0 min-w-0 flex-1" viewportClassName="ps-1 pe-2.5">
+              <TabsContent value="general" className="min-w-0 space-y-4 pb-1">
+                {!editing && !readOnly ? (
+                  <div className="space-y-2">
+                    <Label>Template</Label>
+                    <div className="flex flex-wrap gap-2">
+                      {templates.map((t) => (
+                        <Button
+                          key={t.id}
+                          type="button"
+                          size="sm"
+                          variant={templateId === t.id ? "secondary" : "outline"}
+                          onClick={() => applyTemplate(t.id)}
+                          title={t.description}
+                        >
+                          <Shield className="size-3.5" />
+                          {t.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {!editing ? (
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="role-name">Identifier</Label>
+                      <Input
+                        id="role-name"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="ml-engineer"
+                        disabled={readOnly}
+                        className="font-mono text-sm"
+                      />
+                    </div>
+                  ) : null}
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="role-label">Display name</Label>
+                    <Input
+                      id="role-label"
+                      value={label}
+                      onChange={(e) => setLabel(e.target.value)}
+                      placeholder="ML Engineer"
+                      disabled={readOnly}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label htmlFor="role-desc">Description</Label>
+                  <Textarea
+                    id="role-desc"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="What this role is for"
+                    disabled={readOnly}
+                    rows={3}
+                  />
+                </div>
+              </TabsContent>
+
+              <TabsContent value="permissions" className="min-w-0 space-y-3 pb-1">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Permissions</Label>
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {wildcardOrCount(permissions, catalog.length)} active
+                  </span>
+                </div>
+                <PermissionBadges
+                  permissions={permissions}
+                  catalog={catalog}
+                  onToggle={isWildcard || readOnly ? undefined : toggle}
                   disabled={readOnly}
-                  className="font-mono text-sm"
+                  wildcard={isWildcard}
                 />
-                <p className="text-xs text-muted-foreground">
-                  Lowercase, used in the API. Not shown to users.
-                </p>
-              </div>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="role-label">Display name</Label>
-              <Input
-                id="role-label"
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="ML Engineer"
-                disabled={readOnly}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="role-desc">Description</Label>
-            <Input
-              id="role-desc"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What this role is for"
-              disabled={readOnly}
-            />
-          </div>
-
-          <Separator />
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label>Permissions</Label>
-              <span className="text-xs text-muted-foreground">
-                {wildcardOrCount(permissions, catalog.length)} active
-              </span>
-            </div>
-            <PermissionBadges
-              permissions={permissions}
-              catalog={catalog}
-              onToggle={isWildcard || readOnly ? undefined : toggle}
-              disabled={readOnly}
-              wildcard={isWildcard}
-            />
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              {readOnly ? "Close" : "Cancel"}
-            </Button>
-            {readOnly ? null : (
-              <Button
-                type="button"
-                onClick={submit}
-                disabled={busy || !label.trim() || (!editing && !name.trim())}
-              >
-                {busy ? "Saving…" : editing ? "Save changes" : "Create role"}
-              </Button>
-            )}
-          </div>
+              </TabsContent>
+            </ScrollArea>
+          </Tabs>
         </div>
-      </DialogContent>
-    </Dialog>
+
+        <ResponsiveDialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            {readOnly ? "Close" : "Cancel"}
+          </Button>
+          {readOnly ? null : (
+            <Button
+              type="button"
+              onClick={submit}
+              disabled={busy || !label.trim() || (!editing && !name.trim())}
+            >
+              {busy ? "Saving..." : editing ? "Save changes" : "Create role"}
+            </Button>
+          )}
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   )
 }
 
@@ -567,14 +582,12 @@ function MemberRow({
   me,
   roleItems,
   canManageUsers,
-  assignRole,
   deleteUser,
 }: {
   user: UserRow
   me: { id: string } | undefined
   roleItems: Record<string, string>
   canManageUsers: boolean
-  assignRole: ReturnType<typeof useAssignRole>
   deleteUser: ReturnType<typeof useDeleteUser>
 }) {
   const isMe = user.id === me?.id
@@ -602,36 +615,12 @@ function MemberRow({
         ) : null}
       </div>
 
-      {/* Role: the control, not a label. */}
-      <Select
-        items={roleItems}
-        value={user.role?.id ?? ""}
-        onValueChange={(roleId) => {
-          if (!roleId) return
-          assignRole.mutate(
-            { userId: user.id, roleId },
-            {
-              onSuccess: () => toast.success("Role updated"),
-              onError: (err: any) => toast.error(err.response?.data?.error?.message ?? err.message),
-            },
-          )
-        }}
-        disabled={!canManageUsers || assignRole.isPending}
-      >
-        <SelectTrigger className="w-24 shrink-0 sm:w-32" size="sm">
-          <SelectValue placeholder="No role" />
-        </SelectTrigger>
-        <SelectContent>
-          {Object.entries(roleItems).map(([id, label]) => (
-            <SelectItem key={id} value={id}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <Badge variant="outline" className="shrink-0 text-[10px] font-normal">
+        {roleItems[user.role?.id ?? ""] ?? "No role"}
+      </Badge>
 
       <div className="flex shrink-0 items-center gap-0.5">
-        <EditUserDialog user={user} disabled={!canManageUsers} />
+        <EditUserDialog user={user} disabled={!canManageUsers} roleItems={roleItems} />
         <QuotaDialog user={user} disabled={!canManageUsers} />
         <Button
           variant="ghost"
@@ -661,7 +650,6 @@ export default function Users() {
   const { data: me } = useMe()
   const { data: users, isLoading: usersLoading, isError: usersError } = useUsers()
   const { data: roleData, isLoading: rolesLoading, isError: rolesError } = useRoles()
-  const assignRole = useAssignRole()
   const deleteUser = useDeleteUser()
   const deleteRole = useDeleteRole()
 
@@ -850,7 +838,6 @@ export default function Users() {
                     me={me}
                     roleItems={roleItems}
                     canManageUsers={canManageUsers}
-                    assignRole={assignRole}
                     deleteUser={deleteUser}
                   />
                 ))}

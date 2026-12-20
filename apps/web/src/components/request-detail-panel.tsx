@@ -133,7 +133,7 @@ function HeaderBlock({ title, headers }: { title: string; headers?: Record<strin
         <p className="mt-2 text-xs text-muted-foreground">No headers recorded.</p>
       ) : (
         <div className="mt-3 overflow-hidden rounded-lg border border-border/70 bg-muted/30">
-          <ScrollArea className="pr-2.5" viewportStyle={{ maxHeight: "15rem" }}>
+          <ScrollArea className="-ms-1 -me-2.5 min-w-0" viewportClassName="ps-1 pe-2.5" viewportStyle={{ maxHeight: "15rem" }}>
             <dl className="divide-y divide-border/60 font-mono text-[11px] leading-5">
               {entries.map(([key, value]) => (
                 <div

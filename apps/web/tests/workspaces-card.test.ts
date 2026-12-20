@@ -31,22 +31,41 @@ describe("workspaces editor", () => {
     expect(card).not.toContain(">New tenant</Label>")
   })
 
-  test("all fields are visible in the editor and create lives in the footer", () => {
-    expect(card).toContain("Put a user in a workspace")
-    expect(card).toContain("Move an account")
-    expect(card).toContain("Create workspace")
-    expect(card).not.toContain("activeTenants.length > 0")
-    expect(card).not.toContain("tenants.length > 0")
+  test("all fields are visible and workspace scope is implicit", () => {
+    expect(card).toContain("Put users in this workspace");
+    expect(card).toContain("Create workspace");
+    expect(card).toContain("<Checkbox");
+    expect(card).toContain("accountMode === \"move\"");
+    expect(card).toContain("accountMode === \"copy\"");
+    expect(card).not.toContain("Put a user in a workspace");
+    expect(card).not.toContain("Move an account");
+    expect(card).not.toContain("Assign user");
+    expect(card).not.toContain("Assign account");
+    expect(card).not.toContain("assignUser");
+    expect(card).not.toContain("assignAccount");
+    expect(card).not.toContain("SelectTrigger");
+    expect(card).not.toContain("activeTenants.length > 0");
+    expect(card).not.toContain("tenants.length > 0");
     // The create button is no longer rendered inside the name field row.
-    const nameField = card.slice(card.indexOf("workspace-name"), card.indexOf("Put a user in a workspace"))
-    expect(nameField).not.toContain("<Button")
-  })
+    const nameField = card.slice(card.indexOf("workspace-name"), card.indexOf("Put users in this workspace"));
+    expect(nameField).not.toContain("<Button");
+  });
 
-  test("workspace API surface and CRUD are wired", () => {
+  test("workspace API surface, move/copy and membership wiring", () => {
     expect(card).toContain('api.get("/workspaces")')
     expect(card).toContain('api.post("/workspaces"')
-    expect(card).toContain("api.patch(`/workspaces/${workspace?.id}`")
+    expect(card).toContain("api.patch(`/workspaces/${targetId}`")
     expect(card).toContain("api.delete(`/workspaces/${id}`)")
+    expect(card).toContain("api.put(`/workspaces/${targetId}/users/${id}`, { workspaceId: targetId })")
+    expect(card).toContain("api.put(`/workspaces/${targetId}/users/${id}`, { workspaceId: null })")
+    expect(card).toContain("api.put(`/workspaces/${targetId}/accounts/${id}`, {})")
+    expect(card).toContain("api.put(`/workspaces/${targetId}/accounts/${id}`, { clear: true })")
+    expect(card).toContain("api.post(`/workspaces/${targetId}/accounts/${id}/copy`)")
+    const route = readFileSync("apps/api/src/routes/workspaces.ts", "utf8")
+    expect(route).toContain('workspaceRoutes.post("/:id/accounts/:accountId/copy", requirePermission("accounts.manage")')
+    expect(route).toContain("copiedFrom: source.id")
+    expect(readFileSync("apps/api/src/routes/users-list.ts", "utf8")).toContain("tenantId: u.tenantId")
+    expect(readFileSync("apps/api/src/routes/accounts.ts", "utf8")).toContain("tenantId: true")
     expect(card).toContain('queryKey: ["workspaces"]')
     expect(card).toContain("export function WorkspacesSection")
     expect(card).toContain("interface WorkspaceRow")

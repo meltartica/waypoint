@@ -101,7 +101,7 @@ export function ConversationSettings({
           full-width minus a small gutter on a phone, and two inputs plus their
           labels do not fit side by side below ~24rem of dialog width.
         */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 @container/settings space-y-4 sm:px-0 sm:pt-0 sm:pb-0">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 @container/settings space-y-4 sm:pt-0 sm:pb-0">
           <div className="space-y-2">
             <Label htmlFor="setting-system">Custom instructions</Label>
             <textarea

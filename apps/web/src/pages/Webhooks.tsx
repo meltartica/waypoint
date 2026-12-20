@@ -322,7 +322,7 @@ function WebhookDialog({
         </ResponsiveDialogHeader>
 
         <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
-          <ScrollArea className="min-h-0 pr-3">
+          <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">
             <div className="grid gap-3">
             <div className="grid gap-1.5">
               <Label htmlFor="hook-name">Name</Label>
@@ -364,7 +364,7 @@ function WebhookDialog({
                 Nothing selected means every event type.
               </p>
               <ScrollArea className="rounded-lg border border-border" viewportClassName="max-h-64">
-                <div className="space-y-1 p-1 pr-3">
+                <div className="space-y-1 p-1">
                   {events.map((event) => (
                     <label
                       key={event.type}

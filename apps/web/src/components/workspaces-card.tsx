@@ -2,9 +2,9 @@
  * Workspaces: named pools of provider accounts.
  *
  * A Section with one row per workspace and a single responsive sheet for the writes:
- * create or rename, assign a user, and move an account between workspaces and the
- * shared pool. An account with no workspace is shared - the one fact that makes the
- * feature safe to switch on.
+ * create or rename with multi-select users and accounts, and move or copy accounts
+ * between workspaces and the shared pool. An account with no workspace is shared -
+ * the one fact that makes the feature safe to switch on.
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,13 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ListSkeleton } from "@/components/loading-skeletons";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -76,6 +70,8 @@ export function WorkspacesSection({
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["workspaces"] });
     qc.invalidateQueries({ queryKey: ["accounts-for-workspaces"] });
+    qc.invalidateQueries({ queryKey: ["accounts"] });
+    qc.invalidateQueries({ queryKey: ["users"] });
   };
 
   const remove = useMutation({
@@ -187,6 +183,11 @@ export function WorkspacesSection({
  * Every field is visible as soon as the sheet opens: creating a workspace, assigning a
  * user and moving an account are one setup task, not three revealed steps.
  */
+function toggleSelected(current: string[], id: string, checked: boolean): string[] {
+  if (checked) return [...new Set([...current, id])];
+  return current.filter((value) => value !== id);
+}
+
 function WorkspaceEditor({
   workspace,
   workspaces,
@@ -200,77 +201,89 @@ function WorkspaceEditor({
 }) {
   const isEdit = Boolean(workspace);
   const [name, setName] = useState(workspace?.name ?? "");
-  const [userId, setUserId] = useState("");
-  const [userWorkspace, setUserWorkspace] = useState("");
-  const [accountId, setAccountId] = useState("");
-  const [accountWorkspace, setAccountWorkspace] = useState("shared");
+  const [selectedUsers, setSelectedUsers] = useState<string[] | null>(isEdit ? null : []);
+  const [selectedAccounts, setSelectedAccounts] = useState<string[] | null>(isEdit ? null : []);
+  const [accountMode, setAccountMode] = useState<"move" | "copy">("move");
+  const [error, setError] = useState<string | null>(null);
 
-  const { data: users } = useUsers();
-  const { data: accounts } = useQuery({
+  const { data: usersData } = useUsers();
+  const users = usersData ?? [];
+  const { data: accountsData } = useQuery({
     queryKey: ["accounts-for-workspaces"],
     queryFn: () => api.get("/accounts").then((r) => r.data.data as AccountRow[]),
   });
+  const accounts = accountsData ?? [];
 
-  const done = (message: string) => {
-    toast.success(message);
-    onSaved();
-  };
-  const fail = (err: any) => toast.error(err?.response?.data?.error?.message ?? err?.message);
+  const currentUserIds = users
+    .filter((user) => workspace && user.tenantId === workspace.id)
+    .map((user) => user.id);
+  const currentAccountIds = accounts
+    .filter((account) => workspace && account.tenantId === workspace.id)
+    .map((account) => account.id);
+  const selectedUserIds = selectedUsers ?? currentUserIds;
+  const selectedAccountIds = selectedAccounts ?? currentAccountIds;
 
-  const create = useMutation({
-    mutationFn: () => api.post("/workspaces", { name: name.trim() }).then((r) => r.data),
-    onSuccess: () => {
-      setName("");
-      done("Workspace created");
+  const workspaceName = (tenantId: string | null) =>
+    tenantId ? workspaces.find((row) => row.id === tenantId)?.name ?? "another workspace" : "Shared";
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("Workspace name is required.");
+      let targetId = workspace?.id;
+      if (targetId) {
+        if (trimmed !== workspace?.name) {
+          await api.patch(`/workspaces/${targetId}`, { name: trimmed });
+        }
+      } else {
+        targetId = (await api.post("/workspaces", { name: trimmed })).data.data.id as string;
+      }
+
+      const addedUsers = selectedUserIds.filter((id) => !currentUserIds.includes(id));
+      const removedUsers = isEdit ? currentUserIds.filter((id) => !selectedUserIds.includes(id)) : [];
+      await Promise.all([
+        ...addedUsers.map((id) => api.put(`/workspaces/${targetId}/users/${id}`, { workspaceId: targetId })),
+        ...removedUsers.map((id) => api.put(`/workspaces/${targetId}/users/${id}`, { workspaceId: null })),
+      ]);
+
+      if (accountMode === "move") {
+        const addedAccounts = selectedAccountIds.filter((id) => !currentAccountIds.includes(id));
+        const removedAccounts = isEdit
+          ? currentAccountIds.filter((id) => !selectedAccountIds.includes(id))
+          : [];
+        await Promise.all([
+          ...addedAccounts.map((id) => api.put(`/workspaces/${targetId}/accounts/${id}`, {})),
+          ...removedAccounts.map((id) =>
+            api.put(`/workspaces/${targetId}/accounts/${id}`, { clear: true }),
+          ),
+        ]);
+      } else {
+        const copyAccounts = selectedAccountIds.filter((id) => !currentAccountIds.includes(id));
+        await Promise.all(
+          copyAccounts.map((id) => api.post(`/workspaces/${targetId}/accounts/${id}/copy`)),
+        );
+      }
+      return { created: !isEdit };
     },
-    onError: fail,
-  });
-
-  const update = useMutation({
-    mutationFn: () =>
-      api.patch(`/workspaces/${workspace?.id}`, { name: name.trim() }).then((r) => r.data),
-    onSuccess: () => {
-      done("Workspace renamed");
+    onSuccess: ({ created }) => {
+      toast.success(created ? "Workspace created" : "Workspace updated");
+      onSaved();
       onClose();
     },
-    onError: fail,
+    onError: (err: any) => {
+      const message = err?.response?.data?.error?.message ?? err?.message ?? "Could not save workspace";
+      setError(message);
+      toast.error(message);
+    },
   });
 
-  const assignUser = useMutation({
-    mutationFn: () =>
-      api
-        .put(`/workspaces/${userWorkspace}/users/${userId}`, { workspaceId: userWorkspace })
-        .then((r) => r.data),
-    onSuccess: () => {
-      setUserId("");
-      done("User assigned");
-    },
-    onError: fail,
-  });
-
-  const assignAccount = useMutation({
-    mutationFn: () => {
-      const destination = accountWorkspace === "shared" ? "" : accountWorkspace;
-      return api
-        .put(`/workspaces/${destination || "shared"}/accounts/${accountId}`, {
-          clear: destination === "",
-        })
-        .then((r) => r.data);
-    },
-    onSuccess: () => {
-      setAccountId("");
-      done("Account pool updated");
-    },
-    onError: fail,
-  });
-
-  const workspaceItems = workspaces.map((w) => ({ value: w.id, label: w.name }));
-  const targetItems = [{ value: "shared", label: "Shared pool" }, ...workspaceItems];
-  const trimmed = name.trim();
-  const saving = create.isPending || update.isPending;
+  const changeAccountMode = (mode: "move" | "copy") => {
+    setAccountMode(mode);
+    setSelectedAccounts(mode === "copy" ? [] : isEdit ? null : []);
+  };
 
   return (
-    <ResponsiveDialog open onOpenChange={(open) => !open && onClose()}>
+    <ResponsiveDialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
       <ResponsiveDialogContent className="sm:max-w-lg">
         <ResponsiveDialogHeader>
           <ResponsiveDialogTitle>
@@ -278,134 +291,167 @@ function WorkspaceEditor({
           </ResponsiveDialogTitle>
         </ResponsiveDialogHeader>
 
-        {/* The body pads for the drawer and not for the dialog, which already does. */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
-          <div className="grid gap-1.5">
-            <Label htmlFor="workspace-name">Name</Label>
-            <Input
-              id="workspace-name"
-              value={name}
-              placeholder="Research & Development"
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label>Put a user in a workspace</Label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Select
-                items={(users ?? []).map((u: any) => ({ value: u.id as string, label: u.email }))}
-                value={userId}
-                onValueChange={(v) => setUserId(v ?? "")}
-              >
-                <SelectTrigger className="min-w-0 flex-1">
-                  <SelectValue placeholder="User" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(users ?? []).map((u: any) => (
-                    <SelectItem key={u.id} value={u.id}>
-                      {u.email}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                items={workspaceItems}
-                value={userWorkspace}
-                onValueChange={(v) => setUserWorkspace(v ?? "")}
-              >
-                <SelectTrigger className="min-w-0 flex-1 sm:w-40">
-                  <SelectValue placeholder="Workspace" />
-                </SelectTrigger>
-                <SelectContent>
-                  {workspaces.map((w) => (
-                    <SelectItem key={w.id} value={w.id}>
-                      {w.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button
-                size="sm"
-                variant="outline"
-                className="sm:shrink-0"
-                disabled={!userId || !userWorkspace || assignUser.isPending}
-                onClick={() => assignUser.mutate()}
-              >
-                Assign
-              </Button>
+        <form
+          id="workspace-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setError(null);
+            save.mutate();
+          }}
+          className="flex min-h-0 min-w-0 flex-col"
+        >
+          <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0">
+            <div className="grid gap-1.5">
+              <Label htmlFor="workspace-name">Name</Label>
+              <Input
+                id="workspace-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Research & Development"
+                disabled={save.isPending}
+                required
+              />
             </div>
-          </div>
 
-          <div className="grid gap-1.5">
-            <Label>Move an account</Label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Select
-                items={(accounts ?? []).map((a) => ({
-                  value: a.id,
-                  label: `${a.nickname ?? a.provider} (${a.provider})`,
-                }))}
-                value={accountId}
-                onValueChange={(v) => setAccountId(v ?? "")}
-              >
-                <SelectTrigger className="min-w-0 flex-1">
-                  <SelectValue placeholder="Account" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(accounts ?? []).map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.nickname ?? a.provider} ({a.provider})
-                      {a.tenantId ? " - in a workspace" : " - shared"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                items={targetItems}
-                value={accountWorkspace}
-                onValueChange={(v) => setAccountWorkspace(v ?? "shared")}
-              >
-                <SelectTrigger className="min-w-0 flex-1 sm:w-40">
-                  <SelectValue placeholder="Shared pool" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="shared">Shared pool</SelectItem>
-                  {workspaces.map((w) => (
-                    <SelectItem key={w.id} value={w.id}>
-                      {w.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button
-                size="sm"
-                variant="outline"
-                className="sm:shrink-0"
-                disabled={!accountId || !accountWorkspace || assignAccount.isPending}
-                onClick={() => assignAccount.mutate()}
-              >
-                Move
-              </Button>
+            <div className="space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <Label>Put users in this workspace</Label>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {selectedUserIds.length} selected
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Pick one or more users. They are assigned when you save.
+              </p>
+              {users.length === 0 ? (
+                <p className="rounded-lg border border-dashed px-3 py-3 text-xs text-muted-foreground">
+                  No users available.
+                </p>
+              ) : (
+                <ul className="max-h-40 divide-y divide-border/60 overflow-y-auto rounded-lg border bg-background">
+                  {users.map((user) => {
+                    const checked = selectedUserIds.includes(user.id);
+                    const where = user.tenantId === workspace?.id && isEdit
+                      ? "this workspace"
+                      : workspaceName(user.tenantId);
+                    return (
+                      <li key={user.id}>
+                        <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2 text-sm transition-colors hover:bg-muted/40">
+                          <Checkbox
+                            className="mt-0.5"
+                            checked={checked}
+                            onCheckedChange={(next) =>
+                              setSelectedUsers(toggleSelected(selectedUserIds, user.id, next === true))
+                            }
+                            disabled={save.isPending}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">
+                              {user.name || user.username || user.email}
+                            </span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {user.email} · {where}
+                            </span>
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label>Accounts</Label>
+                <div
+                  role="group"
+                  aria-label="Account action"
+                  className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={accountMode === "move"}
+                    onClick={() => changeAccountMode("move")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      accountMode === "move" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Move
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={accountMode === "copy"}
+                    onClick={() => changeAccountMode("copy")}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      accountMode === "copy" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {accountMode === "move"
+                  ? "Move selected accounts into this workspace. Unchecking a current account returns it to Shared."
+                  : "Copy selected accounts into this workspace. The originals stay where they are."}
+              </p>
+              {accounts.length === 0 ? (
+                <p className="rounded-lg border border-dashed px-3 py-3 text-xs text-muted-foreground">
+                  No accounts available.
+                </p>
+              ) : (
+                <ul className="max-h-40 divide-y divide-border/60 overflow-y-auto rounded-lg border bg-background">
+                  {accounts.map((account) => {
+                    const inWorkspace = Boolean(workspace && account.tenantId === workspace.id);
+                    const disabled = save.isPending || (accountMode === "copy" && inWorkspace);
+                    const checked = selectedAccountIds.includes(account.id) && !disabled;
+                    return (
+                      <li key={account.id}>
+                        <label
+                          className={`flex items-start gap-2.5 px-3 py-2 text-sm transition-colors ${
+                            disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer hover:bg-muted/40"
+                          }`}
+                        >
+                          <Checkbox
+                            className="mt-0.5"
+                            checked={checked}
+                            onCheckedChange={(next) =>
+                              setSelectedAccounts(toggleSelected(selectedAccountIds, account.id, next === true))
+                            }
+                            disabled={disabled}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">
+                              {account.nickname || account.provider}
+                            </span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {account.provider} · {workspaceName(account.tenantId)}
+                            </span>
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {error ? (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            ) : null}
           </div>
-        </div>
+        </form>
 
         <ResponsiveDialogFooter>
-          <Button variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={onClose} disabled={save.isPending}>
             Cancel
           </Button>
-          {isEdit ? (
-            <Button
-              onClick={() => update.mutate()}
-              disabled={saving || !trimmed || trimmed === workspace?.name}
-            >
-              Save changes
-            </Button>
-          ) : (
-            <Button onClick={() => create.mutate()} disabled={saving || !trimmed}>
-              Create workspace
-            </Button>
-          )}
+          <Button type="submit" form="workspace-form" disabled={save.isPending || !name.trim()}>
+            {save.isPending ? "Saving..." : isEdit ? "Save changes" : "Create workspace"}
+          </Button>
         </ResponsiveDialogFooter>
       </ResponsiveDialogContent>
     </ResponsiveDialog>

@@ -176,7 +176,7 @@ describe("githubProfileFor / githubAvatarFor", () => {
     expect(componentSource).toContain("function CopyEmailButton");
     expect(componentSource).toContain("navigator.clipboard.writeText(email)");
     expect(componentSource).toContain("event.preventDefault()");
-    expect(componentSource).toContain('<ScrollArea className="min-h-0 pr-3">');
+    expect(componentSource).toContain('<ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">');
     expect(componentSource).not.toContain("mailto:");
     expect(componentSource).toContain("<HoverCard");
     expect(componentSource).toContain("Click to copy email");

@@ -186,10 +186,6 @@ export default function SpeedTest() {
               value={result.location ?? "-"}
             />
           </div>
-          <div className="space-y-1 text-xs/relaxed text-muted-foreground">
-            <p>Request latency may add to the time before a response starts.</p>
-            <p>Large prompts or requests with images or media may take longer to start.</p>
-          </div>
         </Section>
       ) : null}
     </div>

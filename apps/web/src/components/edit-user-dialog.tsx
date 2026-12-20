@@ -1,10 +1,17 @@
 import { useState } from "react"
 import { Loader2Icon, Pencil } from "lucide-react"
 import { toast } from "@/lib/notify"
-import { useUpdateUser, type UserRow } from "@/hooks/useApi"
+import { useAssignRole, useUpdateUser, type UserRow } from "@/hooks/useApi"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
@@ -20,23 +27,35 @@ import {
  * The dialog never receives or displays the existing password or its hash: the
  * password field is a write-only replacement that is left blank to keep it.
  */
-export function EditUserDialog({ user, disabled }: { user: UserRow; disabled?: boolean }) {
+export function EditUserDialog({
+  user,
+  disabled,
+  roleItems,
+}: {
+  user: UserRow
+  disabled?: boolean
+  roleItems: Record<string, string>
+}) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(user.name ?? "")
   const [username, setUsername] = useState(user.username ?? "")
   const [email, setEmail] = useState(user.email)
   const [password, setPassword] = useState("")
+  const [roleId, setRoleId] = useState(user.role?.id ?? "")
   const update = useUpdateUser()
+  const assignRole = useAssignRole()
+  const pending = update.isPending || assignRole.isPending
 
   const openDialog = () => {
     setName(user.name ?? "")
     setUsername(user.username ?? "")
     setEmail(user.email)
     setPassword("")
+    setRoleId(user.role?.id ?? "")
     setOpen(true)
   }
 
-  const submit = () => {
+  const submit = async () => {
     if (!email.trim()) return toast.error("An email address is required")
     const trimmedUsername = username.trim()
     if (trimmedUsername && !/^[a-z0-9._-]{3,32}$/.test(trimmedUsername)) {
@@ -52,14 +71,18 @@ export function EditUserDialog({ user, disabled }: { user: UserRow; disabled?: b
     }
     if (trimmedUsername) body.username = trimmedUsername
     if (password) body.password = password
-    update.mutate(body, {
-      onSuccess: () => {
-        toast.success("User updated")
-        setPassword("")
-        setOpen(false)
-      },
-      onError: (err: any) => toast.error(err?.response?.data?.error?.message ?? err?.message),
-    })
+    const roleChanged = Boolean(roleId) && roleId !== (user.role?.id ?? "")
+    try {
+      await Promise.all([
+        update.mutateAsync(body),
+        ...(roleChanged ? [assignRole.mutateAsync({ userId: user.id, roleId })] : []),
+      ])
+      toast.success("User updated")
+      setPassword("")
+      setOpen(false)
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error?.message ?? err?.message)
+    }
   }
 
   return (
@@ -80,11 +103,11 @@ export function EditUserDialog({ user, disabled }: { user: UserRow; disabled?: b
           <ResponsiveDialogHeader>
             <ResponsiveDialogTitle>Edit user</ResponsiveDialogTitle>
             <ResponsiveDialogDescription>
-              Update the name or email, or set a new password.
+              Update the name, email, role, or password.
             </ResponsiveDialogDescription>
           </ResponsiveDialogHeader>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0">
             <div className="grid gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor={`edit-user-name-${user.id}`}>Name</Label>
@@ -133,9 +156,27 @@ export function EditUserDialog({ user, disabled }: { user: UserRow; disabled?: b
                   placeholder="Leave blank to keep the current one"
                   autoComplete="new-password"
                 />
-                <p className="text-xs text-muted-foreground">
-                  Existing passwords are never shown. Enter a new one only to replace it.
-                </p>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label>Role</Label>
+                <Select
+                  items={roleItems}
+                  value={roleId}
+                  onValueChange={(next) => next && setRoleId(next)}
+                  disabled={disabled || pending}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue placeholder="Pick a role" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(roleItems).map(([id, label]) => (
+                      <SelectItem key={id} value={id}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
           </div>
@@ -144,8 +185,8 @@ export function EditUserDialog({ user, disabled }: { user: UserRow; disabled?: b
             <Button variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={submit} disabled={update.isPending || !email.trim()}>
-              {update.isPending && <Loader2Icon className="size-4 animate-spin" />}
+            <Button onClick={submit} disabled={pending || !email.trim()}>
+              {pending && <Loader2Icon className="size-4 animate-spin" />}
               Save changes
             </Button>
           </ResponsiveDialogFooter>

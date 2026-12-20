@@ -123,7 +123,7 @@ function LegalBodyFrame({ children }: { children: ReactNode }) {
 
   return (
     <div className={cn("grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]", isMobile && "px-4 py-6")}>
-      <ScrollArea className="min-h-0 pr-3">{children}</ScrollArea>
+      <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">{children}</ScrollArea>
     </div>
   )
 }

@@ -100,7 +100,7 @@ export function AccountPasswordDialog({
           </ResponsiveDialogDescription>
         </ResponsiveDialogHeader>
         <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
+          <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0">
             <Field data-invalid={currentPasswordError ? true : undefined}>
               <FieldLabel htmlFor="account-current-password">Current password</FieldLabel>
               <Input

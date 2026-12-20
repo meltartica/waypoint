@@ -84,9 +84,13 @@ describe("status legend and Inference API card", () => {
       expect(health).toContain(`label: "${label}"`);
     }
     expect(health).toContain('aria-label="Status legend"');
-    // One palette function drives both the legend and the 90-day bars.
+    // One palette function drives both the legend and the history bars.
     expect(health).toContain("statusColor(item.status)");
     expect(health).toContain("statusColor(s)");
+    expect(health).toContain("const visibleHistory = isMobile ? history.slice(-30) : history");
+    expect(health).toContain("uptimePercent(visibleHistory)");
+    expect(health).toContain('isMobile ? "30 days ago" : "90 days ago"');
+    expect(health).not.toContain("Recent requests");
     expect(health).toMatch(/case "ok":\s*return "bg-emerald-500"/);
     expect(health).toMatch(/case "degraded":\s*return "bg-emerald-700"/);
     expect(health).toMatch(/case "down":\s*return "bg-red-500"/);

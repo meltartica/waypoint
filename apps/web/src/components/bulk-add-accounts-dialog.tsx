@@ -102,7 +102,7 @@ export function BulkAddAccountsDialog({ provider }: BulkAddAccountsDialogProps) 
         <form
           id="bulk-add-accounts-form"
           onSubmit={handleSubmit}
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0"
+          className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-4 sm:-mx-2 sm:px-2 sm:pt-0 sm:pb-0"
         >
           <Tabs value={mode} onValueChange={(v) => setMode(v as "template" | "list")}>
             <TabsList className="grid w-full grid-cols-2">

@@ -44,8 +44,18 @@ describe("the skills library", () => {
 });
 
 describe("the scheduled task dialogs", () => {
-  test("use the responsive dialog", () => {
+  test("use the standard responsive dialog with a scrollable body and compact fields", () => {
     expect(tasks).toContain("<ResponsiveDialog");
-    expect(tasks).toContain("<ResponsiveDialogContent");
+    expect(tasks).toContain("<ResponsiveDialogContent className=\"sm:max-w-xl\">");
+    expect(tasks).toContain("snapPoints={[0.92]}");
+    expect(tasks).toContain('<ScrollArea className="-ms-1 -me-2.5 min-h-0 min-w-0" viewportClassName="ps-1 pe-2.5">');
+    expect(tasks).toContain("ResponsiveDialogFooter");
+    expect(tasks).not.toContain("overflow-y-auto sm:max-w-2xl");
+    expect(tasks).not.toContain("Five fields:");
+    expect(tasks).not.toContain("Naming a provider restricts");
+    expect(tasks).not.toContain("The prompt is sent on its own");
+    expect(tasks).toContain('<Label htmlFor="task-name">Name</Label>');
+    expect(tasks).toContain('<Label htmlFor="task-prompt">Prompt</Label>');
+    expect(tasks).toContain('<Label htmlFor="task-schedule">Schedule</Label>');
   });
 });

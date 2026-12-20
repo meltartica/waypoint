@@ -58,7 +58,7 @@ describe("the plugins page", () => {
   });
 
   test("the create/edit drawer scrolls its body, not the whole sheet", () => {
-    expect(page).toContain("min-h-0 flex-1 space-y-3 overflow-y-auto");
+    expect(page).toContain("min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-3 sm:-mx-2 sm:px-2 sm:py-0");
     expect(page).not.toContain("max-h-[85dvh] overflow-y-auto");
   });
 

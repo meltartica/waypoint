@@ -50,8 +50,20 @@ describe("Users page layout", () => {
 
   test("member rows expose edit user next to quota and delete", () => {
     expect(users).toContain("EditUserDialog");
-    expect(users).toContain("<EditUserDialog user={user} disabled={!canManageUsers} />");
+    expect(users).toContain("<EditUserDialog user={user} disabled={!canManageUsers} roleItems={roleItems} />");
     expect(users).toContain("QuotaDialog user={user} disabled={!canManageUsers}");
+  })
+
+  test("role selector moves into the edit drawer and row shows the role label", () => {
+    const edit = readFileSync("apps/web/src/components/edit-user-dialog.tsx", "utf8")
+    expect(users).not.toContain("assignRole");
+    expect(users).not.toContain('<SelectTrigger className="w-24 shrink-0 sm:w-32" size="sm">');
+    expect(users).toContain('roleItems={roleItems}');
+    expect(edit).toContain("useAssignRole");
+    expect(edit).toContain("<Label>Role</Label>");
+    expect(edit).toContain("items={roleItems}");
+    expect(edit).toContain("Pick a role");
+    expect(edit).toContain("assignRole.mutateAsync({ userId: user.id, roleId })");
   })
 
   test("role descriptions wrap instead of being clamped", () => {
@@ -62,5 +74,19 @@ describe("Users page layout", () => {
   test("RoleDialog no longer repeats the wildcard explanation", () => {
     expect(users).not.toContain("This role holds the wildcard permission")
     expect(users).not.toContain("cannot be toggled individually")
+    expect(users).toContain('<Textarea')
+    expect(users).toContain('id="role-desc"')
+    expect(users).toContain("rows={3}")
+  })
+
+  test("RoleDialog uses the standard responsive drawer/modal with tabs and ScrollArea", () => {
+    expect(users).toContain("<ResponsiveDialog open={open} onOpenChange={onOpenChange} snapPoints={[0.92]}>")
+    expect(users).toContain('<TabsList className="grid w-full shrink-0 grid-cols-2">')
+    expect(users).toContain('<TabsTrigger value="general">General</TabsTrigger>')
+    expect(users).toContain('<TabsTrigger value="permissions" className="gap-1.5">')
+    expect(users).toContain('<ScrollArea className="-ms-1 -me-2.5 min-h-0 min-w-0 flex-1" viewportClassName="ps-1 pe-2.5">')
+    expect(users).not.toContain("Start from a template, then adjust")
+    expect(users).not.toContain("Lowercase, used in the API. Not shown to users.")
+    expect(users).not.toContain("Templates are only a starting point")
   })
 })

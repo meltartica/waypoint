@@ -27,6 +27,7 @@ accountRoutes.get("/", requirePermission("accounts.view"), async (c) => {
       endpoint: true,
       nickname: true,
       priority: true,
+      tenantId: true,
       apiKey: true,
       // Read only to derive `hasCredential`; both are stripped before the response leaves.
       accessToken: true,

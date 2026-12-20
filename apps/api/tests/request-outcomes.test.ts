@@ -47,7 +47,9 @@ describe("Errors page", () => {
     expect(page).toContain("{status.label}");
     expect(page).toContain("{status.category}");
     expect(page).toContain("w-0.5 shrink-0 rounded-full ${TONES[status.category]}");
-    expect(page).toContain("h-3 w-0.5 shrink-0 rounded-full ${TONES[category]}");
+    expect(page).toContain("<OutcomeRail series={data?.series ?? []} unit={unit} />");
+    expect(page).not.toContain("recharts");
+    expect(page).not.toContain("h-3 w-0.5 shrink-0 rounded-full ${TONES[category]}");
     expect(page).not.toContain("grid-cols-[1fr_auto_auto]");
     expect(page).not.toContain("<span>Status</span>");
     expect(page).not.toContain("size-2 shrink-0 rounded-full");
@@ -59,7 +61,8 @@ describe("Errors page", () => {
     expect(api).toContain('tokenRoutes.get("/outcomes"');
     expect(page).not.toContain("Request outcomes by HTTP status for up to 30 days.");
     expect(page).not.toContain("SectionHeader");
-    expect(page).toContain("stackId=\"outcomes\"");
+    expect(page).not.toContain("stackId=\"outcomes\"");
+    expect(page).toContain("OutcomeRail");
     expect(page).not.toContain("placeholderData: keepPreviousData");
     expect(hook).toContain('queryKey: ["outcomes", range]');
   });

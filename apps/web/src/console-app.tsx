@@ -9,6 +9,8 @@ const Login = lazy(() => import("./pages/Login"));
 const Setup = lazy(() => import("./pages/Setup"));
 const Health = lazy(() => import("./pages/Health"));
 const Data = lazy(() => import("./pages/Data"));
+const DataCompany = lazy(() => import("./pages/DataCompany"));
+const DataModel = lazy(() => import("./pages/DataModel"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Requests = lazy(() => import("./pages/Requests"));
 const Errors = lazy(() => import("./pages/Errors"));
@@ -144,6 +146,8 @@ export default function ConsoleApp() {
       <Route path="/setup" element={page(<Setup />)} />
       <Route path="/status" element={page(<Health />)} />
       <Route path="/data" element={page(<Data />)} />
+      <Route path="/data/:company" element={page(<DataCompany />)} />
+      <Route path="/data/:company/:model" element={page(<DataModel />)} />
       {/* Old bookmarks; the public status page has its own standalone document too. */}
       <Route path="/health" element={<Navigate to="/status" replace />} />
 

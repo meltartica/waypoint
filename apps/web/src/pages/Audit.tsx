@@ -422,7 +422,7 @@ export default function Audit() {
               </Button>
             </ResponsiveDialogHeader>
             <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-4 sm:px-4 sm:py-5">
-              <ScrollArea className="min-h-0 pr-3" data-slot="audit-detail">
+              <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5" data-slot="audit-detail">
                 <AuditDetail row={selected} />
               </ScrollArea>
             </div>
@@ -516,12 +516,6 @@ function AuditDetail({ row }: { row: AuditRow }) {
               })}
             </p>
           </div>
-          <div className="min-w-0 text-start sm:text-end">
-            <p className="text-[11px] font-medium text-muted-foreground">Target</p>
-            <p className="mt-1 break-words text-sm font-medium">
-              {targetTypeLabel(row.targetType)}
-            </p>
-          </div>
         </div>
         <dl className="mt-4 grid grid-cols-2 gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2.5 min-[420px]:grid-cols-3">
           <Stat label="Source" value={sourceLabel(row.via)} />
@@ -581,7 +575,14 @@ function AuditDetail({ row }: { row: AuditRow }) {
                   <User className="size-5" aria-hidden />
                 </span>
               )}
-              <span className="min-w-0 break-all text-xs font-medium text-foreground">{actor}</span>
+              <span className="min-w-0">
+                <span className="block break-all text-xs font-medium text-foreground">{actor}</span>
+                {row.actorEmail ? (
+                  <span className="mt-0.5 block break-all text-[11px] text-muted-foreground">
+                    {row.actorEmail}
+                  </span>
+                ) : null}
+              </span>
             </dd>
           </div>
           <MetaItem

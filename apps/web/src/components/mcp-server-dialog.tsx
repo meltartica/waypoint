@@ -270,9 +270,10 @@ export function McpServerDialog({
      * A drawer on a phone, a dialog on a desktop. This form is the longest surface in
      * the console (arguments, environment rows, credentials), so on a phone it opens
      * near-full and scrolls its own body while the footer stays reachable - which is
-     * the whole reason the responsive shell exists.
+     * the whole reason the responsive shell exists. The drawer sizes to its content so a
+     * short form does not leave empty space above the footer.
      */
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange} snapPoints={[0.92]}>
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
       <ResponsiveDialogContent className="sm:max-w-md">
         <ResponsiveDialogHeader>
           <ResponsiveDialogTitle>
@@ -283,10 +284,11 @@ export function McpServerDialog({
         {/*
           The body is a ScrollArea inside a definite `1fr` grid track. `sm:px-0` because
           the dialog branch already pads its content, while the drawer branch has no
-          padding of its own; `pr-3` keeps cards clear of the scrollbar.
+          padding of its own; the symmetric `-mx-1`/`px-1` gives inputs a focus-ring
+          gutter without adding visible space to one side.
         */}
         <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
-          <ScrollArea className="min-h-0 pr-3">
+          <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5">
             <div className="grid gap-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">

@@ -196,9 +196,7 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
                 <ZapIcon className="size-4" />
               </div>
               <span className="text-base font-semibold">Waypoint</span>
-              {/* Which shell this is. Both look alike, and the origin is the only difference. */}
-              {/* The row's own `gap-2` spaces these; an extra margin made the gap visibly wider. */}
-              <Badge variant="secondary" className="-ms-1 text-[10px] font-normal">
+              <Badge variant="secondary" className="text-[10px] font-normal md:hidden">
                 Chat
               </Badge>
             </SidebarMenuButton>
@@ -216,6 +214,10 @@ export function ChatSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) 
                 <SearchIcon className="size-4 max-md:size-5" />
               </Button>
             )}
+            {/* Desktop shell badge, placed beside the menu/collapse control. */}
+            <Badge variant="secondary" className="hidden shrink-0 text-[10px] font-normal md:inline-flex">
+              Chat
+            </Badge>
             {isMobile ? (
               <Button
                 type="button"
