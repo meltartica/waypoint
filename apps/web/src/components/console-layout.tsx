@@ -14,6 +14,7 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar"
 import { Outlet, useLocation } from "react-router-dom"
+import { useProviders } from "@/hooks/useApi"
 import { providerLabels } from "@/pages/Providers"
 
 const routeNames: Record<string, string> = {
@@ -78,6 +79,13 @@ export default function ConsoleLayout() {
    * slash cannot quietly cost Chat its bounded height.
    */
   const pathname = location.pathname.replace(/\/+$/, "") || "/"
+  /*
+   * Provider dates are catalog-backed. On a direct load the map has only the
+   * seed entries until `/providers` answers, so subscribing here re-renders the
+   * header with the human name once the catalogue arrives instead of leaving
+   * the raw slug in the tab and page title.
+   */
+  useProviders({ enabled: pathname.startsWith("/providers/") })
   const pageName = getPageName(pathname)
 
   /*

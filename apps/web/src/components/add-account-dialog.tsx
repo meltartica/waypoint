@@ -26,6 +26,7 @@ import { providerLabels, toUrlName } from "@/pages/Providers"
 import {
   clientProfileItems,
   initialEndpointFor,
+  normalizeProviderName,
   providerEndpointsFor,
 } from "@/lib/provider-catalog"
 import { providerLogos, remoteLogo } from "@/lib/logos"
@@ -467,7 +468,9 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
   }, [provider])
 
   const isFixed = !!fixedProvider
-  const selectedProvider = (providers ?? []).find((p: any) => p.name === provider)
+  const selectedProvider = (providers ?? []).find(
+    (p: any) => normalizeProviderName(String(p.name)) === normalizeProviderName(provider),
+  )
   const accountFlow = !editing ? (flows.data ?? []).find((entry) => entry.provider === provider) : undefined
   const canChooseAuth = Boolean(accountFlow) && selectedProvider?.type === "api_key"
   const oauthSelected = canChooseAuth && authMethod === "oauth"
@@ -782,7 +785,11 @@ export function AccountDialog({ provider: fixedProvider, trigger, account, open:
           {endpoints.length > 1 && provider !== "deepseek" && (
             <div className="space-y-2">
               <label className="text-sm font-medium">Endpoint</label>
-              <Select value={endpoint} onValueChange={(v) => v != null && setEndpoint(v)}>
+              <Select
+                items={Object.fromEntries(endpoints.map((ep) => [ep.url, ep.label]))}
+                value={endpoint}
+                onValueChange={(v) => v != null && setEndpoint(v)}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Select an endpoint" />
                 </SelectTrigger>

@@ -129,13 +129,14 @@ export function setProviderCatalog(rows: unknown): void {
     const r = row as Record<string, unknown>
     const name = typeof r.name === "string" ? r.name : null
     if (!name) continue
-    const previous = catalog.get(name)
+    const key = normalizeProviderName(name)
+    const previous = catalog.get(key)
     const endpoints = Array.isArray(r.endpoints)
       ? (r.endpoints as ProviderEndpoint[]).filter(
           (e) => e && typeof e.label === "string" && typeof e.url === "string",
         )
       : previous?.endpoints ?? []
-    catalog.set(name, {
+    catalog.set(key, {
       label: typeof r.label === "string" && r.label ? r.label : (previous?.label ?? name),
       endpoints,
       defaultEndpoint:

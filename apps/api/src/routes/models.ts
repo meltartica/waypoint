@@ -8,6 +8,7 @@
 import { Hono } from "hono";
 import { buildModelCatalog, modelCatalogRevision, type CatalogEntry } from "../services/model-catalog.js";
 import { aliasIndex, modelAliasRevision } from "../services/model-aliases.js";
+import { providerQualifiedId } from "../services/model-reference.js";
 import { etagMatches, listingCacheControl, weakEtag } from "../services/http-cache.js";
 
 export const modelsRoutes = new Hono();
@@ -46,10 +47,24 @@ modelsRoutes.get("/models", async (c) => {
      * discover it. They stay out of the dashboard catalog because that catalog
      * drives pricing/routing and an alias there would appear as an unpriced model.
      */
-    const catalog = await buildModelCatalog();
+    const catalogRaw = await buildModelCatalog();
+    /*
+     * Publish provider-qualified ids (`groq/openai/gpt-oss-20b`,
+     * `opencode-go/muse-ember-1.1`): the prefix is the models.dev catalog id, which is
+     * what OpenCode's gateway discovery uses to resolve the display name and limits,
+     * and what keeps same-named models from two providers distinct. Requests accept
+     * both forms through `resolveModelReference`.
+     */
+    const seen = new Set<string>();
+    const catalog = catalogRaw.flatMap((entry) => {
+      const id = providerQualifiedId(entry.provider ?? entry.owned_by, entry.id);
+      if (seen.has(id)) return [];
+      seen.add(id);
+      return [{ ...entry, id }];
+    });
     const aliases = Array.from((await aliasIndex()).values()).filter((a) => a.enabled);
     const aliasEntries: CatalogEntry[] = aliases.map((alias) => {
-      const target = catalog.find((entry) => entry.id === alias.target);
+      const target = catalogRaw.find((entry) => entry.id === alias.target);
       return {
         // The alias name is what a client sends, so it is the `id`.
         id: alias.alias,

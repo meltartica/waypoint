@@ -25,7 +25,8 @@ export type ProviderName =
   | "codex"
   | "xiaomi_mimo"
   | "opencode_zen"
-  | "opencode_go";
+  | "opencode_go"
+  | "zhipuai_coding_plan";
 
 /**
  * `custom` used to sit in this union and had **no adapter**: nothing constructed

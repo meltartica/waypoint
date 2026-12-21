@@ -25,7 +25,7 @@ import { prisma } from "./prisma.js";
  * Zhipu's two entries are the GLM models people actually come here for, and each is a separate
  * account type (pay-as-you-go vs a coding plan) with its own base URL.
  */
-const PROMOTED = ["zhipuai", "zhipuai-coding-plan"];
+const PROMOTED = ["zhipuai"];
 
 /**
  * Spec'd providers that belong in the alphabetical list rather than at the top.

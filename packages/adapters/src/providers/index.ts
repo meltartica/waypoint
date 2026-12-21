@@ -12,6 +12,7 @@ import { openaiSpec } from "./openai/provider.js";
 import { opencodeGoSpec } from "./opencode-go/provider.js";
 import { opencodeZenSpec } from "./opencode-zen/provider.js";
 import { xiaomiMiMoSpec } from "./xiaomi-mimo/provider.js";
+import { zhipuaiCodingPlanSpec } from "./zhipuai-coding-plan/provider.js";
 
 /**
  * Every provider the gateway can route, in the order the dashboard lists them.
@@ -36,6 +37,7 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
   xiaomiMiMoSpec,
   opencodeZenSpec,
   opencodeGoSpec,
+  zhipuaiCodingPlanSpec,
   deepseekWebSpec,
 ];
 

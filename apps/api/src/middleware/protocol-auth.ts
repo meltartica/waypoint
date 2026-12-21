@@ -7,7 +7,8 @@ import { enforceConcurrencyLimit, isGenerationPath } from "../services/gateway-l
 import { budgetMessage, evaluateBudgetsFor, isBlocking } from "../services/budgets.js";
 import { notify } from "../services/webhooks.js";
 import { rememberAuditActor } from "../services/audit.js";
-import { aliasIndex, resolveAliasFrom } from "../services/model-aliases.js";
+import { resolveModelReference } from "../services/model-reference.js";
+import type { ChatRequest } from "@waypoint/types";
 import { modelAllowedByPolicy, parseModelPolicy } from "../services/model-policy.js";
 import type { Caller } from "../services/provider.js";
 import { requestMetadataFor } from "./request-metadata.js";
@@ -576,12 +577,14 @@ export function requireCaller(protocol: Protocol) {
     if (policy) {
       const model = await requestModel(c);
       /*
-       * An alias is checked on BOTH its name and its target, because either is a
-       * reasonable thing for an operator to have listed: restricting a key to `fast`
-       * and restricting it to `deepseek-v4.1-flash` should both work, and an alias
-       * must not become a way around a model restriction by hiding the real id.
+       * An alias or a provider-qualified id is checked on BOTH its name and the real
+       * target, because either is a reasonable thing for an operator to have listed:
+       * restricting a key to `fast` or `deepseek-v4.1-flash` should both work, and a
+       * reference must not become a way around a model restriction by hiding the real id.
        */
-      const resolved = model ? resolveAliasFrom(await aliasIndex(), model)?.target ?? null : null;
+      const resolved = model
+        ? (await resolveModelReference({ model } as ChatRequest, { tenantId: user?.tenantId ?? null })).request.model
+        : null;
       const permitted = model ? modelAllowedByPolicy(policy, model, resolved) : true;
       if (model && !permitted) {
         const listed = policy.models.slice(0, 8).join(", ") + (policy.models.length > 8 ? `, +${policy.models.length - 8} more` : "");

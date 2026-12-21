@@ -15,7 +15,7 @@ import { nativeProvidersForModel } from "./native-providers.js";
 import { modelTakesTools } from "./model-capabilities.js";
 import { providerOverridesFor, type ProviderOverride } from "./provider-config.js";
 import { planRouting, type RoutingPlan } from "./routing.js";
-import { aliasIndex, resolveAliasFrom, type ModelAlias } from "./model-aliases.js";
+import { resolveModelReference } from "./model-reference.js";
 import { logRequest, touchAccountUse, type RequestLogEntry } from "./request-log.js";
 import { TokenCounter } from "@waypoint/adapters";
 import { logger } from "@waypoint/utils";
@@ -31,6 +31,7 @@ import { WEB_SEARCH_TOOL } from "./web-search.js";
 import { FETCH_URL_TOOL } from "./web-fetch.js";
 import { REMEMBER_TOOL } from "./memory-tool.js";
 import { KNOWLEDGE_SEARCH_TOOL, hasKnowledge } from "./knowledge-tool.js";
+import { LOAD_SKILL_TOOL, hasSkills } from "./skill-tool.js";
 import { personalizationEnabled } from "../routes/personalization.js";
 import { PYTHON_TOOL } from "./python-sandbox.js";
 import { CREATE_DOCUMENT_TOOL } from "./document-tool.js";
@@ -259,31 +260,6 @@ export function filterAllowedConnections<T extends { provider: string }>(
   return permitted;
 }
 
-/**
- * Turn what the client asked for into the model and provider that will serve it.
- *
- * Called at the top of every entry point (`chat`, `chatStream`), which is what gives
- * all five protocol surfaces the same behaviour without a line of per-route code. It
- * returns the request with the model REPLACED, so
- * everything downstream - capability narrowing, pricing, the native-provider lookup,
- * the `requests` row - sees the real model and attributes cost truthfully.
- *
- * The provider pin, when the alias has one, is applied as a filter on the account
- * pool immediately after the connection allowlist: an alias is an operator's
- * decision about where a name goes, and it must not be able to reach a provider the
- * caller's own key forbids, so the allowlist is still applied.
- */
-async function resolveAlias<T extends ChatRequest>(request: T): Promise<{ request: T; alias: ModelAlias | null; pinnedProvider: string | null }> {
-  const index = await aliasIndex();
-  const found = resolveAliasFrom(index, request.model);
-  if (!found) return { request, alias: null, pinnedProvider: null };
-  return {
-    request: { ...request, model: found.target },
-    alias: found,
-    pinnedProvider: found.provider ?? null,
-  };
-}
-
 export class ProviderService {
   /**
    * Route a chat request through the fallback chain.
@@ -297,11 +273,13 @@ export class ProviderService {
    * lives in `chatStream`. A request carrying `mcp: true` here is served
    * normally with the caller's own tools — no MCP tool is advertised or executed.
    */
-  async chat(caller: Caller, incoming: ChatRequest) {
+  async chat(caller: Caller, incoming: ChatRequest, pinnedOverride?: string[]) {
     const { userId } = caller;
-    // Aliases resolve here, so the pool narrowing, the pricing lookup and the log
+    // References resolve here, so the pool narrowing, the pricing lookup and the log
     // row all see the real model id rather than a name the catalog has never heard of.
-    const { request, pinnedProvider } = await resolveAlias(incoming);
+    const resolved = await resolveModelReference(incoming, caller);
+    const request = resolved.request;
+    const pinnedProviders = pinnedOverride?.length ? pinnedOverride : resolved.pinnedProviders;
     const started = Date.now();
 
     // Every active account this caller may reach — narrowed to those that list this
@@ -311,7 +289,7 @@ export class ProviderService {
         active: true,
         // An alias may pin a provider, which is a filter on the pool like the
         // connection allowlist and never a way around it.
-        ...(pinnedProvider ? { provider: pinnedProvider } : {}),
+        ...(pinnedProviders.length ? { provider: { in: pinnedProviders } } : {}),
         ...tenantScope(caller),
       },
     });
@@ -468,7 +446,9 @@ export class ProviderService {
 
     // Resolved before the tool surface is loaded, so everything below - capability
     // narrowing, pricing and the log row - sees the real model id.
-    const { request } = await resolveAlias(incoming);
+    const resolved = await resolveModelReference(incoming, caller);
+    const request = resolved.request;
+    const pinnedProviders = resolved.pinnedProviders;
 
     /*
      * Load the model-visible MCP tool surface, but ONLY when this request asked
@@ -520,6 +500,7 @@ export class ProviderService {
      * switch is on - an account with no notes is never offered a tool that can only fail.
      */
     const wantsKnowledge = wantsRemember && (await hasKnowledge(userId!).catch(() => false));
+    const wantsSkills = wantsRemember && (await hasSkills(userId!).catch(() => false));
 
     /*
      * Python is the second gateway built-in, independent of MCP exactly like
@@ -553,15 +534,12 @@ export class ProviderService {
       wantsSearch && !takenNames.has(WEB_SEARCH_TOOL.name)
         ? [...merged, WEB_SEARCH_TOOL as ToolDefinition]
         : merged;
-    if (wantsFetch && !takenNames.has(FETCH_URL_TOOL.name)) {
-      withBuiltins = [...withBuiltins, FETCH_URL_TOOL as ToolDefinition];
-    }
+    if (wantsFetch && !takenNames.has(FETCH_URL_TOOL.name)) withBuiltins = [...withBuiltins, FETCH_URL_TOOL as ToolDefinition];
     if (wantsRemember && !takenNames.has(REMEMBER_TOOL.name)) {
       withBuiltins = [...withBuiltins, REMEMBER_TOOL as ToolDefinition];
     }
-    if (wantsKnowledge && !takenNames.has(KNOWLEDGE_SEARCH_TOOL.name)) {
-      withBuiltins = [...withBuiltins, KNOWLEDGE_SEARCH_TOOL as ToolDefinition];
-    }
+    if (wantsKnowledge && !takenNames.has(KNOWLEDGE_SEARCH_TOOL.name)) withBuiltins = [...withBuiltins, KNOWLEDGE_SEARCH_TOOL as ToolDefinition];
+    if (wantsSkills && !takenNames.has(LOAD_SKILL_TOOL.name)) withBuiltins = [...withBuiltins, LOAD_SKILL_TOOL];
     if (wantsPython && !takenNames.has(PYTHON_TOOL.name)) {
       withBuiltins = [...withBuiltins, PYTHON_TOOL as ToolDefinition];
     }
@@ -575,7 +553,8 @@ export class ProviderService {
       wantsPython ||
       wantsDocument ||
       wantsRemember ||
-      wantsKnowledge;
+      wantsKnowledge ||
+      wantsSkills;
     /*
      * A MODEL capability gate, at the only point that knows the model about to be asked.
      *
@@ -623,16 +602,20 @@ export class ProviderService {
 
       let pass: StreamPass;
       try {
-        pass = yield* this.streamOnce(caller, {
-          ...request,
-          messages,
-          /*
-           * Assigned, not merged. Conditional spreading left the caller's own tools in place
-           * whenever the gateway added none - so a model the catalogue says takes no tools was
-           * still sent the caller's array, which is exactly the 400 this gate exists to prevent.
-           */
-          tools: effectiveTools,
-        });
+        pass = yield* this.streamOnce(
+          caller,
+          {
+            ...request,
+            messages,
+            /*
+             * Assigned, not merged. Conditional spreading left the caller's own tools in place
+             * whenever the gateway added none - so a model the catalogue says takes no tools was
+             * still sent the caller's array, which is exactly the 400 this gate exists to prevent.
+             */
+            tools: effectiveTools,
+          },
+          pinnedProviders,
+        );
       } catch (err) {
         /*
          * A cancellation ends the stream quietly. It is logged as its own outcome
@@ -868,18 +851,19 @@ export class ProviderService {
    */
   private async *streamOnce(
     caller: Caller,
-    incoming: ChatRequest,
+    request: ChatRequest,
+    pinnedProviders: string[],
   ): AsyncGenerator<StreamEvent, StreamPass> {
     const { userId } = caller;
     const started = Date.now();
-    // The same alias resolution as `chat()`, through the same helper: a streamed
-    // request must resolve a name identically or the two paths disagree about which
-    // provider pays.
-    const { request, pinnedProvider } = await resolveAlias(incoming);
     // Instance-wide accounts — see `chat()`. Narrowed the same way, so the
     // streaming path does not pay for wrong-provider attempts before it starts.
     const all = await prisma.account.findMany({
-      where: { active: true, ...(pinnedProvider ? { provider: pinnedProvider } : {}), ...tenantScope(caller) },
+      where: {
+        active: true,
+        ...(pinnedProviders.length ? { provider: { in: pinnedProviders } } : {}),
+        ...tenantScope(caller),
+      },
     });
 
     if (all.length === 0) {
@@ -1039,7 +1023,7 @@ export class ProviderService {
       if (emitted) throw err;
       // Fall back to the non-streaming path rather than failing the client.
       console.warn("Streaming unavailable, falling back to buffered response:", err);
-      const response = await this.chat(caller, { ...request, stream: false });
+      const response = await this.chat(caller, { ...request, stream: false }, pinnedProviders);
       yield { type: "text", delta: response.content };
       /*
        * `fallback: true` is what makes this visible in the request log. Without
