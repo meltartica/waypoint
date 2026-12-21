@@ -65,18 +65,11 @@ export function InteractiveHtml({ html, downloadName }: { html: string; download
   const [copied, setCopied] = useState(false)
   const [contentHeight, setContentHeight] = useState(420)
   const inlineFrame = useRef<HTMLIFrameElement>(null)
-  const expandedFrame = useRef<HTMLIFrameElement>(null)
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!event.data || event.data.type !== "waypoint-interactive-height") return
-      const source = event.source as Window | null
-      if (
-        source !== inlineFrame.current?.contentWindow &&
-        source !== expandedFrame.current?.contentWindow
-      ) {
-        return
-      }
+      if (event.source !== inlineFrame.current?.contentWindow) return
       const height = Number(event.data.height)
       if (Number.isFinite(height)) setContentHeight(Math.min(8000, Math.max(120, Math.ceil(height))))
     }
@@ -146,34 +139,30 @@ export function InteractiveHtml({ html, downloadName }: { html: string; download
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           showCloseButton={false}
-          className="h-[85dvh] max-h-[85dvh] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-5xl"
+          className="inset-0 top-0 start-0 h-dvh max-h-dvh w-full max-w-none translate-x-0 translate-y-0 overflow-hidden rounded-none p-0 ring-0 sm:max-w-none rtl:translate-x-0"
         >
           <DialogTitle className="sr-only">Interactive preview</DialogTitle>
-          <div className="relative h-full min-h-0">
-            <ScrollArea className="h-full pr-2.5" viewportClassName="rounded-none">
-              <iframe
-                ref={expandedFrame}
-                title="Interactive preview, expanded"
-                sandbox="allow-scripts allow-forms"
-                referrerPolicy="no-referrer"
-                srcDoc={frameDocument(html)}
-                style={{ height: `${contentHeight}px` }}
-                className="block w-full border-0 bg-background"
-              />
-            </ScrollArea>
-            <DialogClose
-              render={
-                <Button
-                  variant="secondary"
-                  size="icon-sm"
-                  className="absolute top-3 end-3 z-10 rounded-full shadow-sm"
-                />
-              }
-            >
-              <X className="size-4" />
-              <span className="sr-only">Close</span>
-            </DialogClose>
+          <div className="absolute inset-0">
+            <iframe
+              title="Interactive preview, expanded"
+              sandbox="allow-scripts allow-forms"
+              referrerPolicy="no-referrer"
+              srcDoc={frameDocument(html)}
+              className="block h-full w-full border-0 bg-background"
+            />
           </div>
+          <DialogClose
+            render={
+              <Button
+                variant="secondary"
+                size="icon-sm"
+                className="absolute top-3 end-3 z-10 rounded-full shadow-sm"
+              />
+            }
+          >
+            <X className="size-4" />
+            <span className="sr-only">Close</span>
+          </DialogClose>
         </DialogContent>
       </Dialog>
     </>

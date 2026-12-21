@@ -29,10 +29,12 @@ describe("interactive html", () => {
     expect(chat).toContain('downloadName={`${document.title}.html`}');
   });
 
-  test("expanded preview is a bounded modal, not a full-screen takeover", () => {
-    expect(view).toContain('className="h-[85dvh] max-h-[85dvh] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-5xl"');
-    expect(view).not.toContain("inset-0 top-0 start-0 h-dvh w-full max-w-none");
-    expect(view).not.toContain("h-dvh w-full max-w-none");
+  test("expanded preview takes the whole viewport and fills it with the app", () => {
+    expect(view).toContain(
+      'className="inset-0 top-0 start-0 h-dvh max-h-dvh w-full max-w-none translate-x-0 translate-y-0 overflow-hidden rounded-none p-0 ring-0 sm:max-w-none rtl:translate-x-0"',
+    );
+    expect(view).toContain('className="block h-full w-full border-0 bg-background"');
+    expect(view).not.toContain("h-[85dvh] max-h-[85dvh]");
     expect(view).toContain("absolute top-3 end-3 z-10");
   });
 });
