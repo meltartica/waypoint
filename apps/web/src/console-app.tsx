@@ -1,10 +1,11 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { CrossDocument, RequireAuth, RouteLoading } from "./boot";
+import { CrossDocument, HardRedirect, RouteLoading, useAuthVerdict } from "./boot";
+import { loginPath } from "@/lib/origins";
 import { useMe } from "@/hooks/useApi";
 import { canUseConsole } from "@waypoint/types";
-
-const ConsoleLayout = lazy(() => import("./components/console-layout"));
+import ConsoleLayout from "./components/console-layout";
+import { ConsoleBodySkeleton } from "@/components/app-loading-skeleton";
 const Login = lazy(() => import("./pages/Login"));
 const Setup = lazy(() => import("./pages/Setup"));
 const Health = lazy(() => import("./pages/Health"));
@@ -32,6 +33,17 @@ const page = (element: React.ReactNode) => (
   <Suspense fallback={<RouteLoading />}>{element}</Suspense>
 );
 
+function ConsolePageFallback() {
+  const { pathname } = useLocation();
+  return <ConsoleBodySkeleton path={pathname.replace(/\/+$/, "") || "/"} />;
+}
+
+/* Nested console pages render inside ConsoleLayout, so their chunk fallback is a page body,
+ * never a second full shell skeleton. */
+const consolePage = (element: React.ReactNode) => (
+  <Suspense fallback={<ConsolePageFallback />}>{element}</Suspense>
+);
+
 /*
  * The console document (`index.html`).
  *
@@ -50,23 +62,22 @@ const page = (element: React.ReactNode) => (
  */
 const consoleRoutes = (
   <>
-    <Route index element={page(<Dashboard />)} />
-    <Route path="providers" element={page(<Providers />)} />
-    <Route path="providers/:providerName" element={page(<ProviderDetail />)} />
-    <Route path="mcp" element={page(<Mcp />)} />
-    <Route path="quota" element={page(<Quota />)} />
-    <Route path="speed-test" element={page(<SpeedTest />)} />
-    {/* The full request log: the dashboard's section is a summary of this page. */}
-    <Route path="requests" element={page(<Requests />)} />
-    <Route path="errors" element={page(<Errors />)} />
-    <Route path="personalization" element={page(<Personalization />)} />
-    <Route path="models" element={page(<Models />)} />
-    <Route path="users" element={page(<Users />)} />
-    <Route path="webhooks" element={page(<Webhooks />)} />
-    <Route path="audit" element={page(<Audit />)} />
-    <Route path="settings" element={page(<Settings />)} />
-    <Route path="settings/keys" element={page(<GatewayKeys />)} />
-    <Route path="account" element={page(<Account />)} />
+    <Route index element={consolePage(<Dashboard />)} />
+    <Route path="providers" element={consolePage(<Providers />)} />
+    <Route path="providers/:providerName" element={consolePage(<ProviderDetail />)} />
+    <Route path="mcp" element={consolePage(<Mcp />)} />
+    <Route path="quota" element={consolePage(<Quota />)} />
+    <Route path="speed-test" element={consolePage(<SpeedTest />)} />
+    <Route path="requests" element={consolePage(<Requests />)} />
+    <Route path="errors" element={consolePage(<Errors />)} />
+    <Route path="personalization" element={consolePage(<Personalization />)} />
+    <Route path="models" element={consolePage(<Models />)} />
+    <Route path="users" element={consolePage(<Users />)} />
+    <Route path="webhooks" element={consolePage(<Webhooks />)} />
+    <Route path="audit" element={consolePage(<Audit />)} />
+    <Route path="settings" element={consolePage(<Settings />)} />
+    <Route path="settings/keys" element={consolePage(<GatewayKeys />)} />
+    <Route path="account" element={consolePage(<Account />)} />
   </>
 );
 
@@ -118,8 +129,14 @@ function ConsoleFallback() {
  * session across under `AUTH_COOKIE_DOMAIN`.
  */
 function RequireConsole({ children }: { children: React.ReactNode }) {
-  const { data: me, isLoading } = useMe();
-  if (isLoading) return <RouteLoading />;
+  const verdict = useAuthVerdict();
+  const { data: me, isLoading } = useMe({ enabled: verdict === "in" });
+  /*
+   * One gate covers both the session check and the console permission check: the
+   * skeleton is never unmounted between them to remount an identical one.
+   */
+  if (verdict === "checking" || (verdict === "in" && isLoading)) return <RouteLoading />;
+  if (verdict === "out") return <HardRedirect to={loginPath()} />;
   if (!canUseConsole(me?.permissions ?? [])) {
     return <CrossDocument name="chat" path="/" />;
   }
@@ -158,11 +175,9 @@ export default function ConsoleApp() {
       <Route
         path="/"
         element={
-          <RequireAuth>
-            <RequireConsole>
-              {page(<ConsoleLayout />)}
-            </RequireConsole>
-          </RequireAuth>
+          <RequireConsole>
+            <ConsoleLayout />
+          </RequireConsole>
         }
       >
         {consoleRoutes}

@@ -8,7 +8,8 @@ import { AlertTriangle, ArrowLeft, Check, CheckCircle, Clock, Copy, Download, Ke
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { ProviderAccountsSkeleton } from "@/components/page-skeletons"
+import { ProviderDetailSkeleton } from "@/components/page-skeletons"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import {
   DropdownMenu,
@@ -32,15 +33,12 @@ import { BulkAddAccountsDialog } from "@/components/bulk-add-accounts-dialog"
 import api from "@/lib/api"
 import { splitFreeName } from "@/lib/model-display"
 import { SurfaceMenu } from "@/components/surface-menu"
-import { UsageTrendCard } from "@/components/usage-trend-card"
 import { toast } from "@/lib/notify"
 
 export default function ProviderDetail() {
   const { providerName } = useParams<{ providerName: string }>()
   const apiName = toApiName(providerName ?? "")
   const { data: accounts, isLoading } = useAccounts()
-  const { data: me } = useMe()
-  const canSeeUsage = hasPermission(me?.permissions ?? [], "usage.view")
   // A direct load of this URL has no catalogue in memory yet, so the page asks
   // for it itself rather than relying on the user having visited the list first.
   useProviders()
@@ -68,6 +66,8 @@ export default function ProviderDetail() {
     return () => ro.disconnect()
   }, [])
 
+  if (isLoading) return <ProviderDetailSkeleton />
+
   return (
     <div ref={gridRef}>
       <div className="flex flex-wrap items-center gap-4 mb-6">
@@ -94,21 +94,11 @@ export default function ProviderDetail() {
         </div>
       </div>
 
-      {canSeeUsage ? (
-        <UsageTrendCard
-          provider={apiName}
-          className="mb-6"
-          description={`Daily tokens routed through ${label} over the last 14 days.`}
-        />
-      ) : null}
-
       <div className={`grid gap-6 ${twoCols ? "grid-cols-2" : "grid-cols-1"}`}>
         {/* Accounts List */}
         <div className="space-y-3">
           <h3 className="text-lg font-semibold">Accounts</h3>
-          {isLoading ? (
-            <ProviderAccountsSkeleton />
-          ) : providerAccounts.length === 0 ? (
+          {providerAccounts.length === 0 ? (
             <Card>
               <CardContent>
                 <Empty className="w-full border">
@@ -543,7 +533,20 @@ function ModelsCard({ providerName }: { providerName: string }) {
         </div>
       </CardHeader>
       <CardContent>
-        {models.length === 0 && !loading ? (
+        {loading ? (
+          <div className="space-y-2">
+            {[0, 1, 2].map((row) => (
+              <div key={row} className="flex items-center gap-3 rounded-lg border p-3">
+                <Skeleton className="size-6 shrink-0 rounded-md" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <Skeleton className="h-4 w-32 max-w-full" />
+                  <Skeleton className="h-2.5 w-24 max-w-full" />
+                </div>
+                <Skeleton className="h-5 w-10 shrink-0 rounded-full" />
+              </div>
+            ))}
+          </div>
+        ) : models.length === 0 ? (
           <Empty className="w-full border">
             <EmptyHeader>
               <EmptyTitle>No models imported yet</EmptyTitle>

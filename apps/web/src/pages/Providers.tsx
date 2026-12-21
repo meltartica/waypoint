@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react"
 import { useAccounts, useProviders, useSettings, useUpdateSettings } from "@/hooks/useApi"
 import { Link } from "react-router-dom"
-import { Check, ChevronRight, Pin, SlidersHorizontal } from "lucide-react"
+import { ChevronRight, Pin, SlidersHorizontal } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
+import { ProvidersListSkeleton } from "@/components/page-skeletons"
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -367,14 +368,14 @@ export default function Providers() {
               { key: "personal", label: "Personal" },
               { key: "catalogue", label: "Catalogue" },
             ].map((chip) => (
-              <DropdownMenuItem key={chip.key} onClick={() => toggleFilter(chip.key)}>
-                {filters.has(chip.key) ? (
-                  <Check className="size-3.5 shrink-0" />
-                ) : (
-                  <span aria-hidden className="size-3.5 shrink-0" />
-                )}
+              <DropdownMenuCheckboxItem
+                key={chip.key}
+                checked={filters.has(chip.key)}
+                closeOnClick={false}
+                onCheckedChange={() => toggleFilter(chip.key)}
+              >
                 <span className="flex-1">{chip.label}</span>
-              </DropdownMenuItem>
+              </DropdownMenuCheckboxItem>
             ))}
             {filters.size > 0 ? (
               <>
@@ -401,20 +402,7 @@ export default function Providers() {
           </CardContent>
         </Card>
       ) : isLoading ? (
-        <div className={`grid ${gridCols} gap-4`}>
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Card key={i}>
-              <CardHeader className="flex flex-row items-center gap-3 space-y-0">
-                <Skeleton className="size-5 shrink-0 rounded-md" />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <Skeleton className="h-4 w-28 max-w-full" />
-                  <Skeleton className="h-2.5 w-16 max-w-full" />
-                </div>
-                <Skeleton className="h-5 w-12 shrink-0 rounded-full" />
-              </CardHeader>
-            </Card>
-          ))}
-        </div>
+        <ProvidersListSkeleton />
       ) : (
         <>
           {/*

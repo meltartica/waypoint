@@ -1,8 +1,9 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { CrossDocument, RequireAuth, RouteLoading } from "./boot";
+import Layout from "./components/Layout";
+import { ChatPageSkeleton, ChatRouteSkeleton } from "@/components/chat-skeletons";
 
-const Layout = lazy(() => import("./components/Layout"));
 const Login = lazy(() => import("./pages/Login"));
 const QuickChat = lazy(() => import("./pages/QuickChat"));
 const Tasks = lazy(() => import("./pages/Tasks"));
@@ -14,6 +15,17 @@ const ArchivePage = lazy(() => import("./pages/Archive"));
 
 const page = (element: React.ReactNode) => (
   <Suspense fallback={<RouteLoading />}>{element}</Suspense>
+);
+
+function ChatPageFallback() {
+  const { pathname } = useLocation();
+  return pathname === "/" ? <ChatPageSkeleton /> : <ChatRouteSkeleton />;
+}
+
+/* Chat pages render inside Layout, so their chunk fallback is a body skeleton, not a
+ * second full ChatShellSkeleton. */
+const chatPage = (element: React.ReactNode) => (
+  <Suspense fallback={<ChatPageFallback />}>{element}</Suspense>
 );
 
 /*
@@ -66,31 +78,31 @@ export default function ChatApp() {
         path="/"
         element={
           <RequireAuth>
-            {page(<Layout />)}
+            <Layout />
           </RequireAuth>
         }
       >
-        <Route index element={page(<QuickChat />)} />
+        <Route index element={chatPage(<QuickChat />)} />
         {/*
           Scheduled tasks and Skills live in the chat shell: they are things you
           reach for while working in a conversation, and the sidebar buttons that
           open them sit beside the conversation list.
         */}
-        <Route path="tasks" element={page(<Tasks />)} />
-        <Route path="archive" element={page(<ArchivePage />)} />
-        <Route path="skills" element={page(<Skills />)} />
-        <Route path="plugins" element={page(<Plugins />)} />
-        <Route path="plugins/:id/:page?" element={page(<PluginPage />)} />
+        <Route path="tasks" element={chatPage(<Tasks />)} />
+        <Route path="archive" element={chatPage(<ArchivePage />)} />
+        <Route path="skills" element={chatPage(<Skills />)} />
+        <Route path="plugins" element={chatPage(<Plugins />)} />
+        <Route path="plugins/:id/:page?" element={chatPage(<PluginPage />)} />
         {/*
           Assistant settings are pages now, one per tab, listed in the chat
           sidebar the way the console lists its sections.
         */}
         <Route path="settings" element={<Navigate to="/settings/instructions" replace />} />
-        <Route path="settings/instructions" element={page(<ChatSettings />)} />
-        <Route path="settings/memory" element={page(<ChatSettings />)} />
-        <Route path="settings/quick-answers" element={page(<ChatSettings />)} />
-        <Route path="settings/knowledge" element={page(<ChatSettings />)} />
-        <Route path="settings/plugins" element={page(<ChatSettings />)} />
+        <Route path="settings/instructions" element={chatPage(<ChatSettings />)} />
+        <Route path="settings/memory" element={chatPage(<ChatSettings />)} />
+        <Route path="settings/quick-answers" element={chatPage(<ChatSettings />)} />
+        <Route path="settings/knowledge" element={chatPage(<ChatSettings />)} />
+        <Route path="settings/plugins" element={chatPage(<ChatSettings />)} />
       </Route>
 
       <Route path="*" element={<ChatFallback />} />

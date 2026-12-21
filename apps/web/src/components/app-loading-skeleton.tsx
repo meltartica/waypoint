@@ -16,8 +16,8 @@ import {
   MemberRowsSkeleton,
   ModelsSkeleton,
   PersonalizationSkeleton,
-  ProviderAccountsSkeleton,
-  ProviderCardsSkeleton,
+  ProviderDetailSkeleton,
+  ProvidersSkeleton,
   QuotaCardsSkeleton,
   RecentRequestsSkeleton,
   RequestsSkeleton,
@@ -85,7 +85,7 @@ function DashboardLoadingSkeleton() {
   )
 }
 
-function ConsoleBodySkeleton({ path }: { path: string }) {
+export function ConsoleBodySkeleton({ path }: { path: string }) {
   if (path === "/") return <DashboardLoadingSkeleton />
   if (path === "/requests") return <RequestsSkeleton />
   if (path === "/errors") return <ErrorsSkeleton />
@@ -105,28 +105,8 @@ function ConsoleBodySkeleton({ path }: { path: string }) {
       </div>
     )
   }
-  if (path === "/providers") {
-    return (
-      <div className="space-y-4">
-        <Skeleton className="h-8 w-full max-w-md rounded-lg" />
-        <ProviderCardsSkeleton />
-      </div>
-    )
-  }
-  if (path.startsWith("/providers/")) {
-    return (
-      <div className="grid gap-6 lg:grid-cols-2">
-        <div className="space-y-4 rounded-xl border bg-card p-4">
-          <Skeleton className="h-8 w-40" />
-          <Skeleton className="h-24 w-full rounded-lg" />
-        </div>
-        <div className="space-y-4">
-          <Skeleton className="h-5 w-24" />
-          <ProviderAccountsSkeleton />
-        </div>
-      </div>
-    )
-  }
+  if (path === "/providers") return <ProvidersSkeleton />
+  if (path.startsWith("/providers/")) return <ProviderDetailSkeleton />
   if (path === "/users" || path === "/personalization") {
     const tabs = (
       <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">

@@ -59,7 +59,7 @@ describe("public data routes and pages", () => {
     expect(app).toContain('<Route path="/data" element={page(<Data />)} />');
     expect(app).toContain('<Route path="/data/:company" element={page(<DataCompany />)} />');
     expect(app).toContain('<Route path="/data/:company/:model" element={page(<DataModel />)} />');
-    expect(app.indexOf('path="/data/:company"')).toBeLessThan(app.indexOf("<RequireAuth>"));
+    expect(app.indexOf('path="/data/:company"')).toBeLessThan(app.indexOf("<RequireConsole>"));
     expect(company).toContain("fetch(`/api/data/${encodeURIComponent(companySlug)}`");
     expect(model).toContain("fetch(`/api/data/${encodeURIComponent(companySlug)}/${encodeURIComponent(modelSlug)}`");
   });

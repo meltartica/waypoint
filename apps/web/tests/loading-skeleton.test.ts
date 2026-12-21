@@ -25,7 +25,7 @@ describe("route loading skeleton", () => {
   test("app shell loading skeleton is page-specific, including console routes", () => {
     const shell = readFileSync("apps/web/src/components/app-loading-skeleton.tsx", "utf8");
     expect(shell).toContain("function ConsoleBodySkeleton({ path }");
-    for (const page of ["RequestsSkeleton", "AuditSkeleton", "ModelsSkeleton", "MemberRowsSkeleton", "ErrorsSkeleton", "WebhooksSkeleton", "McpCardsSkeleton", "QuotaCardsSkeleton", "SettingsSkeleton", "ProviderAccountsSkeleton", "GatewayKeyCardsSkeleton", "ChatLoadingSkeleton"]) {
+    for (const page of ["RequestsSkeleton", "AuditSkeleton", "ModelsSkeleton", "MemberRowsSkeleton", "ErrorsSkeleton", "WebhooksSkeleton", "McpCardsSkeleton", "QuotaCardsSkeleton", "SettingsSkeleton", "ProvidersSkeleton", "ProviderDetailSkeleton", "GatewayKeyCardsSkeleton", "ChatLoadingSkeleton"]) {
       expect(shell).toContain(page)
     }
   });
@@ -33,7 +33,10 @@ describe("route loading skeleton", () => {
   test("session and console checks show the skeleton instead of blank", () => {
     expect(boot).toContain('if (verdict === "checking") return <RouteLoading />;');
     const console = readFileSync("apps/web/src/console-app.tsx", "utf8");
-    expect(console).toContain("if (isLoading) return <RouteLoading />;");
+    expect(console).toContain('if (verdict === "checking" || (verdict === "in" && isLoading)) return <RouteLoading />;');
+    expect(console).toContain("const consolePage = (element: React.ReactNode)");
+    expect(console).toContain("<Suspense fallback={<ConsolePageFallback />}>{element}</Suspense>");
+    expect(console).toContain("import ConsoleLayout from \"./components/console-layout\"");
   });
 
   test("chat history, page, and shell share dedicated chat skeletons", () => {

@@ -179,20 +179,9 @@ export function RouteLoading() {
  * its own session - the console's token is not readable from :3100, which is
  * the isolation this split buys.
  */
-export function RequireAuth({ children }: { children: React.ReactNode }) {
+/** Whether the person is signed in, after asking the server once when the token is absent. */
+export function useAuthVerdict(): "checking" | "in" | "out" {
   const isAuthenticated = useSelector((state: RootState) => state.auth.isAuthenticated);
-  /*
-   * Before deciding anybody is signed out, ask the server once.
-   *
-   * The two shells are two origins, so a person signed in on the console has no token in
-   * chat's `localStorage` and this gate would redirect them to chat's `/login` on the first
-   * render - before any request could carry the shared cookie the console's sign-in left. The
-   * cookie is HTTP-only, so this server round trip is the only way to find out; it answers in
-   * one local call and the result decides between rendering and redirecting.
-   *
-   * A `null` verdict renders nothing rather than a spinner: the check is a few milliseconds on
-   * a LAN and a flash of chrome before a redirect is worse than blank.
-   */
   const [verdict, setVerdict] = useState<"checking" | "in" | "out">(
     isAuthenticated ? "in" : "checking",
   );
@@ -209,7 +198,11 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
       cancelled = true;
     };
   }, [isAuthenticated]);
+  return isAuthenticated ? "in" : verdict === "out" ? "out" : "checking";
+}
 
+export function RequireAuth({ children }: { children: React.ReactNode }) {
+  const verdict = useAuthVerdict();
   if (verdict === "checking") return <RouteLoading />;
   if (verdict === "out") return <HardRedirect to={loginPath()} />;
   return <>{children}</>;

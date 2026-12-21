@@ -20,9 +20,10 @@ export function useSetupStatus() {
   });
 }
 
-export function useMe() {
+export function useMe(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["auth", "me"],
+    enabled: options?.enabled ?? true,
     queryFn: () =>
       api.get("/auth/me").then(
         (r) =>
@@ -805,6 +806,7 @@ export interface RoutableModel {
   id: string;
   name?: string;
   owned_by?: string;
+  provider?: string;
 }
 
 /**

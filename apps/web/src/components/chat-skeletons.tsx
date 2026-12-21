@@ -67,6 +67,24 @@ export function ChatPageSkeleton() {
   )
 }
 
+/** Body-only fallback for a chat page chunk, rendered inside Layout without a second shell. */
+export function ChatRouteSkeleton() {
+  return (
+    <div className="space-y-4" aria-label="Loading page">
+      <Skeleton className="h-6 w-32" />
+      <div className="space-y-3 rounded-xl border bg-card p-4">
+        <Skeleton className="h-4 w-1/3" />
+        <Skeleton className="h-3 w-2/3" />
+        <Skeleton className="h-24 w-full rounded-lg" />
+      </div>
+      <div className="space-y-3 rounded-xl border bg-card p-4">
+        <Skeleton className="h-4 w-1/4" />
+        <Skeleton className="h-12 w-full rounded-lg" />
+      </div>
+    </div>
+  )
+}
+
 export function ChatShellSkeleton() {
   return (
     <div className="flex min-h-svh w-full bg-sidebar" aria-busy="true" aria-label="Loading chat">

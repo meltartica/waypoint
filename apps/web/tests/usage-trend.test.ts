@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 const read = (path: string) => readFileSync(path, "utf8");
 
 describe("usage over time on Models and Provider pages", () => {
+
   test("hook queries the trend endpoint with provider/model filters", () => {
     const hooks = read("apps/web/src/hooks/useApi.ts");
     expect(hooks).toContain('api.get(`/tokens/trend${suffix}`)');
@@ -22,15 +23,14 @@ describe("usage over time on Models and Provider pages", () => {
     expect(card).toContain("No usage recorded in the last");
   });
 
-  test("ProviderDetail mounts the graph behind usage.view and Models has none", () => {
+  test("neither Models nor ProviderDetail mounts the graph", () => {
     const models = read("apps/web/src/pages/Models.tsx");
     expect(models).not.toContain("UsageTrendCard");
     expect(models).not.toContain('"usage.view"');
 
     const provider = read("apps/web/src/pages/ProviderDetail.tsx");
-    expect(provider).toContain('hasPermission(me?.permissions ?? [], "usage.view")');
-    expect(provider).toContain("<UsageTrendCard");
-    expect(provider).toContain("provider={apiName}");
+    expect(provider).not.toContain("UsageTrendCard");
+    expect(provider).not.toContain('"usage.view"');
   });
 
   test("trend route requires usage.view", () => {

@@ -354,6 +354,92 @@ export function ProviderCardsSkeleton({ className }: { className?: string }) {
   )
 }
 
+/** Provider rows on phones and cards on wider screens, matching the Providers page. */
+export function ProvidersListSkeleton() {
+  return (
+    <div className="space-y-8">
+      {[0, 1].map((section) => (
+        <section key={section} className="space-y-3">
+          <Skeleton className="h-5 w-24" />
+          <div className="space-y-2 md:hidden">
+            <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
+              {Array.from({ length: section === 0 ? 4 : 3 }).map((_, index) => (
+                <div key={index} className="flex items-center gap-3 px-3 py-2.5">
+                  <Skeleton className="size-6 shrink-0 rounded-md" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <Skeleton className={cn("h-3.5 max-w-32", WIDTHS[index % WIDTHS.length])} />
+                    <Skeleton className="h-2.5 w-44 max-w-full" />
+                  </div>
+                  <Skeleton className="size-6 shrink-0 rounded-md" />
+                  <Skeleton className="size-2 shrink-0 rounded-full" />
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="hidden gap-4 md:grid md:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: section === 0 ? 4 : 3 }).map((_, index) => (
+              <div key={index} className="flex items-center gap-3 rounded-xl border bg-card p-4">
+                <Skeleton className="size-6 shrink-0 rounded-md" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <Skeleton className={cn("h-4 max-w-32", WIDTHS[index % WIDTHS.length])} />
+                  <Skeleton className="h-2.5 w-28 max-w-full" />
+                </div>
+                <Skeleton className="size-2 shrink-0 rounded-full" />
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  )
+}
+
+/** Whole Providers page body: toolbar row then the two provider sections. */
+export function ProvidersSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Skeleton className="h-9 min-w-0 flex-1 rounded-lg" />
+        <Skeleton className="h-9 w-20 shrink-0 rounded-lg" />
+      </div>
+      <ProvidersListSkeleton />
+    </div>
+  )
+}
+
+/** Provider detail: header actions, accounts column and models card. */
+export function ProviderDetailSkeleton() {
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <Skeleton className="size-8 shrink-0 rounded-md" />
+        <Skeleton className="size-8 shrink-0 rounded-lg" />
+        <Skeleton className="h-4 w-20" />
+        <div className="ms-auto flex items-center gap-2">
+          <Skeleton className="h-9 w-24 rounded-lg" />
+          <Skeleton className="h-9 w-28 rounded-lg" />
+        </div>
+      </div>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="min-w-0 space-y-3">
+          <Skeleton className="h-6 w-24" />
+          <ProviderAccountsSkeleton />
+        </section>
+        <section className="min-w-0 space-y-3">
+          <Skeleton className="h-6 w-36" />
+          <div className="space-y-3 rounded-xl border bg-card p-4">
+            <div className="flex items-center justify-between gap-3">
+              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-5 w-24 rounded-full" />
+            </div>
+            <Skeleton className="h-16 w-full rounded-lg" />
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
+
 export function UsageRankSkeleton({ rows = 5 }: { rows?: number }) {
   return (
     <div className="divide-y divide-border overflow-hidden rounded-xl border bg-card">
