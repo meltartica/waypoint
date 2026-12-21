@@ -13,7 +13,7 @@
  */
 import { useMemo, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowRight, Inbox, X } from "lucide-react";
+import { ArrowRight, Inbox } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -181,25 +181,14 @@ export default function Requests() {
 
       {selected ? (
         <ResponsiveDialog open onOpenChange={(next) => !next && setSelected(null)}>
-          <ResponsiveDialogContent
-            showCloseButton={false}
-            className="max-h-[85dvh] gap-0 p-0 sm:max-w-xl"
-          >
-            <ResponsiveDialogHeader className="flex shrink-0 flex-row items-center justify-between gap-2 space-y-0 border-b px-3 py-3 text-start sm:px-4">
-              <ResponsiveDialogTitle className="flex min-w-0 items-center gap-2 text-sm font-medium">
+          <ResponsiveDialogContent className="sm:max-w-xl">
+            <ResponsiveDialogHeader>
+              <ResponsiveDialogTitle className="flex min-w-0 items-center justify-center gap-2 md:justify-start">
                 <StatusBadge request={selected} />
                 <span className="truncate">{selected.name ?? selected.model}</span>
               </ResponsiveDialogTitle>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Close"
-                onClick={() => setSelected(null)}
-              >
-                <X className="size-4" />
-              </Button>
             </ResponsiveDialogHeader>
-            <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-3 py-4 sm:px-4 sm:py-5">
+            <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] px-4 pt-3 pb-4 sm:px-0 sm:pt-0 sm:pb-0">
               <ScrollArea className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5" data-slot="request-detail">
                 <RequestDetailPanel req={selected as never} />
               </ScrollArea>

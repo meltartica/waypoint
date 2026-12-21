@@ -18,6 +18,7 @@ function ScrollArea({
   return (
     <ScrollAreaPrimitive.Root
       data-slot="scroll-area"
+      data-base-ui-swipe-ignore=""
       className={cn("relative", className)}
       {...props}
     >

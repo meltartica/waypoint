@@ -31,20 +31,30 @@ describe("request detail panel", () => {
     expect(row).toContain("clientLocation?: string | null");
   });
 
-  test("requests drawer uses the shared ScrollArea with an offset right gutter", () => {
+  test("requests drawer uses the standard shadcn responsive header and ScrollArea", () => {
     const requests = readFileSync("apps/web/src/pages/Requests.tsx", "utf8");
     expect(requests).toContain('from "@/components/ui/scroll-area"');
     expect(requests).toContain('className="-ms-1 -me-2.5 min-h-0" viewportClassName="ps-1 pe-2.5" data-slot="request-detail"');
     expect(requests).not.toContain('className="min-h-0 pr-3"');
-    expect(requests).toContain('className="max-h-[85dvh] gap-0 p-0 sm:max-w-xl"');
+    expect(requests).toContain('<ResponsiveDialogContent className="sm:max-w-xl">');
+    expect(requests).not.toContain("showCloseButton={false}");
+    expect(requests).not.toContain('aria-label="Close"');
+    expect(requests).not.toContain("border-b px-3 py-3");
+    expect(requests).toContain('<ResponsiveDialogTitle className="flex min-w-0 items-center justify-center gap-2 md:justify-start">');
     expect(requests).not.toContain("overflow-y-auto");
     expect(panel).not.toContain('data-slot="request-detail"');
+  });
+
+  test("scrollable drawer content opts out of drawer swipe-to-dismiss", () => {
+    const scroll = readFileSync("apps/web/src/components/ui/scroll-area.tsx", "utf8");
+    expect(scroll).toContain('data-base-ui-swipe-ignore=""');
+    expect(scroll).toContain('data-slot="scroll-area"');
   });
 
   test("request and response header blocks use a shadcn ScrollArea instead of a native scrollbar", () => {
     expect(panel).toContain('from "@/components/ui/scroll-area"');
     expect(panel).toContain('viewportStyle={{ maxHeight: "15rem" }}');
-    expect(panel).toContain('className="-ms-1 -me-2.5 min-w-0" viewportClassName="ps-1 pe-2.5"');
+    expect(panel).toContain('className="min-w-0" viewportClassName="pe-2.5"');
     expect(panel).not.toContain("overflow-y-auto");
     expect(panel).not.toContain("overflow-y-scroll");
     expect(panel).not.toContain("pr-2.5");
