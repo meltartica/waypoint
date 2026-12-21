@@ -15,9 +15,11 @@ describe("gateway key dialog source", () => {
     const page = source();
     expect(page).toContain('import { ScrollArea } from "@/components/ui/scroll-area"');
     expect(page).toContain('className="sm:max-w-lg"');
-    expect(page).toContain("<ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen} snapPoints={[0.92]}>");
+    expect(page).toContain("<ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen}>");
+    expect(page).not.toContain("snapPoints={[0.92]}");
     expect(page).toContain('className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)]');
-    expect(page).toContain('className="min-h-0 min-w-0 flex-1"');
+    expect(page).toContain('className="-ms-1 -me-3 min-h-0 min-w-0 flex-1"');
+    expect(page).toContain('viewportClassName="ps-1 pe-3"');
     expect(page).toContain('viewportStyle={{ overflowX: "hidden" }}');
     expect(page).toContain("<ResponsiveDialogFooter>");
     expect(page).toContain('form="gateway-key-form"');
@@ -33,6 +35,9 @@ describe("gateway key dialog source", () => {
     const page = source();
     expect(page).toContain("useRoutableModels()");
     expect(page).toContain("<DropdownMenuCheckboxItem");
+    expect(page).toContain("<ProviderIcon");
+    expect(page).toContain("{option.label}");
+    expect(page).not.toContain("{id}</span>");
     expect(page).toContain("Whitelist");
     expect(page).toContain("Blacklist");
     expect(page).not.toContain("allowedModelsList");

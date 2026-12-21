@@ -329,7 +329,7 @@ export function AppSidebar({
                 <ZapIcon className="size-4" />
               </div>
               <span className="text-base font-semibold">Waypoint</span>
-              <Badge variant="secondary" className="text-[10px] font-normal md:hidden">
+              <Badge variant="secondary" className="shrink-0 text-[10px] font-normal">
                 Console
               </Badge>
             </SidebarMenuButton>
@@ -344,10 +344,6 @@ export function AppSidebar({
             >
               <SearchIcon className="size-4 max-md:size-5" />
             </Button>
-            {/* Desktop shell badge, placed beside the menu/collapse control. */}
-            <Badge variant="secondary" className="hidden shrink-0 text-[10px] font-normal md:inline-flex">
-              Console
-            </Badge>
             {isMobile ? (
               <Button
                 type="button"

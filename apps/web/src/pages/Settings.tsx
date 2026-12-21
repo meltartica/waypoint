@@ -173,8 +173,17 @@ export default function Settings() {
       next[name] = row
     }
     if (row >= 0) {
-      setTabRowOf(next)
-      setTabRowCount(row + 1)
+      setTabRowOf((previous) => {
+        const names = Object.keys(next)
+        if (
+          names.length === Object.keys(previous).length &&
+          names.every((name) => previous[name] === next[name])
+        ) {
+          return previous
+        }
+        return next
+      })
+      setTabRowCount((previous) => (previous === row + 1 ? previous : row + 1))
     }
   }
 
@@ -342,7 +351,7 @@ export default function Settings() {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="size-9 shrink-0 sm:size-8"
+                    className="size-8 shrink-0"
                     title="Return to the default"
                     aria-label={`Return ${row.label} to the default`}
                     onClick={() => reset.mutate(row.key)}
@@ -382,41 +391,64 @@ export default function Settings() {
         <>
           <Tabs value={activeTab} onValueChange={selectTab} className="gap-4">
             <div className="flex items-start gap-2">
-              <div ref={tabListRef} className="min-w-0 flex-1">
-                <TabsList className="group-data-horizontal/tabs:h-auto grid h-auto w-full grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-1 p-1">
-                  {tabs.map((name) => {
-                    const activeRow = tabRowOf[activeTab]
-                    const hide =
-                      tabsCollapsed && activeRow !== undefined && tabRowOf[name] !== activeRow
-                    return (
-                      <TabsTrigger
-                        key={name}
-                        value={name}
-                        data-setting-tab={name}
-                        className={cn(
-                          "h-8 min-w-0 justify-center px-2 text-xs sm:px-3 sm:text-sm",
-                          hide && "hidden",
-                        )}
-                      >
-                        <span className="truncate">{name}</span>
-                        {dirtyGroups.includes(name) ||
-                        (name === ALL_TAB && dirtyKeys.length > 0) ? (
-                          <span
-                            aria-hidden
-                            className="size-1.5 shrink-0 rounded-full bg-primary"
-                          />
-                        ) : null}
-                      </TabsTrigger>
-                    )
-                  })}
-                </TabsList>
+              <div
+                className="min-w-0 flex-1 overflow-hidden rounded-lg transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] [contain:layout_paint] [will-change:height]"
+                style={{
+                  height:
+                    tabsCollapsed && tabRowCount > 1
+                      ? 32
+                      : tabRowCount * 32 + Math.max(0, tabRowCount - 1) * 4,
+                }}
+              >
+                <div ref={tabListRef} className="min-w-0">
+                  <TabsList
+                    className="group-data-horizontal/tabs:h-auto grid h-auto w-full auto-rows-[2rem] grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-1 px-[3px] py-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] [will-change:transform]"
+                    style={{
+                      transform:
+                        tabsCollapsed && tabRowCount > 1 && tabRowOf[activeTab]
+                          ? `translateY(-${tabRowOf[activeTab] * 36}px)`
+                          : undefined,
+                    }}
+                  >
+                    {tabs.map((name) => {
+                      const activeRow = tabRowOf[activeTab]
+                      const inactive =
+                        tabsCollapsed &&
+                        tabRowCount > 1 &&
+                        activeRow !== undefined &&
+                        tabRowOf[name] !== activeRow
+                      return (
+                        <TabsTrigger
+                          key={name}
+                          value={name}
+                          data-setting-tab={name}
+                          aria-hidden={inactive || undefined}
+                          tabIndex={inactive ? -1 : undefined}
+                          className={cn(
+                            "h-[25px] w-full min-w-0 self-center justify-center px-2 text-xs transition-colors duration-150 sm:px-3 sm:text-sm",
+                            inactive && "pointer-events-none",
+                          )}
+                        >
+                          <span className="truncate">{name}</span>
+                          {dirtyGroups.includes(name) ||
+                          (name === ALL_TAB && dirtyKeys.length > 0) ? (
+                            <span
+                              aria-hidden
+                              className="size-1.5 shrink-0 rounded-full bg-primary"
+                            />
+                          ) : null}
+                        </TabsTrigger>
+                      )
+                    })}
+                  </TabsList>
+                </div>
               </div>
               {tabRowCount > 1 ? (
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="size-10 shrink-0"
+                  className="size-8 shrink-0"
                   aria-label={tabsCollapsed ? "Expand setting tabs" : "Collapse setting tabs"}
                   title={tabsCollapsed ? "Show all tabs" : "Collapse tabs"}
                   onClick={() => setTabsCollapsed((value) => !value)}
@@ -445,7 +477,7 @@ export default function Settings() {
                 <div className="flex shrink-0 items-center gap-1">
                   <Button
                     size="sm"
-                    className="h-9 rounded-full px-3 sm:h-7"
+                    className="h-8 rounded-full px-3"
                     onClick={() => save.mutate(draft)}
                     disabled={save.isPending}
                   >
@@ -454,7 +486,7 @@ export default function Settings() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-9 rounded-full px-3 sm:h-7"
+                    className="h-8 rounded-full px-3"
                     onClick={() => {
                       setDraft({})
                       setErrors({})

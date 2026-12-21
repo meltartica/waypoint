@@ -71,16 +71,12 @@ describe("UI polish batch", () => {
     expect(nav).toContain('min-w-0 items-center gap-1.5');
     const chatShell = read("apps/web/src/components/chat-sidebar.tsx");
     for (const [source, label] of [[sidebar, "Console"], [chatShell, "Chat"]] as const) {
-      const mobileClass = source.indexOf('className="text-[10px] font-normal md:hidden"');
-      expect(mobileClass).toBeGreaterThan(source.indexOf(">Waypoint</span>"));
-      expect(source.slice(mobileClass, mobileClass + 160)).toContain(label);
-      expect(mobileClass).toBeLessThan(source.indexOf("<SearchIcon"));
-      const desktopClass = source.indexOf(
-        'className="hidden shrink-0 text-[10px] font-normal md:inline-flex"',
-      );
-      expect(source.slice(desktopClass, desktopClass + 180)).toContain(label);
-      expect(desktopClass).toBeGreaterThan(source.indexOf("<SearchIcon"));
-      expect(desktopClass).toBeLessThan(source.indexOf("<PanelLeftCloseIcon"));
+      const badgeClass = source.indexOf('className="shrink-0 text-[10px] font-normal"');
+      expect(badgeClass).toBeGreaterThan(source.indexOf(">Waypoint</span>"));
+      expect(source.slice(badgeClass, badgeClass + 160)).toContain(label);
+      expect(badgeClass).toBeLessThan(source.indexOf("<SearchIcon"));
+      expect(source).not.toContain('hidden shrink-0 text-[10px] font-normal md:inline-flex');
+      expect(source).not.toContain('className="text-[10px] font-normal md:hidden"');
     }
     expect(nav).toContain("me?.roleLabel");
     expect(nav).toContain("{roleBadge}");

@@ -67,6 +67,8 @@ import {
   type CreateGatewayKeyInput,
 } from "@/hooks/useApi"
 import { toast } from "@/lib/notify"
+import { ProviderIcon } from "@/components/provider-icon"
+import { toUrlName } from "@/pages/Providers"
 
 // ─── Form State ─────────────────────────────────────────────────
 
@@ -387,9 +389,23 @@ export default function GatewayKeys() {
 
   /* Keep saved ids visible even when the provider catalog no longer lists them. */
   const modelOptions = useMemo(() => {
-    const ids = [...new Set((routableModels ?? []).map((m) => m.id))]
-    const missing = form.allowedModels.filter((id) => !ids.includes(id))
-    return [...ids, ...missing]
+    const options: { id: string; label: string; provider: string | null }[] = []
+    const seen = new Set<string>()
+    for (const model of routableModels ?? []) {
+      if (!model.id || seen.has(model.id)) continue
+      seen.add(model.id)
+      options.push({
+        id: model.id,
+        label: (model.name ?? "").trim() || model.id,
+        provider: model.provider ?? model.owned_by ?? null,
+      })
+    }
+    for (const id of form.allowedModels) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      options.push({ id, label: id, provider: null })
+    }
+    return options
   }, [routableModels, form.allowedModels])
 
   const openCreate = () => {
@@ -559,7 +575,7 @@ export default function GatewayKeys() {
       </div>
 
       {/* Create/Edit Dialog */}
-      <ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen} snapPoints={[0.92]}>
+      <ResponsiveDialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <ResponsiveDialogContent className="sm:max-w-lg">
           <ResponsiveDialogHeader>
             <ResponsiveDialogTitle>
@@ -575,7 +591,7 @@ export default function GatewayKeys() {
             <Tabs
               value={activeTab}
               onValueChange={(v) => setActiveTab(v as TabValue)}
-              className="flex min-h-0 min-w-0 flex-col gap-2"
+              className="flex min-h-0 min-w-0 flex-col gap-3"
             >
               <TabsList className="grid w-full shrink-0 grid-cols-4">
                 <TabsTrigger value="basics" className="min-w-0 px-1 text-xs sm:px-2.5 sm:text-sm">Basics</TabsTrigger>
@@ -585,12 +601,12 @@ export default function GatewayKeys() {
               </TabsList>
 
               <ScrollArea
-                className="min-h-0 min-w-0 flex-1"
-                viewportClassName="pe-2.5"
+                className="-ms-1 -me-3 min-h-0 min-w-0 flex-1"
+                viewportClassName="ps-1 pe-3"
                 viewportStyle={{ overflowX: "hidden" }}
               >
                 <TabsContent value="basics" className="min-w-0 w-full">
-                    <FieldGroup className="gap-3">
+                    <FieldGroup>
                       <Field>
                         <FieldLabel>Key Name</FieldLabel>
                         <Input
@@ -648,7 +664,7 @@ export default function GatewayKeys() {
                   </TabsContent>
 
                   <TabsContent value="access" className="min-w-0 w-full">
-                    <FieldGroup className="gap-3">
+                    <FieldGroup>
                       <Field>
                         <FieldLabel>Model Access</FieldLabel>
                         <div className="flex gap-2">
@@ -689,14 +705,26 @@ export default function GatewayKeys() {
                                 {modelOptions.length === 0 ? (
                                   <DropdownMenuItem disabled>No models available</DropdownMenuItem>
                                 ) : (
-                                  modelOptions.map((id) => (
+                                  modelOptions.map((option) => (
                                     <DropdownMenuCheckboxItem
-                                      key={id}
-                                      checked={form.allowedModels.includes(id)}
+                                      key={option.id}
+                                      checked={form.allowedModels.includes(option.id)}
                                       closeOnClick={false}
-                                      onCheckedChange={(checked) => toggleModel(id, checked)}
+                                      onCheckedChange={(checked) => toggleModel(option.id, checked)}
+                                      title={option.id}
                                     >
-                                      <span className="min-w-0 truncate">{id}</span>
+                                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                                        {option.provider ? (
+                                          <ProviderIcon
+                                            urlName={toUrlName(option.provider)}
+                                            size="sm"
+                                            className="size-4"
+                                          />
+                                        ) : (
+                                          <span className="size-4 shrink-0" />
+                                        )}
+                                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                                      </span>
                                     </DropdownMenuCheckboxItem>
                                   ))
                                 )}
@@ -715,19 +743,34 @@ export default function GatewayKeys() {
                           </div>
                           {form.allowedModels.length > 0 && (
                             <div className="flex min-w-0 flex-wrap gap-1.5">
-                              {form.allowedModels.map((id) => (
-                                <Badge key={id} variant="secondary" className="max-w-full min-w-0 gap-1 pr-1">
-                                  <span className="min-w-0 truncate">{id}</span>
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove ${id}`}
-                                    className="shrink-0 rounded-full p-0.5 hover:bg-background/60"
-                                    onClick={() => toggleModel(id, false)}
+                              {form.allowedModels.map((id) => {
+                                const option = modelOptions.find((model) => model.id === id)
+                                return (
+                                  <Badge
+                                    key={id}
+                                    variant="secondary"
+                                    className="max-w-full min-w-0 gap-1 pr-1"
+                                    title={id}
                                   >
-                                    <X className="size-3" />
-                                  </button>
-                                </Badge>
-                              ))}
+                                    {option?.provider ? (
+                                      <ProviderIcon
+                                        urlName={toUrlName(option.provider)}
+                                        size="sm"
+                                        className="size-3.5"
+                                      />
+                                    ) : null}
+                                    <span className="min-w-0 truncate">{option?.label ?? id}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${option?.label ?? id}`}
+                                      className="shrink-0 rounded-full p-0.5 hover:bg-background/60"
+                                      onClick={() => toggleModel(id, false)}
+                                    >
+                                      <X className="size-3" />
+                                    </button>
+                                  </Badge>
+                                )
+                              })}
                             </div>
                           )}
                         </div>
@@ -828,7 +871,7 @@ export default function GatewayKeys() {
                   </TabsContent>
 
                   <TabsContent value="limits" className="min-w-0 w-full">
-                    <FieldGroup className="gap-3">
+                    <FieldGroup>
                       <Field>
                         <FieldLabel>Max Concurrent Requests</FieldLabel>
                         <Input
@@ -978,7 +1021,7 @@ export default function GatewayKeys() {
                   </TabsContent>
 
                   <TabsContent value="advanced" className="min-w-0 w-full">
-                    <FieldGroup className="gap-3">
+                    <FieldGroup>
                       <div data-slot="field" className="flex items-start justify-between gap-4">
                         <div className="flex min-w-0 flex-col gap-1">
                           <FieldLabel>No-Log Payload Privacy</FieldLabel>
