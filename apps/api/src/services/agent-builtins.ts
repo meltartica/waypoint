@@ -13,6 +13,7 @@ import { WEB_SEARCH_TOOL, resultsToToolText, webSearch } from "./web-search.js";
 import { FETCH_URL_TOOL, fetchUrl, pageToToolText } from "./web-fetch.js";
 import { REMEMBER_TOOL, remember } from "./memory-tool.js";
 import { KNOWLEDGE_SEARCH_TOOL, searchKnowledge } from "./knowledge-tool.js";
+import { LOAD_SKILL_TOOL, loadSkillForTool } from "./skill-tool.js";
 import { PYTHON_TOOL, pythonResultToToolText, runPython } from "./python-sandbox.js";
 import { CREATE_DOCUMENT_TOOL, createDocument, type DocumentArtifact } from "./document-tool.js";
 
@@ -33,6 +34,7 @@ export const GATEWAY_BUILTIN_NAMES = new Set([
   FETCH_URL_TOOL.name,
   REMEMBER_TOOL.name,
   KNOWLEDGE_SEARCH_TOOL.name,
+  LOAD_SKILL_TOOL.name,
   PYTHON_TOOL.name,
   CREATE_DOCUMENT_TOOL.name,
 ]);
@@ -75,6 +77,12 @@ export async function gatewayBuiltin(
       { query: (args as any)?.query },
     );
     return { ok: result.ok, content: result.message };
+  }
+
+  /* `load_skill`: the model opens one skill from the index it was given. */
+  if (call.name === LOAD_SKILL_TOOL.name) {
+    const result = await loadSkillForTool(scope?.userId ?? "", { slug: (args as any)?.slug });
+    return { ok: result.ok, content: result.content };
   }
 
   /* `remember`: durability, dedupe and the per-conversation cap live in the tool. */

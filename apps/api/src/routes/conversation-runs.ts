@@ -17,8 +17,10 @@ import { prisma } from "../services/prisma.js";
 import { callerOf } from "../middleware/protocol-auth.js";
 import { cancelConversationRun, startConversationRun } from "../services/conversation-run.js";
 import { activeRunFor, getRun } from "../services/conversation-run-read.js";
+import { subscribeToRun } from "../services/conversation-run-live.js";
 import { DOCUMENT_INSTRUCTION } from "../services/document-tool.js";
 import { modelTakesTools } from "../services/model-capabilities.js";
+import { lastUserText, personalPrompt } from "../services/prompt-personalization.js";
 
 export const conversationRunRoutes = new Hono();
 
@@ -106,6 +108,16 @@ conversationRunRoutes.post("/:id/runs", async (c) => {
       : null;
 
   const takesTools = await modelTakesTools(parsed.data.request.model);
+  /*
+   * The chat shell is a protocol surface too, so it gets the same personalization
+   * (profile, memories, knowledge, skills and quick answers) as `/v1/chat/completions`.
+   * Moving generation to the server originally skipped this, which left every
+   * installed plugin skill out of chat turns.
+   */
+  const personal = await personalPrompt(userId, lastUserText(messages), { personalize: true });
+  const systemMessages: Message[] = [];
+  if (personal.system) systemMessages.push({ role: "system", content: personal.system });
+  if (takesTools) systemMessages.push({ role: "system", content: DOCUMENT_INSTRUCTION });
 
   const { runId, messageId } = await startConversationRun({
     caller: callerOf(c),
@@ -128,9 +140,7 @@ conversationRunRoutes.post("/:id/runs", async (c) => {
        * export. With the tool withheld and nothing said about it, the same model writes the document
        * itself, and the reply's Download button renders the file.
        */
-      messages: takesTools
-        ? [{ role: "system", content: DOCUMENT_INSTRUCTION }, ...messages]
-        : messages,
+      messages: [...systemMessages, ...messages],
       conversationId: id,
       documents: true,
     } as unknown as ChatRequest,
@@ -165,6 +175,82 @@ conversationRunRoutes.get("/:id/runs/:runId", async (c) => {
     return c.json({ success: false, error: { code: "NOT_FOUND", message: "Run not found." } }, 404);
   }
   return c.json({ success: true, data: run });
+});
+
+/**
+ * The live stream: the same snapshot the poll returns, pushed as the model works.
+ * Live snapshots come from the process running the turn; if another replica owns
+ * it (no local events) the loop falls back to reading the persisted row.
+ */
+conversationRunRoutes.get("/:id/runs/:runId/stream", async (c) => {
+  const userId = c.get("userId") as string;
+  const runId = c.req.param("runId") as string;
+  const run = await getRun(runId, userId);
+  if (!run || run.conversationId !== (c.req.param("id") as string)) {
+    return c.json({ success: false, error: { code: "NOT_FOUND", message: "Run not found." } }, 404);
+  }
+  const encoder = new TextEncoder();
+  let cleanup = () => {};
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      let lastSent = "";
+      let sawLive = false;
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        try {
+          controller.close();
+        } catch {}
+      };
+      const send = (snapshot: unknown) => {
+        if (closed) return;
+        let frame: string;
+        try {
+          frame = JSON.stringify(snapshot);
+        } catch {
+          return;
+        }
+        if (frame === lastSent) return;
+        lastSent = frame;
+        try {
+          controller.enqueue(encoder.encode(`data: ${frame}\n\n`));
+        } catch {
+          finish();
+          return;
+        }
+        if ((snapshot as { status?: string }).status !== "running") finish();
+      };
+      const unsubscribe = subscribeToRun(runId, (snapshot) => {
+        sawLive = true;
+        send(snapshot);
+      });
+      const poll = setInterval(async () => {
+        if (closed || sawLive) return;
+        const latest = await getRun(runId, userId).catch(() => null);
+        if (latest) send(latest);
+      }, 250);
+      const onAbort = () => finish();
+      cleanup = () => {
+        clearInterval(poll);
+        unsubscribe();
+        c.req.raw.signal.removeEventListener("abort", onAbort);
+      };
+      c.req.raw.signal.addEventListener("abort", onAbort);
+      send(run);
+    },
+    cancel() {
+      cleanup();
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      "X-Accel-Buffering": "no",
+    },
+  });
 });
 
 /**

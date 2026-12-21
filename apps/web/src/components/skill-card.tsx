@@ -48,7 +48,7 @@ export function SkillCard({
           {skill.description ? (
             <p className="line-clamp-2 text-xs/relaxed text-muted-foreground">{skill.description}</p>
           ) : null}
-          <p className="font-mono text-[11px] text-muted-foreground/70">/{skill.slug}</p>
+          <p className="font-mono text-[11px] text-muted-foreground/70">/skill {skill.slug}</p>
         </div>
         {skill.mine ? (
           <div className="flex shrink-0 items-center gap-1">

@@ -187,6 +187,7 @@ import { useConversationSelection, setActiveConversation } from "@/lib/conversat
 import { useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 import api from "@/lib/api"
+import { streamRun, type RunSnapshot } from "@/lib/run-stream"
 import { toast } from "@/lib/notify"
 
 /**
@@ -232,11 +233,10 @@ type Segment =
 /**
  * The server's persisted segments, as the transcript renders them.
  *
- * Two differences, both structural rather than cosmetic: the renderer keys every row
- * (React needs a stable key, and a thought's duration is stored against its key), and the
- * server's tool rows carry `arguments` where the client uses `args`. Nothing here invents
- * a `live` flag: a persisted row is finished by definition, which is what stops the
- * spinner coming back after a reload.
+ * The renderer keys every row (React needs a stable key) and renames the server's
+ * tool `arguments` to the client's `args`. Live markers are preserved while the
+ * run is still writing: a thought being generated must show the Thinking shimmer,
+ * not a finished row that appears after the model has already moved on.
  */
 function normaliseRunSegments(raw: unknown): Segment[] {
   if (!Array.isArray(raw)) return []
@@ -249,7 +249,12 @@ function normaliseRunSegments(raw: unknown): Segment[] {
       return
     }
     if (kind === "thought") {
-      out.push({ kind: "thought", key: `run-thought-${index}`, text: String(segment.text ?? "") })
+      out.push({
+        kind: "thought",
+        key: `run-thought-${index}`,
+        text: String(segment.text ?? ""),
+        ...(segment.live === true ? { live: true } : {}),
+      })
       return
     }
     if (kind === "tool") {
@@ -429,6 +434,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { name: "settings", description: "Open conversation settings" },
   { name: "history", description: "Toggle the history sidebar" },
   { name: "model", description: "Focus the model picker" },
+  { name: "skill", description: "Load a skill for this message: /skill <slug> <message>" },
 ]
 
 /**
@@ -2472,6 +2478,10 @@ export default function QuickChat() {
         // Focus rather than pick: the user still chooses, this only saves a click.
         document.querySelector<HTMLInputElement>('input[placeholder="Model"], input[placeholder="No models"]')?.focus()
         return true
+      case "skill":
+        // Not a local action: the message goes to the server with `/skill <slug>` intact,
+        // where `personalPrompt` loads that skill's document for the turn.
+        return false
       default:
         toast.error(`Unknown command: /${parsed.name}. Try /help.`)
         return true
@@ -2504,26 +2514,11 @@ export default function QuickChat() {
     const started = Date.now()
     const deadline = started + 10 * 60_000
     let status = "running"
-    let latest: { message: { content: string } | null } | null = null
+    const latest: { current: RunSnapshot | null } = { current: null }
 
-    while (status === "running" && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      const run = (await api.get(`/conversations/${id}/runs/${runId}`)).data.data as {
-        status: string
-        error: string | null
-        model: string | null
-        provider: string | null
-        message: {
-          content: string
-          segments: unknown
-          tokens: number | null
-          outputTokens: number | null
-          latencyMs: number | null
-          ttftMs: number | null
-        } | null
-      }
+    const apply = (run: RunSnapshot) => {
       status = run.status
-      latest = run
+      latest.current = run
       setMessages((prev) =>
         prev.map((m) =>
           m.id !== messageId
@@ -2541,7 +2536,28 @@ export default function QuickChat() {
               },
         ),
       )
-      if (status !== "running" && run.error) toast.error(run.error)
+      if (run.status !== "running" && run.error) toast.error(run.error)
+    }
+
+    /*
+     * The stream pushes each provider event as it arrives; polling is the fallback for a
+     * proxy that cannot stream, an expired token (the axios poll refreshes it), or an
+     * older replica. Both write the same snapshot shape, so switching costs nothing.
+     */
+    const controller = new AbortController()
+    const stop = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()))
+    try {
+      await streamRun(id, runId, apply, controller.signal)
+    } catch {
+      /* Fall through to the poll loop below. */
+    } finally {
+      clearTimeout(stop)
+    }
+
+    while (status === "running" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const run = (await api.get(`/conversations/${id}/runs/${runId}`)).data.data as RunSnapshot
+      apply(run)
     }
 
     /*
@@ -2551,7 +2567,7 @@ export default function QuickChat() {
     if (userIsLookingElsewhere()) {
       notifyAnswerReady({
         title: conversation?.title ?? "Waypoint",
-        body: (latest?.message?.content ?? "").slice(0, 160) || "The answer is ready.",
+        body: (latest.current?.message?.content ?? "").slice(0, 160) || "The answer is ready.",
         onClick: () => window.focus(),
       })
     }

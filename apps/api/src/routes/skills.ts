@@ -304,7 +304,7 @@ export async function loadSkillIndex(userId: string): Promise<string | null> {
     return [
       "Skills you can load when one of them fits the request:",
       ...lines,
-      "Load one with /skill <slug> before answering if it applies.",
+      "Call load_skill with the slug before answering if it applies. If load_skill is not available, ask the person to send /skill <slug>.",
     ].join("\n");
   } catch {
     return null;

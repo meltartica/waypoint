@@ -31,7 +31,8 @@ import { providerService, type Caller } from "./provider.js";
 import { logger } from "@waypoint/utils";
 import { captureMemories } from "./memory-capture.js";
 import { titleForRun } from "./conversation-title.js";
-import { applyEvent, textOf } from "./conversation-segments.js";
+import { applyEvent, closeLive, textOf } from "./conversation-segments.js";
+import { publishRunUpdate } from "./conversation-run-live.js";
 
 /**
  * This process's identity, for run ownership.
@@ -51,7 +52,7 @@ const REPLICA_ID = process.env.HOSTNAME ?? "api";
 const HEARTBEAT_STALE_MS = 45_000;
 
 /** How often a running answer is written to the message row. */
-const PERSIST_EVERY_MS = 750;
+const PERSIST_EVERY_MS = 250;
 
 /**
  * Live runs in THIS process, so a cancel can reach the generator.
@@ -124,6 +125,7 @@ async function execute(
   let provider: string | null = null;
   let usage: any = null;
   let firstTokenAt: number | null = null;
+  let lastLive = 0;
   const startedAt = Date.now();
 
   const flush = async () => {
@@ -157,6 +159,10 @@ async function execute(
         model = event.model ?? model;
         provider = event.provider || provider;
         usage = event.usage ?? usage;
+      }
+      if ((event?.type === "tool_call" || event?.type === "tool_result" || Date.now() - lastLive > 40) && event?.type !== "usage" && event?.type !== "done") {
+        lastLive = Date.now();
+        publishRunUpdate(runId, { model, provider, segments, usage, startedAt, firstTokenAt });
       }
       if (Date.now() - lastWrite > PERSIST_EVERY_MS) await flush();
     }
@@ -192,6 +198,7 @@ async function execute(
     });
     // Appending is activity, which is what moves a conversation up the history list.
     await prisma.conversation.update({ where: { id: opts.conversationId }, data: { updatedAt: new Date() } });
+    publishRunUpdate(runId, { status: controller.signal.aborted ? "cancelled" : "done", model, provider, segments, usage, startedAt, firstTokenAt });
 
     /*
      * Title the conversation from its first turn - with the MODEL.
@@ -243,6 +250,7 @@ async function execute(
     }
   } catch (err: any) {
     const cancelled = controller.signal.aborted;
+    closeLive(segments);
     /*
      * A failure leaves what was produced plus an error segment, rather than blanking the
      * turn: a half answer with "that stopped" is more useful than nothing, and the client
@@ -264,6 +272,7 @@ async function execute(
         },
       })
       .catch(() => {});
+    publishRunUpdate(runId, { status: cancelled ? "cancelled" : "error", error: cancelled ? null : (err?.message ?? String(err)), model, provider, segments, usage, startedAt, firstTokenAt });
     logger.warn(`conversation run ${runId} ${cancelled ? "cancelled" : "failed"}: ${err?.message ?? err}`);
   } finally {
     controllers.delete(runId);

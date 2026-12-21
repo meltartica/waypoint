@@ -11,14 +11,22 @@ export function applyEvent(segments: Segment[], event: any): void {
   switch (event?.type) {
     case "text": {
       const last = segments[segments.length - 1];
-      if (last && last.kind === "text") last.text = String(last.text ?? "") + event.delta;
-      else segments.push({ kind: "text", text: String(event.delta ?? "") });
+      if (last && last.kind === "text") {
+        last.text = String(last.text ?? "") + event.delta;
+      } else {
+        closeLive(segments);
+        segments.push({ kind: "text", text: String(event.delta ?? "") });
+      }
       return;
     }
     case "reasoning": {
       const last = segments[segments.length - 1];
-      if (last && last.kind === "thought") last.text = String(last.text ?? "") + event.delta;
-      else segments.push({ kind: "thought", text: String(event.delta ?? ""), live: true });
+      if (last && last.kind === "thought") {
+        last.text = String(last.text ?? "") + event.delta;
+      } else {
+        closeLive(segments);
+        segments.push({ kind: "thought", text: String(event.delta ?? ""), live: true });
+      }
       return;
     }
     case "tool_call": {
@@ -32,6 +40,7 @@ export function applyEvent(segments: Segment[], event: any): void {
       if (existing) {
         existing.arguments = String(existing.arguments ?? "") + String(event.argumentsDelta ?? "");
       } else {
+        closeLive(segments);
         segments.push({
           kind: "tool",
           index,
@@ -57,13 +66,18 @@ export function applyEvent(segments: Segment[], event: any): void {
     }
     case "done": {
       // The authoritative finish: clear every live marker so nothing spins forever.
-      for (const segment of segments) {
-        if (segment.kind === "thought" || segment.kind === "tool") delete segment.live;
-      }
+      closeLive(segments);
       return;
     }
     default:
       return;
+  }
+}
+
+/** Clear live markers, so a finished run and its final snapshot have no spinner. */
+export function closeLive(segments: Segment[]): void {
+  for (const segment of segments) {
+    if (segment.kind === "thought" || segment.kind === "tool") delete segment.live;
   }
 }
 
